@@ -141,3 +141,35 @@ def test_the_baseline_is_documented_as_stack_wide() -> None:
     assert "pids_limit" in doc, "an operator reading §7 would not know this exists"
     assert "x-infra" in doc, "the anchor new services inherit must be named"
     assert "no-new-privileges" in doc
+
+
+# ADR-023 amendment (#303): the operator is the one component allowed to hold
+# the raw Docker socket, because it is the T1 writer. The read-only proxy is the
+# sandbox's door and the sandbox has no socket of its own.
+SOCKET = "/var/run/docker.sock"
+
+
+def test_the_raw_docker_socket_belongs_to_the_operator_and_the_read_only_proxy() -> None:
+    anchors, services = _compose()
+    holders = {
+        name for name, block in services.items() if SOCKET in _effective(block, anchors)
+    }
+
+    assert holders == {"operator", "docker-socket-proxy"}, (
+        "the Docker socket belongs to the T1 operator and the read-only proxy "
+        f"only; found {sorted(holders)}"
+    )
+    proxy = _effective(services["docker-socket-proxy"], anchors)
+    assert f"{SOCKET}:{SOCKET}:ro" in proxy, (
+        "the proxy must mount the socket read-only: the sandbox talks to it"
+    )
+    operator = _effective(services["operator"], anchors)
+    assert f"{SOCKET}:{SOCKET}" in operator
+    assert f"{SOCKET}:{SOCKET}:ro" not in operator, (
+        "the operator writes; a read-only mount cannot restart a container"
+    )
+
+    runner = _effective(services["tool-runner"], anchors)
+    assert "DOCKER_HOST: tcp://docker-socket-proxy:2375" in runner, (
+        "the sandbox must reach Docker through the read-only proxy, never the socket"
+    )
