@@ -184,7 +184,10 @@ class RunWorkflow:
         tool_name = item.tool or "model"
         # One search before the first step: the evidence joins the task, so every
         # step of the run sees the same retrieved context.
-        evidence, citations = await _retrieve(item)
+        evidence, citations, retrieved_flags = await _retrieve(item)
+        # A retrieved chunk is written by whoever owns the source, not by the
+        # operator, so its label rides on the run like a fetched page's does (#239).
+        flags.update(retrieved_flags)
         task = f"{item.task}\n\n{evidence}" if evidence else item.task
 
         for step_no in range(1, item.max_steps + 1):
@@ -333,8 +336,8 @@ class RunWorkflow:
         )
 
 
-async def _retrieve(item: RunInput) -> tuple[str, list[str]]:
-    """The evidence block and citation ids for this run, or nothing on refusal.
+async def _retrieve(item: RunInput) -> tuple[str, list[str], list[str]]:
+    """The evidence block, citation ids and flags for this run, or nothing on refusal.
 
     Retrieval is not a security gate: a refusal leaves the run without evidence,
     exactly the trajectory a run had before it had a caller.
@@ -347,8 +350,9 @@ async def _retrieve(item: RunInput) -> tuple[str, list[str]]:
         retry_policy=RetryPolicy(maximum_attempts=2),
     )
     if outcome.status != "answered" or not outcome.chunks:
-        return "", []
-    return _evidence(outcome), [str(chunk["chunk_id"]) for chunk in outcome.chunks]
+        return "", [], []
+    citations = [str(chunk["chunk_id"]) for chunk in outcome.chunks]
+    return _evidence(outcome), citations, list(outcome.flags)
 
 
 def _retrieval_request(item: RunInput) -> RetrievalRequest:
@@ -366,7 +370,7 @@ def _retrieval_request(item: RunInput) -> RetrievalRequest:
 
 
 def _evidence(outcome: RetrievalOutcome) -> str:
-    """Retrieved chunks as one message the model can cite; text is DLP-cleaned."""
+    """Retrieved chunks as one message the model can cite; text is DLP-cleaned and labelled."""
     blocks = [
         f"chunk_id={chunk['chunk_id']} source_uri={chunk['source_uri']}"
         f" revision={chunk['revision']} score={float(chunk['score']):.3f}\n{chunk['text']}"

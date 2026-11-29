@@ -372,7 +372,9 @@ def test_a_retrieval_run_exports_schema_valid_events_and_grades_citations(
     audit = FakeAudit()
     outcome = _retrieved_run(client, audit)
     assert outcome.status == "answered"
-    assert outcome.chunks[0]["text"] == "alpha checkout runbook"
+    assert "alpha checkout runbook" in outcome.chunks[0]["text"]
+    assert outcome.chunks[0]["text"].startswith("[untrusted_external]")
+    assert outcome.flags == ["untrusted_external"]
 
     events = _trajectory(audit, outcome)
     _assert_exports(events)
