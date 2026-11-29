@@ -17,6 +17,10 @@ from typing import Any
 # Any of these in a token means the caller is trying to build a second command.
 _FORBIDDEN = re.compile(r"[;|&$`<>\n\r\x00]")
 _FLAG_WITH_VALUE = re.compile(r"^(?P<flag>--?[A-Za-z0-9-]+)=(?P<value>.*)$")
+# The one comparison a command may carry: `gh search repos --stars >1000`. It is
+# permitted only as the value of --stars and only as comparator plus digits, so
+# `<` and `>` stay refused everywhere else (no redirection, no second command).
+_NUMERIC_FILTER = re.compile(r"^[<>]=?\d{1,9}$")
 # Flags whose value is written by the operator rather than supplied by a caller:
 # a PR body travels as a file, so the argv can name an absolute path without a
 # caller ever naming one. Only the flags in this set get that allowance, and the
@@ -81,6 +85,13 @@ def _check_operator_path(tokens: Sequence[str], index: int) -> int:
     return 2
 
 
+def _is_star_filter(tokens: Sequence[str], index: int) -> bool:
+    """Whether this token is the bounded comparator of a `--stars` value."""
+    return (
+        index > 0 and tokens[index - 1] == "--stars" and bool(_NUMERIC_FILTER.match(tokens[index]))
+    )
+
+
 def _check_tokens(tokens: Sequence[str]) -> None:
     """Reject what cannot be a single argv token, without repeating it back.
 
@@ -97,6 +108,9 @@ def _check_tokens(tokens: Sequence[str]) -> None:
             raise CommandDenied(f"non-string token at position {index}")
         if token in _SYSTEM_PATH_FLAGS:
             index += _check_operator_path(tokens, index)
+            continue
+        if _is_star_filter(tokens, index):
+            index += 1
             continue
         if _FORBIDDEN.search(token):
             raise CommandDenied(f"shell metacharacter in argument {index}")

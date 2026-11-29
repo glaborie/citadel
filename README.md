@@ -78,6 +78,7 @@ comment in `.env.example`.
 | `inspect_containers`, `get_service_health` | T0 | sandbox, read-only Docker proxy |
 | `read_logs` | T0 | sandbox, `docker logs` on the container derived from the service name |
 | `get_pr_status` | T0 | sandbox, `gh` over the egress proxy |
+| `search_repos` | T0 | sandbox, `gh search repos` over the egress proxy |
 | `search_web` | T0 | researcher worker, SearXNG |
 | `fetch_page` | T0 | researcher worker, trafilatura fetcher |
 | `restart_service` | T1 | operator, approval-gated |
