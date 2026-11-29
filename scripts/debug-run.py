@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+"""Print one run's ledger timeline and the task it was asked.
+
+    make debug-run RUN=<run-id>
+    uv run python scripts/debug-run.py --run <run-id>
+
+A run id joins several stores. The two that answer "what happened" and "what was
+it asked" are the audit ledger and the Temporal workflow input, and neither is
+readable in one place: the ledger keeps the task as `task_sha256`/`task_chars`,
+and traces default to `CITADEL_TRACE_CONTENT=summary`, which does the same. The
+workflow input holds the only copy of the text - and also `run_token`, a signed
+short-TTL credential.
+
+So every payload is passed through `redacted()` before anything is printed: a
+known secret key becomes `<redacted>`, and so does any value shaped like a JWT or
+a bearer token, whatever field it is in. The output is meant to be pasted into an
+issue; a credential must not be able to ride along.
+
+The ledger read runs as the database owner, which bypasses RLS on purpose: this
+is a forensic view of one run id, not evidence about tenant isolation.
+
+Exit codes: 0 found, 1 no such run in either store, 2 bad usage, 4 the stack did
+not answer.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import re
+import subprocess
+import sys
+import uuid
+from typing import Any
+
+COMPOSE = ("docker", "compose")
+REDACTED = "<redacted>"
+SECRET_KEYS = frozenset(
+    {
+        "authorization",
+        "client_secret",
+        "password",
+        "run_token",
+        "secret",
+        "token",
+        "api_key",
+    }
+)
+# A JWT or a bearer header in a field nobody expected to hold one.
+CREDENTIAL_SHAPES = (
+    re.compile(r"^ey[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}$"),
+    re.compile(r"^bearer\s+\S+", re.IGNORECASE),
+)
+
+LEDGER_SQL = """
+SELECT coalesce(
+  (SELECT row_to_json(r)::text FROM (
+     SELECT id, tenant_id, user_id, agent_id, risk_tier, status, created_at
+       FROM runs WHERE id = '{run}') r), 'null');
+SELECT coalesce(json_agg(json_build_object(
+     'seq', seq, 'type', event_type, 'actor_type', actor_type,
+     'actor_id', actor_id, 'at', created_at, 'payload', payload) ORDER BY seq)::text, '[]')
+  FROM audit_events WHERE payload->>'run_id' = '{run}';
+"""
+
+
+class Unavailable(RuntimeError):
+    """The container or the command inside it did not answer."""
+
+
+def redacted(value: Any) -> Any:  # noqa: ANN401 - recurses over arbitrary JSON
+    """The same payload with every credential replaced, at any depth."""
+    if isinstance(value, dict):
+        return {
+            key: (REDACTED if str(key).lower() in SECRET_KEYS else redacted(item))
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [redacted(item) for item in value]
+    if isinstance(value, str) and any(pattern.match(value) for pattern in CREDENTIAL_SHAPES):
+        return REDACTED
+    return value
+
+
+def _short(value: Any, limit: int = 24) -> str:  # noqa: ANN401 - a JSON scalar
+    text = "" if value is None else str(value).replace("\n", " ")
+    if not text:
+        return "-"
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def _prefix(value: Any, length: int = 8) -> str:  # noqa: ANN401 - a JSON scalar
+    """The head of an id or a digest: enough to join on, with no ellipsis noise."""
+    text = "" if value is None else str(value)
+    return text[:length] if text else "-"
+
+
+def compose(service: str, *argv: str, stdin: str = "", missing: str = "") -> str:
+    """Run one command in a stack container. `missing` names a benign failure."""
+    try:
+        done = subprocess.run(  # noqa: S603 - fixed argv, no shell, no caller input
+            [*COMPOSE, "exec", "-T", service, *argv],
+            input=stdin,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise Unavailable("docker is not on PATH") from exc
+    if done.returncode != 0:
+        if missing and missing in done.stderr:
+            return ""
+        detail = done.stderr.strip().splitlines()
+        raise Unavailable(detail[-1] if detail else f"{service} exited {done.returncode}")
+    return done.stdout
+
+
+def ledger(run_id: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """The run row and every audited event, in `seq` order."""
+    out = compose(
+        "postgres",
+        "sh",
+        "-c",
+        'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -X -v ON_ERROR_STOP=1',
+        stdin=LEDGER_SQL.format(run=run_id),
+    )
+    lines = out.splitlines()
+    row = json.loads(lines[0]) if lines else None
+    events = json.loads(lines[1]) if len(lines) > 1 and lines[1].strip() else []
+    for event in events:
+        event["payload"] = redacted(event.get("payload") or {})
+    return row, events
+
+
+def workflow_input(run_id: str) -> dict[str, Any] | None:
+    """The task the orchestrator was handed, or None when its workflow is gone."""
+    namespace = os.environ.get("TEMPORAL_NAMESPACE", "default")
+    raw = compose(
+        "temporal",
+        "temporal",
+        "workflow",
+        "show",
+        "--address",
+        "temporal:7233",
+        "--namespace",
+        namespace,
+        "--workflow-id",
+        f"run-{run_id}",
+        "--output",
+        "json",
+        missing="workflow not found",
+    )
+    if not raw.strip():
+        return None
+    events = json.loads(raw).get("events") or []
+    started = events[0].get("workflowExecutionStartedEventAttributes") if events else None
+    payloads = (started or {}).get("input", {}).get("payloads") or []
+    if not payloads:
+        return None
+    body = json.loads(base64.b64decode(payloads[0]["data"]).decode("utf-8"))
+    clean: dict[str, Any] = redacted(body)
+    return clean
+
+
+def summarise(kind: str, payload: dict[str, Any]) -> str:
+    """One line per event: what it means for a reader, not a field dump."""
+    if kind == "run.start":
+        return (
+            f"{payload.get('agent_id', '?')} pack={payload.get('prompt_pack_version', '?')}"
+            f" alias={payload.get('model_alias', '?')} tier={payload.get('risk_tier', '?')}"
+        )
+    if kind == "retrieval.query":
+        return (
+            f"{payload.get('collection', '?')} top_k={payload.get('top_k')}"
+            f" candidates={payload.get('candidate_k')}"
+            f" filter={_prefix(payload.get('filter_set_hash'), 20)}"
+        )
+    if kind == "retrieval.result":
+        sources = payload.get("source_uris") or []
+        cited = ", ".join(
+            f"{_short(uri, 44)}@{_prefix(rev, 8)} {float(score):.3f}"
+            for uri, rev, score in zip(
+                sources,
+                payload.get("revisions") or [],
+                payload.get("scores") or [],
+                strict=False,
+            )
+        )
+        return f"{payload.get('status', '?')} {len(sources)} chunk(s): {cited or '-'}"
+    if kind == "model.call":
+        return (
+            f"{payload.get('status')} {payload.get('alias')}/{payload.get('model')}"
+            f" in={payload.get('prompt_tokens')} out={payload.get('completion_tokens')}"
+            f" ${payload.get('cost_usd')} {payload.get('latency')}ms"
+            f" tool={payload.get('requested_tool') or '-'}"
+        )
+    if kind == "policy.decision":
+        return f"{payload.get('decision')} {payload.get('tool')} rule={payload.get('rule_id')}"
+    if kind == "dlp.event":
+        categories = ",".join(payload.get("categories") or []) or "-"
+        return (
+            f"{payload.get('surface')}/{payload.get('tool') or '?'}"
+            f" {payload.get('action')} {categories}"
+        )
+    if kind == "approval.decision":
+        return f"{payload.get('decision')} {payload.get('tool')} by={payload.get('approver')}"
+    if kind == "tool.call":
+        return (
+            f"{payload.get('tool')} {payload.get('status')} {payload.get('duration')}ms"
+            f" args={_prefix(payload.get('args_hash'))}"
+            f"{' replayed' if payload.get('replayed') else ''}"
+        )
+    if kind == "cache.lookup":
+        return f"{payload.get('decision')} score={payload.get('score')}"
+    if kind == "run.end":
+        flags = ",".join(payload.get("safety_flags") or []) or "-"
+        return (
+            f"{payload.get('outcome')} citations={len(payload.get('citation_ids') or [])}"
+            f" flags={flags}"
+        )
+    if kind == "recovery":
+        return f"{payload.get('failed_step')} -> {payload.get('strategy')}"
+    return ""
+
+
+def _asked(task: dict[str, Any] | None, started: dict[str, Any]) -> str:
+    """The question, or where it went when the workflow is no longer readable."""
+    if task is not None:
+        return (
+            f"asked: {task.get('task', '')}\n"
+            f"  tenant={task.get('tenant_id')} pack={task.get('prompt_pack_version')}"
+            f" alias={task.get('model_alias')}"
+            f" entitlements={','.join(task.get('entitlements') or []) or '-'}"
+        )
+    return (
+        "asked: (workflow gone; run.start kept"
+        f" task_sha256={_prefix(started.get('task_sha256'))}"
+        f" task_chars={started.get('task_chars')})"
+    )
+
+
+def render(
+    run: dict[str, Any] | None,
+    events: list[dict[str, Any]],
+    task: dict[str, Any] | None,
+) -> str:
+    """The whole report: the run, the question, then one line per event."""
+    started = next((event["payload"] for event in events if event["type"] == "run.start"), {})
+    run_id = (run or {}).get("id") or started.get("run_id", "")
+    lines = [f"run {run_id}"]
+    if run is not None:
+        lines.append(
+            f"  status={run.get('status')} agent={run.get('agent_id')}"
+            f" tier={run.get('risk_tier')} user={_prefix(run.get('user_id'))}"
+            f" created={run.get('created_at')}"
+        )
+    lines += ["", _asked(task, started), "", f"timeline: {len(events)} events"]
+    for event in events:
+        summary = summarise(event["type"], event.get("payload") or {})
+        lines.append(
+            f"  #{event.get('seq'):<5} {event['type']:<17}"
+            f" {event.get('actor_type')}/{_prefix(event.get('actor_id')):<10} {summary}".rstrip()
+        )
+    return "\n".join(lines) + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Print a run's ledger timeline and its task")
+    parser.add_argument("--run", required=True, help="the run id (a uuid)")
+    args = parser.parse_args(argv)
+
+    try:
+        run_id = str(uuid.UUID(args.run))
+    except ValueError:
+        print(f"debug-run: {args.run!r} is not a run id", file=sys.stderr)
+        return 2
+
+    try:
+        run, events = ledger(run_id)
+        task = workflow_input(run_id)
+    except Unavailable as exc:
+        print(f"debug-run: {exc}", file=sys.stderr)
+        return 4
+    if run is None and not events:
+        print(f"debug-run: no run {run_id} in the ledger", file=sys.stderr)
+        return 1
+    print(render(run, events, task), end="")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
