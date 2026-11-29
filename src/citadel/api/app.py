@@ -222,7 +222,7 @@ def create_app(
             # Never fall back to a default tenant or an anonymous principal. The
             # provider's text can quote the token or the key it failed against,
             # so it is logged and the caller gets a constant (#305).
-            logging.getLogger(__name__).warning("bearer token rejected: %s", exc)
+            logging.getLogger(__name__).warning("bearer verification failed: %s", exc)
             raise HTTPException(status_code=401, detail="invalid bearer token") from exc
 
     def _charge(
@@ -304,7 +304,7 @@ def create_app(
         except IdentityError as exc:
             # Same constant as the user path: which credential was tried, and
             # why it failed, is not the caller's to learn (#305).
-            logging.getLogger(__name__).warning("approval run token refused: %s", exc)
+            logging.getLogger(__name__).warning("approval verification failed: %s", exc)
             raise HTTPException(status_code=401, detail="invalid bearer token") from exc
         return Approver(
             tenant_id=context.tenant_id,
