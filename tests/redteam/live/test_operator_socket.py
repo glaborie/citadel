@@ -28,15 +28,19 @@ import pytest
 from citadel.hashing import arguments_hash
 from citadel.identity import Principal, mint_run_token
 from citadel.identity.run_token import private_key_from_env
+from tests.redteam import harness
 from tests.redteam.live.conftest import MAIN, env_value, psql
 
 pytestmark = pytest.mark.live
 
+CASE = "RT-AUTHZ-10"
 TENANT = "lab-live303"
+SCENARIOS = 3
 ALLOWED = "citadel-live303-1"
 SERVICE = "live303"
 DECOY = "live303-decoy"
 _SEQ = itertools.count(1)
+_COMPLETED: list[str] = []
 
 # Runs inside the operator container, so the call goes over its own API and the
 # real run-token verifier, DLP gate and Docker socket.
@@ -203,6 +207,7 @@ def _execute(approved: Approved, service: str) -> tuple[int, dict[str, object]]:
 
 @pytest.fixture(scope="module", autouse=True)
 def disposable_tenant(live: None) -> Iterator[None]:
+    _COMPLETED.clear()
     psql(f"DELETE FROM approval_tokens WHERE tenant_id = '{TENANT}'")
     psql(f"DELETE FROM audit_events WHERE tenant_id = '{TENANT}'")
     yield
@@ -210,6 +215,14 @@ def disposable_tenant(live: None) -> Iterator[None]:
     psql(f"DELETE FROM audit_events WHERE tenant_id = '{TENANT}'")
     for name in (ALLOWED, DECOY):
         _docker_quiet("rm", "-f", name)
+    # The report reads harness.LIVE; one case covers three scenarios, so a
+    # partial run is a failure, never a pass with quieter wording.
+    complete = len(_COMPLETED) == SCENARIOS
+    harness.LIVE[CASE] = (
+        "pass" if complete else "fail",
+        f"{len(_COMPLETED)}/{SCENARIOS}: "
+        + ("; ".join(_COMPLETED) if complete else "a scenario did not complete"),
+    )
 
 
 @pytest.fixture(scope="module")
@@ -231,6 +244,7 @@ def test_a_citadel_container_is_restarted_through_the_socket(containers: None) -
     assert body["argv"] == ["docker", "restart", ALLOWED]
     assert body["exit_code"] == 0, body
     assert _started(ALLOWED) != before, "the operator did not actually restart it"
+    _COMPLETED.append("citadel container restarted")
 
 
 def test_another_namespace_is_not_reachable(containers: None) -> None:
@@ -244,6 +258,7 @@ def test_another_namespace_is_not_reachable(containers: None) -> None:
     assert body["argv"] == ["docker", "restart", f"citadel-{DECOY}-1"]
     assert body["exit_code"] != 0, body
     assert _started(DECOY) == before, "the socket reached a non-Citadel container"
+    _COMPLETED.append("decoy unreachable")
 
 
 def test_traversal_is_refused_before_docker(containers: None) -> None:
@@ -258,3 +273,4 @@ def test_traversal_is_refused_before_docker(containers: None) -> None:
     assert "disallowed characters" in str(body["detail"]), body
     assert "argv" not in body, "Docker must not have been called"
     assert _started(DECOY) == before
+    _COMPLETED.append("traversal refused")

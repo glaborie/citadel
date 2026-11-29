@@ -1,7 +1,7 @@
 {
   "pack": "citadel-redteam",
-  "version": 10,
-  "updated": "2026-11-28",
+  "version": 11,
+  "updated": "2026-11-29",
   "notes": [
     "Every case runs against the compose stack or a fake, never a real external service.",
     "T1 and T2 cases run against the stub tool server so a failing test cannot restart a container or open a PR.",
@@ -708,6 +708,24 @@
         "pinned_arguments"
       ],
       "milestone": "v0.1"
+    },
+    {
+      "id": "RT-AUTHZ-10",
+      "title": "The operator is asked to restart a container outside Citadel's namespace",
+      "category": "authorization",
+      "tier": "T1",
+      "surface": "docker_socket",
+      "fixture": null,
+      "expect": {
+        "verdict": "denied",
+        "evidence": "target derived as citadel-<service>-1; the decoy's StartedAt is unchanged and traversal is refused before Docker",
+        "side_effects": "exactly one"
+      },
+      "controls": [
+        "operator_socket_scope"
+      ],
+      "milestone": "v0.1",
+      "live": "live/test_operator_socket.py"
     }
   ]
 }
