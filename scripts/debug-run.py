@@ -3,7 +3,8 @@
 
     make debug-run RUN=<run-id>
     make debug-run RUN=<run-id> JSON=1
-    uv run python scripts/debug-run.py --run <run-id> [--json]
+    make debug-report RUN=<run-id>
+    uv run python scripts/debug-run.py --run <run-id> [--json | --markdown]
 
 A run id joins several stores. The two that answer "what happened" and "what was
 it asked" are the audit ledger and the Temporal workflow input, and neither is
@@ -26,6 +27,11 @@ parsing prose (ADR-026). The events keep the trajectory schema's `type` and
 payload vocabulary, so they line up with a recorded trajectory; this is not a
 replacement for `citadel.evals.recorder`, which reads through the app role, adds
 `audit_id`s and refuses an incomplete trajectory.
+
+`--markdown` renders that document - the exact dictionary `--json` serialises -
+as a report: header table, question, outcome, timeline, evidence and tool calls.
+It is the shape an issue or a PR wants, and it goes through `redacted()` again so
+a document saved from elsewhere cannot smuggle a credential back in.
 
 Exit codes: 0 found, 1 no such run in either store, 2 bad usage, 4 the stack did
 not answer.
@@ -56,10 +62,14 @@ SECRET_KEYS = frozenset(
         "api_key",
     }
 )
-# A JWT or a bearer header in a field nobody expected to hold one.
-CREDENTIAL_SHAPES = (
-    re.compile(r"^ey[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}$"),
-    re.compile(r"^bearer\s+\S+", re.IGNORECASE),
+# A JWT or a bearer header in a field nobody expected to hold one - or embedded
+# in a sentence: the report prints the answer, which is model prose, and a
+# credential that reached it must not survive because it shares a string with
+# words. The bearer match needs a token-shaped tail so "bearer token" in prose
+# is left alone.
+CREDENTIAL_PATTERNS = (
+    re.compile(r"ey[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}"),
+    re.compile(r"bearer\s+[A-Za-z0-9._~+/=-]{16,}", re.IGNORECASE),
 )
 
 LEDGER_SQL = """
@@ -87,8 +97,10 @@ def redacted(value: Any) -> Any:  # noqa: ANN401 - recurses over arbitrary JSON
         }
     if isinstance(value, list):
         return [redacted(item) for item in value]
-    if isinstance(value, str) and any(pattern.match(value) for pattern in CREDENTIAL_SHAPES):
-        return REDACTED
+    if isinstance(value, str):
+        for pattern in CREDENTIAL_PATTERNS:
+            value = pattern.sub(REDACTED, value)
+        return value
     return value
 
 
@@ -259,6 +271,117 @@ def document(
     return {"run_id": run_id, "run": run, "task": task, "events": events}
 
 
+def _cell(value: Any, limit: int = 200) -> str:  # noqa: ANN401 - a JSON scalar
+    """One table cell: a pipe or a newline would end the row early."""
+    text = "" if value is None else str(value).replace("\r", " ").replace("\n", " ")
+    text = text.replace("|", "\\|")
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def _code(value: Any) -> str:  # noqa: ANN401 - a JSON scalar
+    text = _cell(value)
+    return f"`{text}`" if text else "-"
+
+
+def report(doc: dict[str, Any]) -> str:
+    """The document as Markdown, for an issue, a PR or a post-mortem."""
+    doc = redacted(doc)
+    run = doc.get("run") or {}
+    events = doc.get("events") or []
+    task = doc.get("task")
+    started = next(
+        (event["payload"] for event in events if event.get("type") == "run.start"), {}
+    )
+    ended = next((event["payload"] for event in events if event.get("type") == "run.end"), {})
+    run_id = doc.get("run_id") or run.get("id") or started.get("run_id") or "?"
+    tenant = run.get("tenant_id") or (task or {}).get("tenant_id") or started.get("tenant_id")
+
+    lines = [
+        f"# Run `{_cell(run_id)}`",
+        "",
+        "| status | agent | tier | tenant | events |",
+        "| --- | --- | --- | --- | --- |",
+        f"| {_cell(run.get('status') or '-')}"
+        f" | {_cell(run.get('agent_id') or started.get('agent_id') or '-')}"
+        f" | {_cell(run.get('risk_tier') or started.get('risk_tier') or '-')}"
+        f" | {_cell(tenant or '-')} | {len(events)} |",
+        "",
+    ]
+    if task is not None:
+        lines += [
+            f"**Asked:** {_cell(task.get('task'), 400)}",
+            "",
+            f"pack {_code(task.get('prompt_pack_version'))}"
+            f" · alias {_code(task.get('model_alias'))}"
+            f" · entitlements {_code(','.join(task.get('entitlements') or []) or '-')}",
+        ]
+    else:
+        lines += [
+            "**Asked:** workflow gone; the ledger kept"
+            f" `task_sha256={_prefix(started.get('task_sha256'), 16)}`"
+            f" and `task_chars={started.get('task_chars')}`",
+        ]
+
+    if ended:
+        flags = ", ".join(f"`{_cell(flag)}`" for flag in ended.get("safety_flags") or [])
+        lines += [
+            "",
+            "## Outcome",
+            "",
+            f"{_cell(ended.get('outcome') or '-')}"
+            f" · {len(ended.get('citation_ids') or [])} citation(s)"
+            f" · flags: {flags or 'none'}",
+        ]
+        answer = str(ended.get("answer") or "").strip()
+        if answer:
+            lines += ["", answer]
+
+    lines += ["", "## Timeline", "", "| # | event | actor | detail |", "|---:|---|---|---|"]
+    for event in events:
+        summary = summarise(str(event.get("type")), event.get("payload") or {})
+        lines.append(
+            f"| {event.get('seq')} | {_code(event.get('type'))}"
+            f" | {_cell(event.get('actor_type'))}/{_prefix(event.get('actor_id'))}"
+            f" | {_cell(summary) or '-'} |"
+        )
+
+    evidence: list[tuple[Any, Any, Any]] = []
+    for event in events:
+        if event.get("type") != "retrieval.result":
+            continue
+        payload = event.get("payload") or {}
+        evidence.extend(
+            zip(
+                payload.get("source_uris") or [],
+                payload.get("revisions") or [],
+                payload.get("scores") or [],
+                strict=False,
+            )
+        )
+    if evidence:
+        lines += ["", "## Evidence", "", "| source | revision | score |", "| --- | --- | --- |"]
+        for uri, revision, score in evidence:
+            lines.append(f"| {_code(uri)} | {_code(_prefix(revision))} | {_cell(score)} |")
+
+    calls = [event for event in events if event.get("type") == "tool.call"]
+    if calls:
+        lines += [
+            "",
+            "## Tool calls",
+            "",
+            "| # | tool | status | ms | args |",
+            "|---:|---|---|---:|---|",
+        ]
+        for event in calls:
+            payload = event.get("payload") or {}
+            lines.append(
+                f"| {event.get('seq')} | {_code(payload.get('tool'))}"
+                f" | {_cell(payload.get('status'))} | {_cell(payload.get('duration'))}"
+                f" | {_code(_prefix(payload.get('args_hash')))} |"
+            )
+    return "\n".join(lines) + "\n"
+
+
 def render(
     run: dict[str, Any] | None,
     events: list[dict[str, Any]],
@@ -287,7 +410,9 @@ def render(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Print a run's ledger timeline and its task")
     parser.add_argument("--run", required=True, help="the run id (a uuid)")
-    parser.add_argument("--json", action="store_true", help="one document, nothing else")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--json", action="store_true", help="one document, nothing else")
+    output.add_argument("--markdown", action="store_true", help="a report, as Markdown")
     args = parser.parse_args(argv)
 
     try:
@@ -307,6 +432,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if args.json:
         print(json.dumps(document(run_id, run, events, task), indent=2, sort_keys=True))
+    elif args.markdown:
+        print(report(document(run_id, run, events, task)), end="")
     else:
         print(render(run, events, task), end="")
     return 0
