@@ -35,3 +35,5 @@ secrets/*
 
 # a stray local store: the real one is the mlflow-data volume
 mlflow.db
+.cybedefend/config.json
+.windsurfrules
