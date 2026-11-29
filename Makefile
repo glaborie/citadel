@@ -258,6 +258,16 @@ worktree-prune:  ## Remove worktrees whose branch is already merged
 
 audit-verify:  ## Verify a tenant's audit chain and report unaudited tool calls
 	uv run python scripts/audit-verify.py $(or $(TENANT),lab-a)
+
+# Two stores answer "what happened" and "what was it asked". The task text is
+# only in the Temporal workflow input - which also carries a signed run token,
+# so the script removes every credential before printing and the output is safe
+# to paste into an issue.
+.PHONY: debug-run
+
+debug-run:  ## Print one run's ledger timeline and the task it was given (RUN=<run-id>)
+	@test -n "$(RUN)" || { echo "usage: make debug-run RUN=<run-id>" >&2; exit 2; }
+	@uv run --quiet python scripts/debug-run.py --run $(RUN)
 # Retention for the offloaded tool output. Only the body expires: `tool.call` keeps
 # the digest, the byte count and the stream, so the record still says bytes existed.
 # Needs a DSN that can see every tenant - the app role cannot, by design.

@@ -19,6 +19,10 @@ The answer is a claim about the model. It is never evidence about the host.
 
 ## 1. Read the ledger first
 
+`make debug-run RUN=<run-id>` prints the run row, the task and one line per
+event, with every credential already removed. Start there; drop to SQL when one
+payload's detail is the question:
+
 `http://localhost:18001/runs/<run-id>` gives the shape of the run - events in
 `seq` order plus the tool calls - and truncates the payloads. Read them whole:
 
@@ -46,7 +50,8 @@ Three facts that waste time every time they are rediscovered:
 
 The task text is deliberately absent from the ledger (`task_sha256`, `task_chars`
 only), and traces default to `CITADEL_TRACE_CONTENT=summary`, which does the
-same. It survives in the workflow input:
+same. It survives in the workflow input, which `make debug-run` decodes for you;
+by hand:
 
 ```bash
 docker compose exec -T temporal sh -c 'temporal workflow show --address temporal:7233 --namespace default --workflow-id run-<run-id> --output json' | python3 -c 'import base64,json,sys; s=json.load(sys.stdin)["events"][0]["workflowExecutionStartedEventAttributes"]; print(base64.b64decode(s["input"]["payloads"][0]["data"]).decode())'
