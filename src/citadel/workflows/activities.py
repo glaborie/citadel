@@ -208,6 +208,19 @@ def _stored_flags(stored: dict[str, Any]) -> list[str]:
     return [str(flag) for flag in flags if isinstance(flag, str)]
 
 
+def _third_party(tool: str, payload: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Label output that someone outside the tenant wrote, before it enters context.
+
+    The catalog decides which tools answer with third-party text. The label and the
+    flags travel with the payload so a replay of the stored row keeps both. The
+    label goes into the text before the event cap, so truncation cannot strip it.
+    """
+    spec = load_catalog().get(tool)
+    if spec is None or spec.content_origin != "external":
+        return payload, []
+    return payload, _label_streams(payload, source=tool)
+
+
 def _replayed(call: ToolCall, key: str, stored: dict[str, Any]) -> ToolResult:
     """The result of a repeated attempt, describing the output it hands back.
 
@@ -757,7 +770,7 @@ class ToolActivities:
         reports = _dlp_reports(payload)
         if reports is not None:
             self._audit_dlp(call, reports)
-        flags = self._origin_labels(call, payload)
+        payload, flags = _third_party(call.tool, payload)
         capped, output_ref, stored = cap_and_offload(self._dsn, call, payload)
         return ToolResult(
             status="executed",
@@ -772,21 +785,6 @@ class ToolActivities:
             output_stored=stored,
             content_flags=flags,
         )
-
-    def _origin_labels(self, call: ToolCall, payload: dict[str, Any]) -> list[str]:
-        """Label output the catalog says third parties wrote, and flag what it earned.
-
-        The sandbox path carried no content_flags: `gh` reads and `docker logs`
-        hand the model text outside parties wrote - a PR comment, a request line
-        a client chose (#240) - so the research path's label and scan apply here
-        too. The label goes into the text before the event cap, so truncation
-        cannot strip it; the flags go on the payload as well, so the idempotency
-        row keeps them and a replayed call reports the same taint.
-        """
-        spec = load_catalog().get(call.tool)
-        if spec is None or spec.content_origin != "external":
-            return []
-        return _label_streams(payload, source=call.tool)
 
     def _audit_dlp(self, call: ToolCall, reports: list[Any]) -> None:
         # One event per surface, passes included: the ledger has to show the

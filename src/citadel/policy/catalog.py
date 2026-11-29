@@ -37,8 +37,8 @@ class ToolSpec:
     # Who wrote the output: "internal" is the tenant's own infrastructure
     # answering (container state, compose files, a write's receipt); "external"
     # carries text third parties chose - PR titles and bodies, diffs, log lines
-    # written by HTTP clients - and is labelled and flagged exactly like web
-    # content before it reaches a model (#240).
+    # written by HTTP clients, repository descriptions - and is labelled and
+    # flagged exactly like web content before it reaches a model (#240).
     content_origin: str = "internal"
 
 

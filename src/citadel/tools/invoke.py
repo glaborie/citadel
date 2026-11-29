@@ -17,6 +17,8 @@ from citadel.tools.allowlist import AllowedCommand, CommandDenied, match
 
 # Conservative: ids, names, paths inside a repo. No spaces, no separators.
 _VALUE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:@/-]*$")
+# A bounded numeric filter: `>1000`, `>=1000`, `<500`, or a plain number.
+_NUMERIC_FILTER = re.compile(r"^(>=|<=|>|<)?\d{1,9}$")
 
 
 def container_name(service: str) -> str:
@@ -115,16 +117,9 @@ def _render(name: str, param: Any, value: Any) -> Sequence[str]:
     if len(value) > param.max_length:
         raise CommandDenied(f"argument {name!r} exceeds {param.max_length} characters")
     if param.kind == "text":
-        # Short prose that stays on the command line (a PR title). One line,
-        # printable; the allowlist matcher still rejects shell metacharacters and
-        # ".." on the built argv, so a title cannot contain an ellipsis. A body
-        # is not text: it travels as a file (`body_file`), because a body is where
-        # the ellipses, version ranges and fenced blocks live.
-        if param.flag is None:
-            raise CommandDenied(f"argument {name!r} is text without a flag name")
-        if not value.strip() or any(ch < " " or ch == "\x7f" for ch in value):
-            raise CommandDenied(f"argument {name!r} must be one printable line")
-        return [param.flag, value]
+        return _render_text(name, param, value)
+    if param.kind == "comparison":
+        return _render_comparison(name, param, value)
     if not _VALUE.match(value):
         raise CommandDenied(f"argument {name!r} has disallowed characters")
     if param.kind == "flag":
@@ -132,3 +127,22 @@ def _render(name: str, param: Any, value: Any) -> Sequence[str]:
             raise CommandDenied(f"argument {name!r} is a flag without a flag name")
         return [param.flag, value]
     return [value]
+
+
+def _render_text(name: str, param: Any, value: str) -> list[str]:
+    # Short prose that stays on the command line (a PR title, a search query).
+    # One line, printable; the allowlist matcher still rejects shell metacharacters
+    # and ".." on the built argv. Without a flag it is a bounded positional
+    # argument. A body is not text: it travels as a file (`body_file`), because a
+    # body is where the ellipses, version ranges and fenced blocks live.
+    if not value.strip() or any(ch < " " or ch == "\x7f" for ch in value):
+        raise CommandDenied(f"argument {name!r} must be one printable line")
+    if param.flag is None:
+        return [value]
+    return [param.flag, value]
+
+
+def _render_comparison(name: str, param: Any, value: str) -> list[str]:
+    if param.flag is None or not _NUMERIC_FILTER.match(value):
+        raise CommandDenied(f"argument {name!r} must be a bounded numeric filter")
+    return [param.flag, value]

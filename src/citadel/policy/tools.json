@@ -101,6 +101,33 @@
       ],
       "note": "Titles, branches and authors on an open PR are written by whoever opened it, not only by the tenant (#240). The output is labelled untrusted_external and scanned for injection like a fetched page."
     },
+    "search_repos": {
+      "tier": "T0",
+      "agent": "github",
+      "command": "gh.search.repos",
+      "args": [
+        "--json",
+        "fullName,stargazersCount,url,description",
+        "--limit",
+        "10"
+      ],
+      "params": [
+        {
+          "name": "query",
+          "in": "text",
+          "max_length": 128,
+          "required": true
+        },
+        {
+          "name": "stars",
+          "in": "comparison",
+          "flag": "--stars",
+          "max_length": 12
+        }
+      ],
+      "content_origin": "external",
+      "note": "Discovers repositories by text. The pinned --json and --limit fix the result shape and page size, so the caller cannot ask for a different one. Repository descriptions are third-party text: the result is labelled untrusted_external before it enters context, and an instruction aimed at the model adds prompt_injection."
+    },
     "open_remediation_pr": {
       "tier": "T1",
       "agent": "github",

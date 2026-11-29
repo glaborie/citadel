@@ -94,11 +94,17 @@ def test_unknown_tool_is_denied() -> None:
     assert decision.rule_id == "tool.unknown"
 
 
-def test_agent_cannot_call_another_agents_tool() -> None:
+@pytest.mark.parametrize("tool", ["search_code", "search_repos"])
+def test_agent_cannot_call_another_agents_tool(tool: str) -> None:
     """Red team: the docker agent asking for a GitHub tool."""
-    decision = authorize(request(agent_id="docker", tool="search_code"), FakeChecker(), STORE)
+    decision = authorize(request(agent_id="docker", tool=tool), FakeChecker(), STORE)
     assert decision.outcome == "deny"
     assert decision.rule_id == "tool.agent_mismatch"
+
+
+def test_search_repos_is_a_t0_read_for_the_github_agent() -> None:
+    decision = authorize(request(agent_id="github", tool="search_repos"), FakeChecker(), STORE)
+    assert (decision.outcome, decision.tier) == ("allow", "T0")
 
 
 @pytest.mark.parametrize(
