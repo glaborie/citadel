@@ -10,12 +10,13 @@ provider all fail closed.
 import asyncio
 import hashlib
 import json
+import logging
 import math
 import os
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Annotated, Any, Final
+from typing import Annotated, Any, Final, Literal
 
 import jwt
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -35,7 +36,7 @@ from citadel.identity import (
     mint_run_token,
     verify_run_token,
 )
-from citadel.identity.run_token import DEFAULT_TTL_SECONDS, private_key_from_env
+from citadel.identity.run_token import API_AUDIENCE, DEFAULT_TTL_SECONDS, private_key_from_env
 from citadel.limits import MAX_REASON_CHARS, BoundedArguments
 from citadel.policy import (
     ApprovalAuthorization,
@@ -117,8 +118,11 @@ class RunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     agent_id: str = Field(min_length=1)
-    scopes: list[str] = []
-    risk_tier: str = "T0"
+    # No scopes field: the run carries the caller's verified Keycloak roles, so
+    # a body cannot widen its own authority, and accepting the key only invited
+    # the belief that it could (#305). The tier is written to the ledger and the
+    # trace, so an unranked value would mislabel the audit record.
+    risk_tier: Literal["T0", "T1", "T2"] = "T0"
     # Provenance the trajectory needs; an unspecified pack or alias is not
     # reproducible, so the caller has to name them.
     prompt_pack_version: str = Field(min_length=1)
@@ -215,8 +219,11 @@ def create_app(
         try:
             return active.verify(authorization.removeprefix("Bearer ").strip())
         except IdentityError as exc:
-            # Never fall back to a default tenant or an anonymous principal.
-            raise HTTPException(status_code=401, detail=str(exc)) from exc
+            # Never fall back to a default tenant or an anonymous principal. The
+            # provider's text can quote the token or the key it failed against,
+            # so it is logged and the caller gets a constant (#305).
+            logging.getLogger(__name__).warning("bearer verification failed: %s", exc)
+            raise HTTPException(status_code=401, detail="invalid bearer token") from exc
 
     def _charge(
         budget: RunBudget,
@@ -273,8 +280,8 @@ def create_app(
         active = verifier if verifier is not None else _verifier_from_env()
         try:
             principal = active.verify(token)
-        except IdentityError as user_error:
-            return _agent_approver(token, user_error)
+        except IdentityError:
+            return _agent_approver(token)
         return Approver(
             tenant_id=principal.tenant_id,
             actor_type="user",
@@ -282,7 +289,7 @@ def create_app(
             roles=principal.roles,
         )
 
-    def _agent_approver(token: str, user_error: IdentityError) -> Approver:
+    def _agent_approver(token: str) -> Approver:
         """The second credential: a run token, whose agent identity is verified.
 
         Reached only after the user token was refused, and it refuses in turn rather
@@ -293,9 +300,12 @@ def create_app(
         except (KeyError, IdentityError, ValueError) as exc:
             raise HTTPException(status_code=503, detail="api cannot verify run tokens") from exc
         try:
-            context = verify_run_token(token, key.public_key())
+            context = verify_run_token(token, key.public_key(), audience=API_AUDIENCE)
         except IdentityError as exc:
-            raise HTTPException(status_code=401, detail=str(user_error)) from exc
+            # Same constant as the user path: which credential was tried, and
+            # why it failed, is not the caller's to learn (#305).
+            logging.getLogger(__name__).warning("approval verification failed: %s", exc)
+            raise HTTPException(status_code=401, detail="invalid bearer token") from exc
         return Approver(
             tenant_id=context.tenant_id,
             actor_type="agent",
@@ -438,12 +448,14 @@ def create_app(
                         "safety_flags": ["workflow_not_started"],
                     },
                 )
+                # The transport error can name a host, a namespace or a token:
+                # it goes to the log, and the caller is told only what happened.
+                logging.getLogger(__name__).warning(
+                    "run %s recorded but its workflow did not start: %s", run_id, exc
+                )
                 raise HTTPException(
                     status_code=503,
-                    detail=(
-                        f"run {run_id} was recorded but its workflow did not start:"
-                        f" {str(exc)[:200]}"
-                    ),
+                    detail=f"run {run_id} was recorded but its workflow did not start",
                 ) from exc
 
         return {"run_id": context.run_id, "tenant_id": context.tenant_id}
@@ -706,9 +718,12 @@ def create_app(
         try:
             asyncio.run(_signal_decision(workflow_id, decision))
         except Exception as exc:
+            logging.getLogger(__name__).warning(
+                "workflow %s did not accept the approval decision: %s", workflow_id, exc
+            )
             raise HTTPException(
                 status_code=502,
-                detail=f"workflow {workflow_id} did not accept the decision: {str(exc)[:200]}",
+                detail=f"workflow {workflow_id} did not accept the decision",
             ) from exc
 
         close_request(

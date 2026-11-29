@@ -169,17 +169,14 @@ def user_token(username: str) -> str:
     )
 
 
-def run_body(
-    *, agent: str, risk_tier: str, pack: str, alias: str, task: str, scopes: list[str] | None = None
-) -> dict[str, Any]:
+def run_body(*, agent: str, risk_tier: str, pack: str, alias: str, task: str) -> dict[str, Any]:
     """Exactly the fields `RunRequest` accepts; it forbids anything else.
 
-    `scopes` is empty unless asked for: the tool authorization reads it, so a run that needs
-    a tool says so rather than inheriting one silently.
+    There is no scope field: the tool authorization reads the caller's Keycloak roles, so a
+    body cannot widen them (issue #305).
     """
     return {
         "agent_id": agent,
-        "scopes": sorted(set(scopes or [])),
         "risk_tier": risk_tier,
         "prompt_pack_version": pack,
         "model_alias": alias,
@@ -213,8 +210,7 @@ def main() -> int:
     parser.add_argument("--agent", default="docker", help="agent whose skill pack runs it")
     parser.add_argument("--pack", default="", help="prompt pack version (default: <agent>-1.0.0)")
     parser.add_argument("--alias", default="auto/best-fast", help="model alias")
-    parser.add_argument("--risk-tier", default="T0")
-    parser.add_argument("--scopes", default="", help="comma-separated tool scopes the run may use")
+    parser.add_argument("--risk-tier", default="T0", choices=["T0", "T1", "T2"])
     parser.add_argument("--user", default="alice", help="dev user whose identity the run carries")
     parser.add_argument("--token-only", action="store_true", help="print a bearer token and stop")
     parser.add_argument("--wait", action="store_true", help="poll until the run leaves 'created'")
@@ -232,7 +228,6 @@ def main() -> int:
         pack=args.pack or default_pack(args.agent),
         alias=args.alias,
         task=args.task,
-        scopes=[scope.strip() for scope in args.scopes.split(",") if scope.strip()],
     )
     created = submit(token, body)
     run_id = str(created["run_id"])

@@ -297,6 +297,9 @@ def _assert_refuses_framing(response: Any) -> None:
     csp = response.headers["content-security-policy"]
     assert "frame-ancestors 'none'" in csp
     assert "form-action 'self'" in csp
+    # A deny-by-default source list, not a handful of refusals (#305).
+    assert "default-src 'none'" in csp
+    assert "style-src 'unsafe-inline'" in csp
 
 
 @pytest.mark.parametrize(
