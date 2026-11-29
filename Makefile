@@ -274,6 +274,14 @@ debug-run:  ## Print one run's ledger timeline and the task it was given (RUN=<r
 debug-report:  ## Print one run as a Markdown report (RUN=<run-id>)
 	@test -n "$(RUN)" || { echo "usage: make debug-report RUN=<run-id>" >&2; exit 2; }
 	@uv run --quiet python scripts/debug-run.py --run $(RUN) --markdown
+
+.PHONY: debug-issue
+
+# Posts a comment through the operator's gh. It writes to an external system and
+# a second run adds a second comment, so DRY_RUN=1 prints the body first.
+debug-issue:  ## Post a run's Markdown report on an issue (RUN=<run-id> ISSUE=<number> [DRY_RUN=1])
+	@test -n "$(RUN)" && test -n "$(ISSUE)" || { echo "usage: make debug-issue RUN=<run-id> ISSUE=<number> [DRY_RUN=1]" >&2; exit 2; }
+	@uv run --quiet python scripts/debug-run.py --run $(RUN) --issue $(ISSUE) $(if $(DRY_RUN),--dry-run)
 # Retention for the offloaded tool output. Only the body expires: `tool.call` keeps
 # the digest, the byte count and the stream, so the record still says bytes existed.
 # Needs a DSN that can see every tenant - the app role cannot, by design.

@@ -25,8 +25,11 @@ same facts as one document on stdout, for a report or a diff between two runs;
 the errors still go to stderr, so a failed run yields no partial JSON.
 `make debug-report RUN=<run-id>` renders that document as Markdown - header,
 question, outcome, timeline, evidence, tool calls and the answer - which is the
-shape an issue wants. Start there; drop to SQL when one payload's detail is the
-question:
+shape an issue wants; `make debug-issue RUN=<run-id> ISSUE=<n> DRY_RUN=1` shows
+that body and the plan, and the same command without `DRY_RUN` posts it as a
+comment through your `gh`. Posting is a write to an external system and each run
+adds a comment, so read it first. Start there; drop to SQL when one payload's
+detail is the question:
 
 `http://localhost:18001/runs/<run-id>` gives the shape of the run - events in
 `seq` order plus the tool calls - and truncates the payloads. Read them whole:

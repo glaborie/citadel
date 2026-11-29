@@ -4,7 +4,8 @@
     make debug-run RUN=<run-id>
     make debug-run RUN=<run-id> JSON=1
     make debug-report RUN=<run-id>
-    uv run python scripts/debug-run.py --run <run-id> [--json | --markdown]
+    make debug-issue RUN=<run-id> ISSUE=<number> [DRY_RUN=1]
+    uv run python scripts/debug-run.py --run <run-id> [--json | --markdown | --issue N]
 
 A run id joins several stores. The two that answer "what happened" and "what was
 it asked" are the audit ledger and the Temporal workflow input, and neither is
@@ -32,6 +33,12 @@ replacement for `citadel.evals.recorder`, which reads through the app role, adds
 as a report: header table, question, outcome, timeline, evidence and tool calls.
 It is the shape an issue or a PR wants, and it goes through `redacted()` again so
 a document saved from elsewhere cannot smuggle a credential back in.
+
+`--issue N` posts that report as a comment through the operator's own `gh`.
+That is a write to an external system: each run adds a new comment rather than
+editing one, and the body carries the task, the answer and the tenant to
+everyone who can read the issue. `--dry-run` prints the body and the plan and
+posts nothing, so a public tracker can be checked first.
 
 Exit codes: 0 found, 1 no such run in either store, 2 bad usage, 4 the stack did
 not answer.
@@ -283,6 +290,24 @@ def _code(value: Any) -> str:  # noqa: ANN401 - a JSON scalar
     return f"`{text}`" if text else "-"
 
 
+def post_issue(issue: int, body: str) -> str:
+    """Post one comment through the authenticated `gh`, returning its URL."""
+    try:
+        done = subprocess.run(  # noqa: S603 - fixed argv, no shell, no caller input
+            ["gh", "issue", "comment", str(issue), "--body-file", "-"],
+            input=body,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise Unavailable("gh is not on PATH") from exc
+    if done.returncode != 0:
+        detail = done.stderr.strip().splitlines()
+        raise Unavailable(detail[-1] if detail else f"gh exited {done.returncode}")
+    return done.stdout.strip() or f"commented on issue {issue}"
+
+
 def report(doc: dict[str, Any]) -> str:
     """The document as Markdown, for an issue, a PR or a post-mortem."""
     doc = redacted(doc)
@@ -413,12 +438,22 @@ def main(argv: list[str] | None = None) -> int:
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--json", action="store_true", help="one document, nothing else")
     output.add_argument("--markdown", action="store_true", help="a report, as Markdown")
+    output.add_argument("--issue", type=int, help="post the Markdown report on this issue")
+    parser.add_argument(
+        "--dry-run", action="store_true", help="with --issue: print the body, post nothing"
+    )
     args = parser.parse_args(argv)
 
     try:
         run_id = str(uuid.UUID(args.run))
     except ValueError:
         print(f"debug-run: {args.run!r} is not a run id", file=sys.stderr)
+        return 2
+    if args.dry_run and args.issue is None:
+        print("debug-run: --dry-run only applies with --issue", file=sys.stderr)
+        return 2
+    if args.issue is not None and args.issue < 1:
+        print(f"debug-run: {args.issue} is not an issue number", file=sys.stderr)
         return 2
 
     try:
@@ -434,6 +469,18 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(document(run_id, run, events, task), indent=2, sort_keys=True))
     elif args.markdown:
         print(report(document(run_id, run, events, task)), end="")
+    elif args.issue is not None:
+        body = report(document(run_id, run, events, task))
+        if args.dry_run:
+            print(body, end="")
+            print(f"debug-run: dry run, would comment on issue {args.issue}", file=sys.stderr)
+            return 0
+        try:
+            posted = post_issue(args.issue, body)
+        except Unavailable as exc:
+            print(f"debug-run: {exc} (hint: gh auth status)", file=sys.stderr)
+            return 4
+        print(posted)
     else:
         print(render(run, events, task), end="")
     return 0
