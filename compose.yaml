@@ -385,6 +385,37 @@ services:
     networks:
       - internal
 
+  # Landing point for the host-side drift check (#285). Prometheus cannot scrape
+  # the operator's systemd timer, so the wrapper pushes one set of gauges per run.
+  # Published on loopback only - the host job is the only caller - and scraped
+  # over `internal`. No bearer token: pushgateway has no auth to offer, and the
+  # only scraper is Prometheus on the same network (recorded as a limit in
+  # docs/operations/policy-drift-check.md). No persistence file: a restart drops
+  # the last verdict, which `CitadelPolicyDriftStale` is there to notice.
+  #
+  # `edge` is here for the publish, not for reach: Docker ignores a published port
+  # on an internal-only network, and the result is silent - PortBindings is set,
+  # nothing listens, and every push fails with a connection refused while the
+  # check still exits 0 (#287). The bind stays on 127.0.0.1, so nothing off-host
+  # can reach the gauges.
+  pushgateway:
+    image: prom/pushgateway:v1.9.0@sha256:98a458415f8f5afcfd45622d289a0aa67063563bec0f90d598ebc76783571936
+    ports:
+      - "127.0.0.1:19091:9091"
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "/bin/wget", "-q", "--spider", "http://127.0.0.1:9091/-/healthy"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    logging: *logging
+    networks:
+      - internal
+      - edge
+
   grafana:
     # Operator UI for the metrics. Internal only and no published port: Docker
     # binds nothing on an internal network, and an unauthenticated dashboard
@@ -483,9 +514,11 @@ services:
     tmpfs:
       - /tmp
     pids_limit: 128
-    # TEI's warmup spikes past 512m (137/OOM at 512m, measured); the steady
-    # footprint is well under this.
-    mem_limit: 1024m
+    # Measured on this image (issue #269): warmup peaks at 1365 MiB and a full
+    # 50-candidate /rerank adds about 1 MiB, so the ceiling is set by warmup,
+    # not by load. 1024m OOM-killed the server before it ever served. 1792m
+    # leaves roughly 30% over the measured peak.
+    mem_limit: 1792m
     healthcheck:
       # A bash TCP probe needs nothing else in the image.
       test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080"]
@@ -617,6 +650,10 @@ services:
       CITADEL_CONSOLE_CLIENT_ID: citadel-console
       CITADEL_CONSOLE_REDIRECT_URI: http://localhost:18001/callback
       CITADEL_CONSOLE_SESSION_KEY_FILE: /run/secrets/console_session_key
+      # The stock stack serves the console on loopback over plain http, where a
+      # browser will not send a Secure cookie. Behind TLS, leave this unset (or
+      # set it true) so the __Host- form is used (#302).
+      CITADEL_CONSOLE_COOKIE_SECURE: "${CITADEL_CONSOLE_COOKIE_SECURE:-false}"
       CITADEL_API_URL: http://api:8000
       CITADEL_DB_DSN_FILE: /run/secrets/db_dsn
       CITADEL_APPROVAL_TTL_SECONDS: ${CITADEL_APPROVAL_TTL_SECONDS:-300}
@@ -841,6 +878,10 @@ services:
       - db_dsn
       - gh_write_token
     volumes:
+      # The one component allowed to hold the raw socket, because it is the T1
+      # writer: see the ADR-023 amendment (#303). Everything else reaches
+      # Docker through the read-only proxy; the custody test is in
+      # tests/test_compose_hardening.py.
       - /var/run/docker.sock:/var/run/docker.sock
     depends_on:
       postgres:
@@ -1004,6 +1045,32 @@ services:
     networks:
       - internal
       - sandbox
+
+  # One-shot policy load: `make policy-bootstrap`. The Keycloak admin password is
+  # mounted for this run only, so the api -- reachable from inside the network --
+  # never holds the credential that can mint identities (#273). Idempotent, and
+  # `up` does not start it: a refresh is a deliberate action.
+  policy-bootstrap:
+    <<: *app
+    profiles: ["tools"]
+    restart: "no"
+    command: ["python", "-m", "citadel.policy.bootstrap"]
+    environment:
+      OPENFGA_API_URL: http://openfga:8080
+      OPENFGA_STORE_NAME: ${OPENFGA_STORE_NAME:-citadel}
+      KEYCLOAK_ADMIN_URL: http://keycloak:8080
+      KEYCLOAK_REALM: ${KEYCLOAK_REALM:-citadel}
+      KEYCLOAK_ADMIN_USER: ${KEYCLOAK_ADMIN_USER}
+      KEYCLOAK_ADMIN_PASSWORD_FILE: /run/secrets/keycloak_admin_password
+    secrets:
+      - keycloak_admin_password
+    depends_on:
+      keycloak:
+        condition: service_healthy
+      openfga-migrate:
+        condition: service_completed_successfully
+    networks:
+      - internal
 
 
 volumes:

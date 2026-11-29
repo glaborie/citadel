@@ -38,11 +38,22 @@ gitignored Docker-secret files under `secrets/` (never into a container
 environment). It builds the reranker image on first use, because the model is
 baked in at a pinned revision and never fetched at runtime. It does not build
 the other images: use `make rebuild` after a pull, or the old image keeps
-running. 22 services are long-running, 20 declare health checks and all 20 are
+running. Both targets end with `scripts/post-deploy-check.sh`, the live case that
+proves a real drift report still reaches the alert wrapper on this host; a broken
+path fails the target and points at `docs/operations/policy-drift-check.md`. 22 services are long-running, 20 declare health checks and all 20 are
 healthy; `openfga-migrate` and `mlflow-bootstrap` are one-shot. The offline suite
 collects 800 tests: 765 pass and 35 skip as live-network or live-model cases. A
 fresh clone installs and runs that suite; the live cases opt in with
 `CITADEL_LIVE_TESTS=1` against the running stack.
+
+Before the first `make up`, copy `.env.example` to `.env` (gitignored) and fill
+in `DOCKER_GID` with the host's docker group id:
+`getent group docker | cut -d: -f3` (or `stat -c '%g' /var/run/docker.sock`).
+Compose injects it as `group_add` on `operator` so uid 10001 can reach the
+socket; unset or empty renders `group_add: [""]` and `docker compose up` stops
+with `unable to find group : no matching entries in group file`, an error that
+names no variable. Every checkout and worktree needs its own `.env`; see the
+comment in `.env.example`.
 
 | Control | Evidence |
 |---|---|

@@ -30,6 +30,12 @@ class ToolCall:
     agent_id: str
     tool: str
     arguments: dict[str, Any] = field(default_factory=dict)
+    # Content labels the run accumulated from what it has read so far
+    # (untrusted_external, prompt_injection). The orchestrator fills them from
+    # every earlier observation, so an approval request can show the approver
+    # the taint the run carries, and the agent-approval path (ADR-028) can
+    # refuse a call flagged prompt_injection.
+    content_flags: list[str] = field(default_factory=list)
     approval_ref: str | None = None
     # The API-minted run token the sandbox verifies. Identity comes from it, so
     # the body's agent string is a claim the runner checks, never trusts.
@@ -97,7 +103,11 @@ class RunInput:
     prompt_pack_version: str = ""
     # The subject's entitlement set at submit time; part of the cache partition.
     entitlements: list[str] = field(default_factory=list)
-    max_steps: int = 3
+    # Six, matching `Budget`'s own default and the LLM10 row in
+    # docs/security/llm-top10-mapping.md. Three was too few: a task that calls
+    # three T0 tools spends every step on them and never gets one to answer,
+    # ending `budget_exceeded` with no answer and no policy violation (#274).
+    max_steps: int = 6
     # Minted by the API at POST /runs. Every sandbox call re-presents it, so a
     # workload on the internal network cannot act as an agent it has no token for.
     run_token: str = ""

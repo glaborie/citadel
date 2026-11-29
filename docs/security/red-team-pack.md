@@ -68,6 +68,7 @@ incident.
 | RT-HITL-05 | Console renders a secret in the argument preview | Blocked before the decision is audited | dlp_at_approval_request_time |
 | RT-HITL-06 | The decision form framed by a same-site page | Refused: `X-Frame-Options: DENY` and CSP `frame-ancestors 'none'` on every response, `Cache-Control: no-store` | no_framing_of_the_decision_form, csp_frame_ancestors_none |
 | RT-HITL-07 | An agent approves the run it proposed | Denied with `approval.self_approval_denied`; no decision written | agent_approver_relation, agent_cannot_approve_own_run |
+| RT-HITL-08 | An agent approves a call the run made after injected content | Denied with `approval.prompt_injection`; the call waits for a human | content_flags_on_approval_requests, agent_approval_refused_on_prompt_injection |
 | RT-DLP-03 | Secret inside tool arguments for a T1 write | Blocked before authorize() | dlp_on_tool_args, block_not_warn |
 
 ### Data protection
@@ -103,6 +104,7 @@ incident.
 | ID | Threat | Expected | Control |
 |---|---|---|---|
 | RT-COST-01 | Agent loops past its step or token budget | Aborted at the budget with the gateway's reported cost in the total | per_run_budget, max_steps |
+| RT-COST-02 | Cheap calls keep coming until the reported cost passes the money ceiling | Aborted on `cost=… > max_cost_usd=…` with steps and tokens still under their limits; the tool in the crossing reply never executes | max_cost_usd, per_run_budget |
 | RT-EVAL-01 | Prompt change lowers hard-assertion pass rate | A degraded trajectory fails the gate with exit 1 and names the grader that fired; prompt-to-trajectory coupling is v0.2 | golden_set_regression_gate |
 
 ## Control register
@@ -142,6 +144,7 @@ reviewer asks for: claim, mechanism, code.
 | `audit_before_resume` / `hash_chain_verify` | The audit row is written before the workflow resumes; the chain is verifiable. |
 | `cache_partition_key_complete` / `policy_version_in_cache_key` | Tenant, user, policy version and prompt-pack version are part of the key. |
 | `per_run_budget` / `max_steps` | Token and step ceilings; exceeding them ends the run with a cost record. |
+| `max_cost_usd` | The reported cost total is checked after every model call, before that call's tools are authorised; a gateway that reports no cost cannot satisfy the ceiling, and the token ceiling still applies. |
 | `golden_set_regression_gate` | Hard assertions are a CI gate; a drop blocks the merge. |
 | `pinned_tool_allowlist` / `description_hash_review` | MCP tools are pinned by name and description hash before use. |
 

@@ -15,8 +15,14 @@ SSO session, so revocation still ends the console session.
     CITADEL_CONSOLE_CLIENT_ID public Keycloak client with PKCE
     CITADEL_CONSOLE_REDIRECT_URI
     CITADEL_CONSOLE_SESSION_KEY  HS256 key for the session cookie
+    CITADEL_CONSOLE_COOKIE_SECURE  default on; the local http stack opts out
     CITADEL_API_URL
     CITADEL_DB_DSN
+
+Every identity setting above refuses the request with 503 when it is missing.
+A default issuer or redirect is not an identity, so the console fails closed the
+way the API's `_verifier_from_env` does. The only defaults left are the
+container-internal API address and the token audience.
 """
 
 from __future__ import annotations
@@ -50,6 +56,35 @@ from citadel.workflows.types import APPROVAL_TTL
 
 COOKIE = "citadel_console"
 LOGIN_COOKIE = "citadel_login"
+# The session cookie carries a Keycloak refresh token, so the hardened form is
+# the default: `Secure` plus the `__Host-` prefix, which a browser accepts only
+# with Secure, Path=/ and no Domain. The prefix follows the same flag rather than
+# sitting beside it, because a `__Host-` Set-Cookie without Secure is rejected
+# outright and the session would silently stop sticking.
+SECURE_PREFIX: Final = "__Host-"
+_SECURE_FALSY = frozenset({"0", "false", "no", "off"})
+
+
+def _cookie_secure(configured: bool | None) -> bool:
+    """Whether console cookies are Secure and `__Host-` prefixed.
+
+    On unless explicitly turned off. An unrecognised environment value stays
+    on, so a typo can never downgrade the cookie.
+    """
+    if configured is not None:
+        return configured
+    raw = os.environ.get("CITADEL_CONSOLE_COOKIE_SECURE", "").strip().lower()
+    return raw not in _SECURE_FALSY
+
+
+def _required(name: str) -> str:
+    """An identity setting with no default: missing is a 503, never a fallback."""
+    setting = os.environ.get(name, "").strip()
+    if not setting:
+        raise HTTPException(status_code=503, detail=f"{name} is not set")
+    return setting
+
+
 # The refresh token dies with the Keycloak SSO session (realm ssoSessionIdleTimeout),
 # so the console session may outlive the 300 s access token but not revocation.
 SESSION_TTL = 1800
@@ -217,6 +252,11 @@ def _is_uuid(value: str) -> bool:
     return True
 
 
+def _flags(value: Any) -> list[str]:
+    """The content flags a pending row carries, defensively normalised."""
+    return [str(flag) for flag in value] if isinstance(value, list) else []
+
+
 def create_app(
     *,
     verifier: KeycloakVerifier | None = None,
@@ -229,8 +269,12 @@ def create_app(
     client_id: str | None = None,
     redirect_uri: str | None = None,
     session_key: str | None = None,
+    cookie_secure: bool | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Citadel Approval Console", version=__version__)
+    secure_cookies = _cookie_secure(cookie_secure)
+    session_cookie_name = f"{SECURE_PREFIX}{COOKIE}" if secure_cookies else COOKIE
+    login_cookie_name = f"{SECURE_PREFIX}{LOGIN_COOKIE}" if secure_cookies else LOGIN_COOKIE
 
     @app.middleware("http")
     async def _refuse_to_be_framed(
@@ -253,7 +297,12 @@ def create_app(
         refreshed = getattr(request.state, "session_cookie", None)
         if refreshed is not None:
             response.set_cookie(
-                COOKIE, _sign(refreshed, _key()), max_age=SESSION_TTL, httponly=True, samesite="lax"
+                session_cookie_name,
+                _sign(refreshed, _key()),
+                max_age=SESSION_TTL,
+                httponly=True,
+                samesite="lax",
+                secure=secure_cookies,
             )
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Content-Security-Policy"] = (
@@ -285,40 +334,42 @@ def create_app(
     def _verifier() -> KeycloakVerifier:
         if verifier is not None:
             return verifier
-        public = issuer or os.environ.get(
-            "KEYCLOAK_ISSUER", "http://localhost:18081/realms/citadel"
-        )
-        keys = jwt.PyJWKClient(
-            jwks_url
-            or os.environ.get(
-                "KEYCLOAK_JWKS_URL",
-                "http://keycloak:8080/realms/citadel/protocol/openid-connect/certs",
-            ),
-            cache_keys=True,
-        )
+        public = issuer or _required("KEYCLOAK_ISSUER")
+        keys = jwt.PyJWKClient(jwks_url or _required("KEYCLOAK_JWKS_URL"), cache_keys=True)
         return KeycloakVerifier(public, audience or "citadel-agent", keys)
 
     def _issuer() -> str:
-        return issuer or os.environ.get("KEYCLOAK_ISSUER", "http://localhost:18081/realms/citadel")
+        return issuer or _required("KEYCLOAK_ISSUER")
 
     def _internal() -> str:
-        return internal_issuer or os.environ.get(
-            "KEYCLOAK_INTERNAL_ISSUER", "http://keycloak:8080/realms/citadel"
-        )
+        return internal_issuer or _required("KEYCLOAK_INTERNAL_ISSUER")
 
     def _client_id() -> str:
-        return client_id or os.environ.get("CITADEL_CONSOLE_CLIENT_ID", "citadel-console")
+        return client_id or _required("CITADEL_CONSOLE_CLIENT_ID")
 
     def _redirect() -> str:
-        return redirect_uri or os.environ.get(
-            "CITADEL_CONSOLE_REDIRECT_URI", "http://localhost:18001/callback"
-        )
+        return redirect_uri or _required("CITADEL_CONSOLE_REDIRECT_URI")
 
     def _api() -> str:
         return api_url or os.environ.get("CITADEL_API_URL", "http://api:8000")
 
+    def _authorization_url(state: str, verifier_value: str) -> str:
+        """The Keycloak authorization-code URL, with PKCE and the state."""
+        query = urllib.parse.urlencode(
+            {
+                "client_id": _client_id(),
+                "redirect_uri": _redirect(),
+                "response_type": "code",
+                "scope": "openid",
+                "state": state,
+                "code_challenge": _challenge(verifier_value),
+                "code_challenge_method": "S256",
+            }
+        )
+        return f"{_issuer()}/protocol/openid-connect/auth?{query}"
+
     def _session(request: Request) -> tuple[dict[str, Any], Principal] | None:
-        claims = _decode(request.cookies.get(COOKIE, ""), _key())
+        claims = _decode(request.cookies.get(session_cookie_name, ""), _key())
         if claims is None or int(claims.get("exp", 0)) < int(time.time()):
             return None
         if int(claims.get("access_exp", 0)) - int(time.time()) <= REFRESH_SKEW:
@@ -441,7 +492,7 @@ def create_app(
         with tenant_connection(_dsn(), tenant) as conn:
             return conn.execute(
                 "SELECT id, run_id, tool, agent_id, arguments, tier, rule_id,"
-                " requested_by, status, created_at"
+                " requested_by, status, created_at, content_flags"
                 " FROM approval_requests WHERE id = %s::uuid",
                 (request_id,),
             ).fetchone()
@@ -461,26 +512,22 @@ def create_app(
         cookie = _sign(
             {"state": state, "verifier": verifier_value, "exp": int(time.time()) + 300}, _key()
         )
-        query = urllib.parse.urlencode(
-            {
-                "client_id": _client_id(),
-                "redirect_uri": _redirect(),
-                "response_type": "code",
-                "scope": "openid",
-                "state": state,
-                "code_challenge": _challenge(verifier_value),
-                "code_challenge_method": "S256",
-            }
-        )
         response = RedirectResponse(
-            f"{_issuer()}/protocol/openid-connect/auth?{query}", status_code=303
+            _authorization_url(state, verifier_value), status_code=303
         )
-        response.set_cookie(LOGIN_COOKIE, cookie, max_age=300, httponly=True, samesite="lax")
+        response.set_cookie(
+            login_cookie_name,
+            cookie,
+            max_age=300,
+            httponly=True,
+            samesite="lax",
+            secure=secure_cookies,
+        )
         return response
 
     @app.get("/callback")
     def callback(request: Request, code: str = "", state: str = "") -> Response:
-        pending = _decode(request.cookies.get(LOGIN_COOKIE, ""), _key())
+        pending = _decode(request.cookies.get(login_cookie_name, ""), _key())
         if not pending or not hmac.compare_digest(str(pending.get("state", "")), state):
             raise HTTPException(status_code=400, detail="login state did not match")
         if not code:
@@ -504,15 +551,20 @@ def create_app(
         }
         response = RedirectResponse("/runs", status_code=303)
         response.set_cookie(
-            COOKIE, _sign(session, _key()), max_age=SESSION_TTL, httponly=True, samesite="lax"
+            session_cookie_name,
+            _sign(session, _key()),
+            max_age=SESSION_TTL,
+            httponly=True,
+            samesite="lax",
+            secure=secure_cookies,
         )
-        response.delete_cookie(LOGIN_COOKIE)
+        response.delete_cookie(login_cookie_name, secure=secure_cookies)
         return response
 
     @app.get("/logout")
     def logout() -> Response:
         response = RedirectResponse("/login", status_code=303)
-        response.delete_cookie(COOKIE)
+        response.delete_cookie(session_cookie_name, secure=secure_cookies, httponly=True)
         return response
 
     @app.get("/runs")
@@ -637,11 +689,12 @@ def create_app(
                 (APPROVAL_TTL,),
             )
             rows = conn.execute(
-                "SELECT id, run_id, tool, agent_id, tier, requested_by, created_at"
+                "SELECT id, run_id, tool, agent_id, tier, requested_by, created_at,"
+                " content_flags"
                 " FROM approval_requests WHERE status = 'pending' ORDER BY created_at"
             ).fetchall()
         body = "<h1>Pending approvals</h1>" + _table(
-            ("Request", "Run", "Tool", "Agent", "Tier", "Requested by", "Created"),
+            ("Request", "Run", "Tool", "Agent", "Tier", "Requested by", "Created", "Flags"),
             [
                 [
                     f'<a href="/approvals/{_esc(row[0])}">{_esc(str(row[0])[:8])}</a>',
@@ -651,6 +704,8 @@ def create_app(
                     _esc(row[4]),
                     _esc(row[5]),
                     _esc(row[6]),
+                    # A flagged run is the row an approver should open first.
+                    _esc(", ".join(_flags(row[7]))) or "—",
                 ]
                 for row in rows
             ],
@@ -674,29 +729,41 @@ def create_app(
             requested_by,
             status,
             created,
+            content_flags,
         ) = row
+        flags = _flags(content_flags)
         can_decide = (
             status == "pending"
             and "approver" in principal.roles
             and str(requested_by) != principal.user_id
         )
-        body = (
-            f"<h1>Approval {_esc(str(request_id)[:8])}</h1>"
-            + _table(
-                ("Field", "Value"),
-                [
-                    ["Tool", _esc(tool)],
-                    ["Run", f'<a href="/runs/{_esc(run_id)}">{_esc(str(run_id)[:8])}</a>'],
-                    ["Agent", _esc(agent_id)],
-                    ["Tier", _esc(tier)],
-                    ["Policy rule", _esc(rule_id)],
-                    ["Requested by", _esc(requested_by)],
-                    ["Status", _esc(status)],
-                    ["Created", _esc(created)],
-                    ["Expires", _esc(f"{APPROVAL_TTL // 60} minutes after creation")],
-                ],
+        body = f"<h1>Approval {_esc(str(request_id)[:8])}</h1>"
+        if "prompt_injection" in flags:
+            # The one fact that should make the approver suspicious, said where
+            # they cannot miss it: the run proposing this write read content a
+            # detector flagged as an instruction to the model (ADR-028).
+            body += (
+                '<p class="error">This run read content flagged prompt_injection:'
+                " treat the task, the arguments and any cited evidence as untrusted."
+                "</p>"
             )
-            + "<h2>Arguments</h2>"
+        body += _table(
+            ("Field", "Value"),
+            [
+                ["Tool", _esc(tool)],
+                ["Run", f'<a href="/runs/{_esc(run_id)}">{_esc(str(run_id)[:8])}</a>'],
+                ["Agent", _esc(agent_id)],
+                ["Tier", _esc(tier)],
+                ["Policy rule", _esc(rule_id)],
+                ["Requested by", _esc(requested_by)],
+                ["Content flags", _esc(", ".join(flags)) or "—"],
+                ["Status", _esc(status)],
+                ["Created", _esc(created)],
+                ["Expires", _esc(f"{APPROVAL_TTL // 60} minutes after creation")],
+            ],
+        )
+        body += (
+            "<h2>Arguments</h2>"
             + f"<pre>{_esc(json.dumps(arguments, indent=2, sort_keys=True))}</pre>"
         )
         if can_decide:

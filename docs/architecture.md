@@ -115,7 +115,7 @@ sequenceDiagram
         S->>S: execute in sandboxed runner
     else T1 write tool
         S->>T: request approval gate (wait)
-        T->>U: pending approval in console
+        T->>U: pending approval in console, with the run's content flags
         U->>T: approve/deny + reason (by reference, TTL)
         T->>A: approval event before resume
         T-->>S: resume with decision
@@ -181,7 +181,7 @@ MLflow stores versioned eval datasets and `mlflow.genai.evaluate()` results. Sco
 | Cross-tenant read | Mandatory tenant claim, RLS, per-tenant Qdrant collections, cache partition + red-team test |
 | Tool authority escalation | OpenFGA chokepoint; skills cannot grant tools; deny by default |
 | Unauthenticated tool call | Workers, `tool-runner` and the operator require a signed run token and authorise on its claims, so a network peer cannot write a policy decision, run a T0 command or drive the T1 writer as a tenant it holds no token for (ADR-027) |
-| Prompt injection via retrieved/web content | Untrusted labelling, guardrail checks, Researcher cannot call infra tools |
+| Prompt injection via retrieved/web content | Untrusted labelling, guardrail checks, Researcher cannot call infra tools; the labels travel on the tool call into the approval request and an agent approver is refused for a call flagged `prompt_injection` (ADR-028) |
 | Secret exfiltration to hosted model | Local fail-closed DLP, credential masking, no secrets in sandboxes |
 | Secret in a refusal message | The raw arguments are inspected before `build_argv`, so a rejected argument still meets the detector; refusals name the position and the class, never the value |
 | Duplicate side effects on retry | Durable idempotency keys + Postgres unique constraint; documented crash window |
@@ -203,6 +203,8 @@ The query half is `RetrievalActivities.retrieve` on the orchestrator worker: it 
 The researcher services are in Compose: `worker-researcher` sits on an internal `research` network with `searxng` and `fetcher`, and on the `web` bridge for egress; none of the three publishes a port. Prometheus and Grafana are in the stack ([metrics.md](architecture/metrics.md)); Prometheus is internal-only, Grafana is loopback-only and requires a login.
 
 Host exposure is two layers: the loopback binds above plus host `INPUT` drops on `eth0`/`tailscale0` for the four ports that were once published on `0.0.0.0`. The policy, its persistence across a reboot, and the drill that proves it are in [operations/host-firewall.md](operations/host-firewall.md).
+
+The Keycloak admin console (`/admin/master/console/` on 18081) is the root of trust — a session there can mint tokens the API, the approval console and the workers all accept — so it gets both layers and nothing wider (#221). The console stays enabled rather than being disabled after bootstrap: realm maintenance (clients, mappers, identity providers) is not fully expressible in the `docker/keycloak` import files, and the risk was a network-reachable login, not the console itself. Remote administration goes through an authenticating hop to the loopback bind — an SSH local forward (`ssh -N -L 18081:127.0.0.1:18081 <host>`) or `tailscale serve` — never a wider bind. Day-to-day console work runs as a dedicated administrator created in the master realm, not the bootstrap `admin` user, whose credential is a bootstrap value ([security/secrets.md](security/secrets.md)).
 
 ## 11. Verification items (all resolved)
 

@@ -10,9 +10,12 @@ help:  ## List the targets and what they do
 # exist in the compose process environment (see docs/security/secrets.md).
 .PHONY: up
 
-up:  ## Start the stack, unwrapping secrets through sops
-	chmod +x scripts/provision-secrets.sh
-	sops exec-env secrets/citadel.env 'scripts/provision-secrets.sh && docker compose up -d'
+up:  ## Start the stack, unwrapping secrets, then verify the drift verdict path
+	chmod +x scripts/provision-secrets.sh scripts/reconcile-mounts.py
+	sops exec-env secrets/citadel.env 'scripts/provision-secrets.sh \
+		&& scripts/reconcile-mounts.py \
+		&& docker compose up -d --wait --wait-timeout 300'
+	bash scripts/post-deploy-check.sh
 
 .PHONY: rebuild
 
@@ -21,11 +24,17 @@ up:  ## Start the stack, unwrapping secrets through sops
 # `--build` alone trusts the layer cache: it reported "Built" while the containers kept
 # running the previous code, which reads exactly like a fix that did not work. `up` has no
 # `--no-cache` of its own, so the build is its own step.
-rebuild:  ## Rebuild images from scratch (no cache), then restart the stack
-	chmod +x scripts/provision-secrets.sh
+#
+# `--wait` is what makes the target honest (#280): `up -d` returns 0 once the
+# containers exist, so a service whose healthcheck never passes (the reranker OOM
+# in #269) left a half-up stack behind a green `make up`.
+rebuild:  ## Rebuild images, restart the stack, then verify the drift verdict path
+	chmod +x scripts/provision-secrets.sh scripts/reconcile-mounts.py
 	sops exec-env secrets/citadel.env 'scripts/provision-secrets.sh \
+		&& scripts/reconcile-mounts.py \
 		&& docker compose build --no-cache \
-		&& docker compose up -d'
+		&& docker compose up -d --wait --wait-timeout 300'
+	bash scripts/post-deploy-check.sh
 
 # The smell gate's version lives with its hashes, so `make check` and the smell-check
 # job cannot drift apart (#41). Blank if the requirements file is malformed, which is a
@@ -40,7 +49,7 @@ POLICY_CLI = openfga/cli:latest@sha256:7a7f9fb0a27a788a0fa7907eb5fc751c3134ca077
 skills-lock:  ## Re-hash the skill packs after editing (bump their version too)
 	uv run python -m citadel.skills
 
-.PHONY: policy-model policy-bootstrap
+.PHONY: policy-model policy-bootstrap policy-drift
 
 # model.fga is the source of truth; model.json is the generated artifact the
 # container loads, so the api image never needs the OpenFGA CLI.
@@ -48,8 +57,26 @@ policy-model:  ## Regenerate policy/model.json from model.fga
 	docker run --rm -v "$(PWD)/policy:/w" -w /w $(POLICY_CLI) \
 		model transform --file=model.fga --output-format=json > policy/model.json
 
+# A one-shot service, not `exec api`: the Keycloak admin password is mounted for
+# this run only, and the always-on api never carries it (#273).
 policy-bootstrap:  ## Load the OpenFGA model and seed relations
-	docker compose exec -T api python -m citadel.policy.bootstrap
+	docker compose --profile tools run --rm policy-bootstrap
+
+# Read-only, unlike the bootstrap: it compares the store with `policy/model.fga`,
+# the catalog and the versioned tuple set, so it is safe on a live stack and in
+# cron. Exit 1 is drift, 2 is "could not compare" (#277).
+#
+# The command lives in the script because make rewrites a failed recipe to exit
+# 2; the scheduler needs the check's own code (#287).
+policy-drift:  ## Report drift between the OpenFGA store and the versioned policy
+	bash scripts/policy-drift.sh
+
+# The half of that guard no offline test reaches (#294): the check, sops and
+# compose against the running stack. A compose.yaml or image change can break the
+# verdict path while `make check` stays green, which is how #287 survived; this is
+# the post-deploy step in docs/operations/policy-drift-check.md.
+policy-drift-live:  ## Re-run the drift gate on a stack that is already up
+	bash scripts/post-deploy-check.sh
 
 .PHONY: migrate
 

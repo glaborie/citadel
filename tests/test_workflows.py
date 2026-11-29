@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from typing import Any
 
 from temporalio import activity
@@ -18,7 +19,13 @@ from temporalio.worker import Worker
 from citadel.workflows import orchestrator
 from citadel.workflows.activities import idempotency_key
 from citadel.workflows.specialist import SpecialistWorkflow
-from citadel.workflows.types import ApprovalDecision, PolicyOutcome, ToolCall, ToolResult
+from citadel.workflows.types import (
+    ApprovalDecision,
+    PolicyOutcome,
+    RunInput,
+    ToolCall,
+    ToolResult,
+)
 
 QUEUE = "docker"
 
@@ -43,6 +50,7 @@ async def run_workflow(
     policy: PolicyOutcome,
     approve: ApprovalDecision | None = None,
     execute_failures: int = 0,
+    start: ToolCall | None = None,
 ) -> tuple[ToolResult, list[ToolCall]]:
     executed: list[ToolCall] = []
     remaining = {"failures": execute_failures}
@@ -73,7 +81,7 @@ async def run_workflow(
             activity_executor=executor,
         ):
             handle = await env.client.start_workflow(
-                SpecialistWorkflow.run, call(), id="wf-1", task_queue=QUEUE
+                SpecialistWorkflow.run, start or call(), id="wf-1", task_queue=QUEUE
             )
             if approve is not None:
                 await handle.signal(SpecialistWorkflow.approve, approve)
@@ -115,6 +123,18 @@ def test_t1_denied_by_approver_does_not_execute() -> None:
     assert executed == []
 
 
+def test_an_approved_call_keeps_its_content_flags() -> None:
+    """The approved rebuild must not launder the taint out of the call (ADR-028)."""
+    tainted = replace(call(), content_flags=["untrusted_external", "prompt_injection"])
+    approved = ApprovalDecision(approved=True, approver="user-carol", reason="seen the flags")
+    result, executed = asyncio.run(
+        run_workflow(policy=outcome("requires_approval", "T1"), approve=approved, start=tainted)
+    )
+    assert result.status == "executed"
+    assert len(executed) == 1
+    assert executed[0].content_flags == ["untrusted_external", "prompt_injection"]
+
+
 def test_t1_without_a_decision_expires_to_deny() -> None:
     """TTL expiry must auto-deny, never auto-approve."""
     result, executed = asyncio.run(run_workflow(policy=outcome("requires_approval", "T1")))
@@ -154,6 +174,18 @@ def test_a_fetched_page_label_survives_into_run_end_flags() -> None:
         content_flags=["untrusted_external", "prompt_injection"],
     )
     assert orchestrator._safety_flags(result) == ["prompt_injection", "untrusted_external"]
+
+
+def test_a_task_run_gets_the_documented_step_ceiling() -> None:
+    """#274: three steps ran out mid-tool-use, so the model never answered.
+
+    `Budget` and docs/security/llm-top10-mapping.md both say six; only this
+    default disagreed, and it is the one a submitted task actually gets.
+    """
+    run = RunInput(run_id="run-1", tenant_id="lab-a", user_id="u", agent_id="docker", tool="")
+    assert run.max_steps == 6, (
+        "three steps let a model call three tools and never a fourth step to answer"
+    )
 
 
 def test_a_dlp_refusal_still_adds_its_own_flag() -> None:

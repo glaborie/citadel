@@ -41,7 +41,9 @@ class FakeDB:
         self.tenants: list[str] = []
         self.statements: list[tuple[str, tuple[Any, ...]]] = []
         self.runs = [(RUN, "user-alice", "docker", "T1", "created", "2026-01-01")]
-        self.pending = [(REQUEST, RUN, "restart_service", "docker", "T1", "user-alice", "now")]
+        self.pending: list[tuple[Any, ...]] = [
+            (REQUEST, RUN, "restart_service", "docker", "T1", "user-alice", "now", [])
+        ]
         self.request: list[Any] = [
             (
                 REQUEST,
@@ -54,6 +56,7 @@ class FakeDB:
                 "user-alice",
                 "pending",
                 "2026-01-01",
+                [],
             )
         ]
         self.events: list[Any] = [
@@ -108,7 +111,17 @@ def session(**overrides: Any) -> str:
 def env(monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, FakeDB]:
     db = FakeDB()
     monkeypatch.setattr(ui_app, "tenant_connection", db.connect)
-    app = ui_app.create_app(dsn="postgres://fake", api_url="http://api.test", session_key=KEY)
+    # Plain-http TestClient: the cookie flag is exercised by its own tests, and
+    # the rest of the suite logs in by setting the unprefixed cookie directly.
+    app = ui_app.create_app(
+        dsn="postgres://fake",
+        api_url="http://api.test",
+        session_key=KEY,
+        issuer="http://keycloak.test/realms/citadel",
+        client_id="citadel-console",
+        redirect_uri="http://console.test/callback",
+        cookie_secure=False,
+    )
     return TestClient(app), db
 
 
@@ -152,6 +165,63 @@ def test_argument_preview_is_escaped(env: tuple[TestClient, FakeDB]) -> None:
     assert response.status_code == 200
     assert "<script>alert(1)</script>" not in response.text
     assert "&lt;script&gt;" in response.text
+
+
+def test_the_pending_list_shows_the_content_flags(
+    env: tuple[TestClient, FakeDB],
+) -> None:
+    """The approver scans the list; the taint has to be visible there, not only in detail."""
+    client, db = env
+    db.pending = [
+        (
+            REQUEST,
+            RUN,
+            "restart_service",
+            "docker",
+            "T1",
+            "user-alice",
+            "now",
+            ["untrusted_external", "prompt_injection"],
+        )
+    ]
+    _login(client)
+    response = client.get("/approvals")
+    assert response.status_code == 200
+    assert "prompt_injection" in response.text
+    assert "untrusted_external" in response.text
+
+
+def test_the_detail_view_warns_on_prompt_injection(env: tuple[TestClient, FakeDB]) -> None:
+    """ADR-028: the one fact that should make the approver suspicious, where they cannot miss it."""
+    client, db = env
+    db.request = [
+        (
+            REQUEST,
+            RUN,
+            "restart_service",
+            "docker",
+            {"service": "checkout-api"},
+            "T1",
+            "policy.tier_requires_approval",
+            "user-alice",
+            "pending",
+            "2026-01-01",
+            ["untrusted_external", "prompt_injection"],
+        )
+    ]
+    _login(client)
+    response = client.get(f"/approvals/{REQUEST}")
+    assert response.status_code == 200
+    assert "flagged prompt_injection" in response.text
+    assert "Content flags" in response.text
+
+
+def test_a_clean_row_shows_no_flags_and_no_warning(env: tuple[TestClient, FakeDB]) -> None:
+    client, db = env
+    _login(client)
+    response = client.get(f"/approvals/{REQUEST}")
+    assert response.status_code == 200
+    assert "flagged prompt_injection" not in response.text
 
 
 def test_the_run_timeline_renders_the_answer_as_markdown(env: tuple[TestClient, FakeDB]) -> None:
@@ -438,6 +508,7 @@ def _keycloak(
     *,
     refreshed: bool,
     calls: list[str],
+    cookie_secure: bool = False,
 ) -> TestClient:
     """A console whose Keycloak and API both answer through one fake transport."""
 
@@ -460,11 +531,15 @@ def _keycloak(
         dsn="postgres://fake",
         api_url="http://api.test",
         session_key=KEY,
+        internal_issuer="http://keycloak:8080/realms/citadel",
+        client_id="citadel-console",
         verifier=cast(KeycloakVerifier, FakeVerifier()),
+        cookie_secure=cookie_secure,
     )
     client = TestClient(app)
+    cookie_name = f"{ui_app.SECURE_PREFIX}{ui_app.COOKIE}" if cookie_secure else ui_app.COOKIE
     client.cookies.set(
-        ui_app.COOKIE,
+        cookie_name,
         session(access_token="user-access-token", access_exp=int(time.time()) - 1),
     )
     return client
@@ -491,6 +566,71 @@ def test_an_expired_access_token_is_refreshed_at_submit(
     assert claims["access_token"] == "refreshed-access-token"
     assert claims["refresh_token"] == "rotated-refresh-token"
     assert claims["access_exp"] > time.time()
+
+
+def test_a_refreshed_session_cookie_is_host_prefixed_and_secure(
+    env: tuple[TestClient, FakeDB], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The refresh path sets the same hardened cookie the callback does."""
+    _, db = env
+    calls: list[str] = []
+    client = _keycloak(monkeypatch, db, refreshed=True, calls=calls, cookie_secure=True)
+
+    response = client.post(
+        f"/approvals/{REQUEST}/decide",
+        data={"csrf": "csrf-value", "decision": "approve", "reason": "looks fine"},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    header = response.headers["set-cookie"]
+    assert "__Host-citadel_console=" in header
+    assert "Secure" in header
+    assert "HttpOnly" in header
+    assert "Path=/" in header
+
+
+def test_secure_cookies_are_the_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unset means Secure: the only way to relax it is to say so."""
+    monkeypatch.delenv("CITADEL_CONSOLE_COOKIE_SECURE", raising=False)
+    app = ui_app.create_app(
+        dsn="postgres://fake",
+        api_url="http://api.test",
+        session_key=KEY,
+        issuer="https://sso.example/realms/citadel",
+        client_id="citadel-console",
+        redirect_uri="https://console.example/callback",
+    )
+
+    response = TestClient(app).get("/login", follow_redirects=False)
+
+    assert response.status_code == 303
+    header = response.headers["set-cookie"]
+    assert "__Host-citadel_login=" in header
+    assert "Secure" in header
+    assert "HttpOnly" in header
+    assert "Path=/" in header
+
+
+def test_an_unconfigured_console_refuses_login(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No issuer, JWKS, client or redirect: a 503, never a guessed default."""
+    for name in (
+        "KEYCLOAK_ISSUER",
+        "KEYCLOAK_JWKS_URL",
+        "CITADEL_CONSOLE_CLIENT_ID",
+        "CITADEL_CONSOLE_REDIRECT_URI",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    app = ui_app.create_app(dsn="postgres://fake", api_url="http://api.test", session_key=KEY)
+
+    response = TestClient(app).get("/login", follow_redirects=False)
+
+    assert response.status_code == 503
+    assert "is not set" in response.text
 
 
 def test_a_revoked_sso_session_ends_the_console_session(

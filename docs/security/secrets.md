@@ -23,9 +23,24 @@ Two values are derived rather than stored twice:
 - `db_dsn` comes from `CITADEL_DB_PASSWORD` and `POSTGRES_DB`.
 - `openfga_pgpass` comes from `POSTGRES_USER` and `POSTGRES_PASSWORD`.
 
-The files are mode 0644 because Compose mounts them as bind files and the
+`.env` is not part of that flow: it is the gitignored Compose variable file next
+to `compose.yaml`, unrelated to the SOPS ciphertext, and it holds non-secret
+host values. `DOCKER_GID` is the one that has no workable placeholder — it must
+be the host's docker group id (`getent group docker | cut -d: -f3`) because
+Compose passes it as `group_add` to `operator`, and an empty value fails the
+whole `up` with `unable to find group : no matching entries in group file`.
+
+Secrets files are mode 0644 because Compose mounts them as bind files and the
 container user is uid 10001. This is a single-user host; the `secrets/`
 directory stays out of git.
+
+Compose resolves those files against the directory it runs in and stores the
+resolved path in each container, so a stack started from a worktree keeps that
+worktree's paths. Once the worktree is pruned, a stopped container cannot start
+at all: the daemon fails the bind mount before the process exists and
+`docker compose up` aborts, taking the rest of the stack with it. `make up` and
+`make rebuild` retire those containers first (`scripts/reconcile-mounts.py`,
+issue #271) so compose recreates them from the checkout you invoked from.
 
 Check the invariant:
 
@@ -138,6 +153,13 @@ sandbox call, so it takes the new file without a restart.
 `CITADEL_CONSOLE_SESSION_KEY` signs the approval console's cookie. Update it,
 `make up`, and restart `approval-ui`; every console session is logged out.
 
+The cookie is `HttpOnly`, `SameSite=Lax`, `Secure` and named
+`__Host-citadel_console` by default, because it carries a Keycloak refresh
+token. `CITADEL_CONSOLE_COOKIE_SECURE=false` selects the unprefixed form for the
+stock loopback-http stack; a deployment behind TLS must leave it unset (or
+true), since a `__Host-` cookie without `Secure` is refused by the browser and
+the session would never stick.
+
 ### Metrics scrape token
 
 `CITADEL_METRICS_TOKEN` is the bearer token for `/metrics` on the API and every
@@ -163,7 +185,12 @@ are disabled.
 
 `KEYCLOAK_ADMIN_PASSWORD` is a bootstrap value
 (`KC_BOOTSTRAP_ADMIN_PASSWORD`). Changing it in SOPS does not change an existing
-realm; change it in Keycloak first, then record it in SOPS.
+realm; change it in Keycloak first, then record it in SOPS. It reaches the
+container as a Docker secret that the entrypoint exports at runtime, never as an
+environment entry (#221), so `docker compose config` shows the bootstrap
+username and no password (`tests/test_compose_env_custody.py` guards this). Use
+the bootstrap user for bootstrap and break-glass only; day-to-day console work
+runs as a dedicated administrator created in the master realm after bootstrap.
 
 The OmniRoute entrypoint reads `OMNIROUTE_JWT_SECRET`, `OMNIROUTE_API_KEY_SECRET`,
 `OMNIROUTE_STORAGE_ENCRYPTION_KEY` and `OMNIROUTE_ADMIN_PASSWORD` at start.
@@ -178,6 +205,7 @@ then restart the workers and the orchestrator.
 | Surface | Control | Check |
 |---|---|---|
 | Repository and secret store | only the SOPS ciphertext is tracked | `tests/test_secrets_custody.py`, gitleaks CI |
+| Compose `Config.Env` | credentials enter a container only as Docker secrets, read through `*_FILE` variables or the entrypoint | `tests/test_compose_env_custody.py` |
 | Skill packs | content only; the loader refuses changes by hash | gitleaks, sweep |
 | Eval fixtures | authored, not captured from a live run | gitleaks, sweep |
 | Traces | every tool output passes `dlp.gate(surface="output")` before it is recorded | `tests/test_dlp.py`, sweep of MLflow |
