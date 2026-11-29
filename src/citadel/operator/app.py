@@ -16,8 +16,9 @@ import os
 import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Final
 
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict
@@ -29,13 +30,17 @@ from citadel.db import tenant_connection
 from citadel.env import secret
 from citadel.identity import IdentityError
 from citadel.identity.bearer import require_run_token
-from citadel.identity.run_token import RunContext, bind_identity
+from citadel.identity.run_token import OPERATOR_AUDIENCE, RunContext, bind_identity
 from citadel.limits import BoundedArguments
 from citadel.tools import CommandDenied, build_argv, needs_body_file, pr_text
 from citadel.tools import runner as executor
+from citadel.tools.bounds import bound
 
 WRITABLE_TIERS = {"T1"}
 DLP_URL = os.environ.get("CITADEL_DLP_URL", "http://presidio:3000")
+# What one stream may return. The whole stream is scanned first; this only
+# decides how much of the already-redacted text is served (issue #305).
+OUTPUT_LIMIT: Final = 4000
 
 app = FastAPI(title="Citadel Operator", version=__version__)
 
@@ -119,7 +124,9 @@ def _body_file(tool: str, run_id: str, arguments: dict[str, Any]) -> Iterator[Pa
 @app.post("/execute")
 def execute(
     request: ExecuteRequest,
-    ctx: Annotated[RunContext, Depends(require_run_token)],
+    ctx: Annotated[
+        RunContext, Depends(partial(require_run_token, audience=OPERATOR_AUDIENCE))
+    ],
 ) -> dict[str, Any]:
     # Identity first: the token decides the tenant and the run, and the body
     # only has to agree with it. Before #237 this route took a credential-free
@@ -177,16 +184,20 @@ def execute(
     except subprocess.TimeoutExpired as exc:
         raise HTTPException(status_code=504, detail="command timed out") from exc
 
-    stdout, report = _guard(completed.stdout[:4000], surface="output", **context)
+    # Scan the whole stream, then bound it - the same order the sandbox runner
+    # documents. Clipping first hands the detector a shorter string and calls
+    # that a pass, and a credential straddling the cut is served half-redacted
+    # from the head (issue #305).
+    stdout_checked, report = _guard(completed.stdout, surface="output", **context)
     reports.append(report)
-    stderr, report = _guard(completed.stderr[:4000], surface="output", **context)
+    stderr_checked, report = _guard(completed.stderr, surface="output", **context)
     reports.append(report)
     return {
         "allowlist_id": command.id,
         "argv": argv,
         "approver": claims.approver,
         "exit_code": completed.returncode,
-        "stdout": stdout,
-        "stderr": stderr,
+        "stdout": bound(stdout_checked, limit=OUTPUT_LIMIT).text,
+        "stderr": bound(stderr_checked, limit=OUTPUT_LIMIT).text,
         "dlp": reports,
     }

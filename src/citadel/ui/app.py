@@ -306,8 +306,14 @@ def create_app(
                 secure=secure_cookies,
             )
         response.headers["X-Frame-Options"] = "DENY"
+        # `default-src 'none'` is what makes the rest a policy rather than a
+        # list of refusals: no script, image, font, frame or connection has a
+        # source unless a directive grants one, so a field that ever escapes
+        # `_esc` still cannot load anything. The console serves one inline
+        # stylesheet and no script at all (#305).
         response.headers["Content-Security-Policy"] = (
-            "frame-ancestors 'none'; form-action 'self'; base-uri 'self'; object-src 'none'"
+            "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none';"
+            " form-action 'self'; base-uri 'self'; object-src 'none'"
         )
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
