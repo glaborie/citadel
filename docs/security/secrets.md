@@ -153,6 +153,13 @@ sandbox call, so it takes the new file without a restart.
 `CITADEL_CONSOLE_SESSION_KEY` signs the approval console's cookie. Update it,
 `make up`, and restart `approval-ui`; every console session is logged out.
 
+The cookie is `HttpOnly`, `SameSite=Lax`, `Secure` and named
+`__Host-citadel_console` by default, because it carries a Keycloak refresh
+token. `CITADEL_CONSOLE_COOKIE_SECURE=false` selects the unprefixed form for the
+stock loopback-http stack; a deployment behind TLS must leave it unset (or
+true), since a `__Host-` cookie without `Secure` is refused by the browser and
+the session would never stick.
+
 ### Metrics scrape token
 
 `CITADEL_METRICS_TOKEN` is the bearer token for `/metrics` on the API and every
