@@ -30,6 +30,7 @@ from citadel.env import secret
 from citadel.identity import IdentityError
 from citadel.identity.bearer import require_run_token
 from citadel.identity.run_token import RunContext, bind_identity
+from citadel.limits import BoundedArguments
 from citadel.tools import CommandDenied, build_argv, needs_body_file, pr_text
 from citadel.tools import runner as executor
 
@@ -44,7 +45,8 @@ class ExecuteRequest(BaseModel):
 
     run_id: str
     tool: str
-    arguments: dict[str, Any] = {}
+    # Refused at parse time, before the approval is resolved or DLP sees it.
+    arguments: BoundedArguments = {}
     approval_ref: str
 
 

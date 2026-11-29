@@ -22,6 +22,7 @@ from citadel.env import secret
 from citadel.identity import IdentityError
 from citadel.identity.bearer import require_run_token
 from citadel.identity.run_token import RunContext, bind_identity
+from citadel.limits import BoundedArguments
 from citadel.policy.catalog import load_catalog
 from citadel.tools import CommandDenied, build_argv
 from citadel.tools.bounds import DEFAULT_OUTPUT_LIMIT, bound
@@ -47,7 +48,8 @@ class ExecuteRequest(BaseModel):
     tenant_id: str
     run_id: str
     tool: str
-    arguments: dict[str, Any] = {}
+    # Refused at parse time, before the detector or the argv builder sees it.
+    arguments: BoundedArguments = {}
 
 
 class ExecuteResponse(BaseModel):

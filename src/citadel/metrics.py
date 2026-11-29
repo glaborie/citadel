@@ -109,6 +109,11 @@ RUNS_REFUSED: Final = Counter(
     "Run creations refused by the per-credential ingress budget.",
     registry=REGISTRY,
 )
+APPROVALS_REFUSED: Final = Counter(
+    "citadel_approvals_refused_total",
+    "Approval decisions refused by the per-credential ingress budget.",
+    registry=REGISTRY,
+)
 APPROVAL_WAIT: Final = Histogram(
     "citadel_approval_wait_seconds",
     "Seconds from approval request to decision.",
@@ -156,6 +161,10 @@ def policy_denial(rule_id: str) -> None:
 
 def run_refused() -> None:
     RUNS_REFUSED.inc()
+
+
+def approval_refused() -> None:
+    APPROVALS_REFUSED.inc()
 
 
 def cache_lookup(result: str) -> None:

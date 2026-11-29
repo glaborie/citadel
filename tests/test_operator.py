@@ -20,6 +20,7 @@ from citadel import dlp
 from citadel.approvals import validate_approval
 from citadel.hashing import arguments_hash
 from citadel.identity import IdentityError, Principal, mint_run_token
+from citadel.limits import MAX_ARGUMENTS_BYTES
 from citadel.operator import app as operator_module
 from citadel.tools import runner
 
@@ -196,6 +197,17 @@ def test_a_body_over_the_limit_is_refused_before_a_file_is_written(
 
     assert response.status_code == 403
     assert "exceeds 4000 characters" in response.json()["detail"]
+
+
+def test_oversize_arguments_are_refused_before_resolution(client: TestClient) -> None:
+    """The body cap runs while parsing, so no approval is read and no DLP call made."""
+    arguments = {**PR_ARGS, "body": "x" * MAX_ARGUMENTS_BYTES}
+    response = client.post("/execute", json=body("open_remediation_pr", arguments))
+
+    assert response.status_code == 422
+    assert client.resolved == []
+    assert client.ledger == []
+    assert client.captured == {}
 
 
 def test_restart_argv_carries_the_derived_container_name(client: TestClient) -> None:

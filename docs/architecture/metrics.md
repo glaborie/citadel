@@ -75,6 +75,7 @@ request.
 | `citadel_cache_lookups_total` | counter | `result` (`exact`, `semantic`, `miss`) | `ModelActivities._cached` |
 | `citadel_approval_wait_seconds` | histogram | `decision` (`approved`, `denied`) | `close_request`, from the approval row's database clock |
 | `citadel_runs_refused_total` | counter | - | `budgeted_principal`, when `POST /runs` returns `429` |
+| `citadel_approvals_refused_total` | counter | - | `approve`, when `POST /approvals` returns `429` |
 | `citadel_policy_drift` | gauge | - | `scripts/policy-drift-alert.py`, 1 when the last scheduled run found drift |
 | `citadel_policy_drift_check_failed` | gauge | - | the same run, 1 when it could not compare (exit 2) |
 | `citadel_policy_drift_last_run_timestamp_seconds` | gauge | - | the same run, so a job that stopped reporting is visible |
