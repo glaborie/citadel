@@ -57,4 +57,8 @@ user, then the run. Nothing in the repo holds the client secret — only
 - **Temporal** — `http://localhost:18080`, workflow id = run id.
 - **Ledger** — `make audit-verify` walks the hash chain for a tenant.
 
+When a run answers something wrong, `.claude/skills/debug-a-run/SKILL.md` is the method:
+ledger timeline, the task from the workflow input, and each cited revision against the
+collection.
+
 A task runs a model, so a run costs a fraction of a cent of OmniRoute traffic.
