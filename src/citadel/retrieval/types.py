@@ -14,6 +14,10 @@ from typing import Any
 # import the request defaults without importing the Qdrant query module.
 CANDIDATES: int = 50
 TOP_K: int = 8
+# The reranker's floor. The pinned cross-encoder scores an unrelated chunk at
+# about 1e-5 and a relevant one above 0.9, so a chunk under this line is not
+# evidence; without it an unrelated corpus still fills top_k (#322).
+MIN_SCORE: float = 0.1
 
 
 @dataclass(frozen=True)

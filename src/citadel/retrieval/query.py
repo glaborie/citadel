@@ -24,7 +24,7 @@ from citadel.retrieval.embed import Embedder
 from citadel.retrieval.errors import QueryRefused, RetrievalUnavailable
 from citadel.retrieval.ingest import DENSE, SPARSE, collection_name, sparse
 from citadel.retrieval.rerank import Reranker
-from citadel.retrieval.types import CANDIDATES, TOP_K
+from citadel.retrieval.types import CANDIDATES, MIN_SCORE, TOP_K
 
 
 @dataclass(frozen=True)
@@ -201,6 +201,7 @@ def _ranked(
             text=texts[index],
         )
         for index, score in ranked
+        if score >= MIN_SCORE
     )
 
 
