@@ -208,6 +208,20 @@ def _stored_flags(stored: dict[str, Any]) -> list[str]:
     return [str(flag) for flag in flags if isinstance(flag, str)]
 
 
+def _third_party(tool: str, payload: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Label output that someone outside the tenant wrote, before it enters context.
+
+    The catalog decides which tools answer with third-party text. The label and the
+    flags travel with the payload so a replay of the stored row keeps both.
+    """
+    spec = load_catalog().get(tool)
+    text = payload.get("stdout")
+    if spec is None or spec.content_origin != "external" or not isinstance(text, str):
+        return payload, []
+    flags = external_flags(text)
+    return {**payload, "stdout": label_untrusted(text, source=tool), "content_flags": flags}, flags
+
+
 def _replayed(call: ToolCall, key: str, stored: dict[str, Any]) -> ToolResult:
     """The result of a repeated attempt, describing the output it hands back.
 
@@ -757,6 +771,7 @@ class ToolActivities:
         reports = _dlp_reports(payload)
         if reports is not None:
             self._audit_dlp(call, reports)
+        payload, flags = _third_party(call.tool, payload)
         capped, output_ref, stored = cap_and_offload(self._dsn, call, payload)
         return ToolResult(
             status="executed",
@@ -769,6 +784,7 @@ class ToolActivities:
             output_truncated=bool(capped.get("truncated", False)),
             output_ref=output_ref,
             output_stored=stored,
+            content_flags=flags,
         )
 
     def _audit_dlp(self, call: ToolCall, reports: list[Any]) -> None:

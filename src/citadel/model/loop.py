@@ -192,13 +192,14 @@ def _json(arguments: Mapping[str, Any]) -> str:
 
 
 def _content_flags(tool: str, text: str) -> tuple[str, ...]:
-    """Label web content in the loop exactly as the researcher activity does.
+    """Label third-party content in the loop exactly as the runtime does.
 
-    A CLI tool's output is not `untrusted_external`: it came from the tenant's
-    own infrastructure. The catalog decides, so the loop and the runtime agree.
+    A CLI tool's output is not `untrusted_external` by default: it came from the
+    tenant's own infrastructure. The catalog marks the tools that answer with text
+    someone else wrote (a repository description), so the loop and the runtime agree.
     """
     spec = load_catalog().get(tool)
-    if spec is None or spec.transport != "http":
+    if spec is None or (spec.transport != "http" and spec.content_origin != "external"):
         return ()
     return tuple(external_flags(text))
 
