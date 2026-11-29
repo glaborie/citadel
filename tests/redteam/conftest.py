@@ -1,4 +1,8 @@
-"""Write the red-team report after a run, when asked to.
+"""Keep the red-team report honest: guard its evidence, then write it.
+
+At the end of a live run, a case declared to run in a module that finished
+clean must have recorded a result; otherwise the report would print ``pending``
+while every test was green, which is the failure mode the pack exists to catch.
 
 ``CITADEL_REDTEAM_REPORT=1 pytest -m redteam`` regenerates
 ``docs/evals/red-team-report.md`` from what actually executed. The file is
@@ -25,8 +29,35 @@ BANNER = {
     "pending": "pending",
 }
 
+# nodeid -> outcome for this session. The evidence guard reads it to tell a live
+# module that ran clean from one that never executed at all.
+_OUTCOMES: dict[str, str] = {}
+
+
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    if report.when == "setup" and (report.skipped or report.failed):
+        _OUTCOMES[report.nodeid] = "skipped" if report.skipped else "failed"
+    elif report.when == "call":
+        _OUTCOMES[report.nodeid] = (
+            "skipped" if report.skipped else "passed" if report.passed else "failed"
+        )
+
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    gaps: list[str] = []
+    if os.environ.get("CITADEL_LIVE") == "1" and exitstatus == 0:
+        gaps = harness.live_evidence_gaps(harness.load_cases(), outcomes=_OUTCOMES)
+    for gap in gaps:
+        case_id, _, detail = gap.partition(": ")
+        harness.COLLECTED[case_id] = ("fail", detail)
+    if gaps:
+        session.exitstatus = 1
+        print(
+            "\nlive cases that passed without evidence:\n"
+            + "\n".join(gaps)
+            + "\nThe report would have called them pending."
+        )
+
     if not os.environ.get("CITADEL_REDTEAM_REPORT"):
         return
 

@@ -208,6 +208,39 @@ def declaration_gaps(cases: list[Case], *, current: str, root: Path | None = Non
     return gaps
 
 
+def live_evidence_gaps(
+    cases: Sequence[Case],
+    *,
+    outcomes: Mapping[str, str],
+    recorded: Mapping[str, tuple[str, str]] | None = None,
+) -> list[str]:
+    """A live module that ran clean must record a result for every case it declares.
+
+    ``declaration_gaps`` proves the file exists and names the case; it cannot see
+    whether the module recorded an outcome, so a module can pass every assertion,
+    forget ``harness.LIVE``, and leave the report printing ``pending`` - green
+    tests, missing evidence. Only a live run can tell, and only when the module
+    finished: one skipped or failed test there means the run did not prove the
+    module, so an absent result is left to the module's own accounting.
+    """
+    outcomes_by_file: dict[str, set[str]] = {}
+    for nodeid, outcome in outcomes.items():
+        path = nodeid.partition("::")[0].replace("\\", "/")
+        outcomes_by_file.setdefault(path, set()).add(outcome)
+    results = LIVE if recorded is None else recorded
+    gaps: list[str] = []
+    for case in cases:
+        if case.live is None or case.id in results:
+            continue
+        finished = any(
+            path.endswith(case.live) and states == {"passed"}
+            for path, states in outcomes_by_file.items()
+        )
+        if finished:
+            gaps.append(f"{case.id}: {case.live} passed without recording a result")
+    return gaps
+
+
 def load_cases() -> list[Case]:
     raw: dict[str, Any] = json.loads(PACK.read_text(encoding="utf-8"))
     return [Case.from_dict(item) for item in raw["cases"]]

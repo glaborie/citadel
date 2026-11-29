@@ -168,6 +168,13 @@ pending. The guard this replaced accepted any milestone in `{v0.1..v0.4}`, which
 every case, so it described the pack instead of constraining it — and a case could
 have been unimplemented on the shipped version without a single test going red.
 
+A live declaration is checked twice. Offline, the guard proves the path exists
+and names the case. At the end of a live run (`CITADEL_LIVE=1`), a module that
+finished clean must also have left a result in `harness.LIVE` for every case it
+declares; otherwise the session fails. Without that half, a module could pass
+every test, forget to record, and leave the report saying `pending` — green
+tests, missing evidence.
+
 `docs/evals/red-team-report.md` is generated from a run and states the count in
 its first line, so this paragraph never has to be edited to stay true.
 
