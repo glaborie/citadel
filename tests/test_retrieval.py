@@ -116,6 +116,39 @@ def test_the_acl_filter_is_in_the_request_and_fusion_is_rrf() -> None:
     assert seen["limit"] == types.CANDIDATES
 
 
+class ScoredReranker:
+    """Give one chunk a relevant score and everything else an irrelevant one."""
+
+    def __init__(self, scores: Sequence[float]) -> None:
+        self._scores = scores
+
+    def rerank(self, query: str, texts: Sequence[str], *, top_n: int) -> list[tuple[int, float]]:
+        return [(index, score) for index, score in enumerate(self._scores)][:top_n]
+
+
+def test_a_chunk_below_the_reranker_floor_is_not_evidence() -> None:
+    """An unrelated corpus is the failure #322 was: eight chunks at ~1e-5."""
+    client = QdrantClient(location=":memory:")
+    _ingest(client, "lab-a", "relevant", "alpha checkout runbook")
+    _ingest(client, "lab-a", "unrelated", "alpha host inventory")
+    reranker = ScoredReranker([0.00001, 0.95])
+
+    results = query.search(client, _request("lab-a", "alpha", top_k=8), FakeEmbedder(), reranker)
+
+    assert [chunk.citation.source_uri for chunk in results.chunks] == ["fs:relevant"]
+    assert results.citations[0]["score"] == 0.95
+
+
+def test_no_chunk_above_the_floor_returns_no_evidence() -> None:
+    client = QdrantClient(location=":memory:")
+    _ingest(client, "lab-a", "unrelated", "alpha host inventory")
+    reranker = ScoredReranker([0.00001])
+
+    results = query.search(client, _request("lab-a", "alpha", top_k=8), FakeEmbedder(), reranker)
+
+    assert results.chunks == ()
+
+
 def test_the_filter_set_hash_is_tenant_scoped_and_never_the_query_text() -> None:
     a = query.Entitlements.for_tenant("lab-a")
     b = query.Entitlements.for_tenant("lab-b")
