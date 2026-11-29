@@ -34,6 +34,12 @@ class ToolSpec:
     # (`service` names it) through the worker, never through the sandbox.
     transport: str = "command"
     service: str = ""
+    # Who wrote the output: "internal" is the tenant's own infrastructure
+    # answering (container state, compose files, a write's receipt); "external"
+    # carries text third parties chose - PR titles and bodies, diffs, log lines
+    # written by HTTP clients - and is labelled and flagged exactly like web
+    # content before it reaches a model (#240).
+    content_origin: str = "internal"
 
 
 def _param(raw: dict[str, Any]) -> Param:
@@ -60,6 +66,7 @@ def load_catalog() -> dict[str, ToolSpec]:
             args=tuple(spec.get("args", [])),
             transport=str(spec.get("transport", "command")),
             service=str(spec.get("service", "")),
+            content_origin=str(spec.get("content_origin", "internal")),
         )
         for name, spec in raw["tools"].items()
     }

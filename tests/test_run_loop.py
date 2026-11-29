@@ -222,7 +222,7 @@ def test_a_flagged_observation_taints_every_later_tool_call() -> None:
     The fetch is the observation; the restart the model asks for next is the
     call a human must judge, so the taint has to ride on the ToolCall itself.
     """
-    result, _requests, calls, ends = asyncio.run(
+    result, requests, calls, ends = asyncio.run(
         run_task(
             [wants("fetch_page"), wants("restart_service"), answered("restarted it")],
             tool_flags={"fetch_page": ["untrusted_external", "prompt_injection"]},
@@ -234,6 +234,10 @@ def test_a_flagged_observation_taints_every_later_tool_call() -> None:
     assert calls[1].content_flags == ["prompt_injection", "untrusted_external"]
     assert result.content_flags == ["prompt_injection", "untrusted_external"]
     assert ends[0].safety_flags == ["prompt_injection", "untrusted_external"]
+    tool_turn = requests[1].history[1]
+    assert tool_turn["content"].startswith("[tool result untrusted_external"), (
+        "the turn frame names the taint inside the text the model keeps (#240)"
+    )
 
 
 def test_a_denied_tool_is_fed_back_not_hidden() -> None:

@@ -757,6 +757,7 @@ class ToolActivities:
         reports = _dlp_reports(payload)
         if reports is not None:
             self._audit_dlp(call, reports)
+        flags = self._origin_labels(call, payload)
         capped, output_ref, stored = cap_and_offload(self._dsn, call, payload)
         return ToolResult(
             status="executed",
@@ -769,7 +770,23 @@ class ToolActivities:
             output_truncated=bool(capped.get("truncated", False)),
             output_ref=output_ref,
             output_stored=stored,
+            content_flags=flags,
         )
+
+    def _origin_labels(self, call: ToolCall, payload: dict[str, Any]) -> list[str]:
+        """Label output the catalog says third parties wrote, and flag what it earned.
+
+        The sandbox path carried no content_flags: `gh` reads and `docker logs`
+        hand the model text outside parties wrote - a PR comment, a request line
+        a client chose (#240) - so the research path's label and scan apply here
+        too. The label goes into the text before the event cap, so truncation
+        cannot strip it; the flags go on the payload as well, so the idempotency
+        row keeps them and a replayed call reports the same taint.
+        """
+        spec = load_catalog().get(call.tool)
+        if spec is None or spec.content_origin != "external":
+            return []
+        return _label_streams(payload, source=call.tool)
 
     def _audit_dlp(self, call: ToolCall, reports: list[Any]) -> None:
         # One event per surface, passes included: the ledger has to show the
@@ -797,6 +814,27 @@ class ToolActivities:
                 if isinstance(categories, list)
                 else "",
             )
+
+
+def _label_streams(payload: dict[str, Any], *, source: str) -> list[str]:
+    """Label each non-empty stream in place, and return the flags the text earned.
+
+    The flags come from the raw text, before any label is added, so the label
+    itself can never earn them; both streams are scanned because the
+    orchestrator falls back to stderr when stdout is empty.
+    """
+    streams = [
+        ("stdout", str(payload.get("stdout") or "")),
+        ("stderr", str(payload.get("stderr") or "")),
+    ]
+    scanned = "\n".join(text for _stream, text in streams if text)
+    flags = external_flags(scanned) if scanned else []
+    for stream, text in streams:
+        if text:
+            payload[stream] = label_untrusted(text, source=source)
+    if flags:
+        payload["content_flags"] = flags
+    return flags
 
 
 def _run_outputs(end: RunEnd) -> dict[str, Any]:

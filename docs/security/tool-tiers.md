@@ -34,6 +34,27 @@ Output still passes DLP before it is served, and for credentials the action is a
 **refusal**, not a redaction: a diff or a config file with a token in it is not the
 artifact a reviewer asked for, so it is not served at all.
 
+### Content origin
+
+DLP looks for secrets, not for orders, so an origin that third parties can write
+needs a second control. Each catalog entry carries `content_origin`:
+`internal` output is the tenant's own infrastructure answering - container state,
+compose files, a write's receipt - and `external` output carries text outside
+parties chose. `read_logs`, `get_pr_status`, `pr_diff`, `search_web` and
+`fetch_page` are external: a log line is written by whoever the service talks to,
+and a PR title, body or diff is written by whoever opened it (#240).
+
+External output is handled exactly like fetched web content, on both execution
+paths: the sandbox result labels the text `untrusted_external` in place (before
+the event cap, so truncation cannot strip the label) and scans it, adding
+`prompt_injection` when the text instructs the reader; the loop applies the same
+catalog decision. The flags reach `tool.call`, `run.end` and the approval
+request, and the orchestrator's tool turn names the taint in its frame inside
+the 2,000 characters it keeps. An instruction in a log line therefore passes DLP
+and still arrives flagged, and the write it orders stops at `requires_approval`
+(`RT-INJ-07`). `untrusted_external` alone refuses nothing: the run continues
+read-only.
+
 ### Web research
 
 `search_web` and `fetch_page` belong to the Researcher and to no other agent. They

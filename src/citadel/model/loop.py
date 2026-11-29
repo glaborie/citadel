@@ -28,7 +28,7 @@ from citadel.model.types import (
     Usage,
 )
 from citadel.policy import Decision, load_catalog
-from citadel.research.labels import external_flags
+from citadel.research.labels import external_flags, label_untrusted
 
 Authorize = Callable[[str], Decision]
 Execute = Callable[[str, Mapping[str, Any]], str]
@@ -146,16 +146,16 @@ def run_agent(
                     tool=requested.name,
                 )
             )
-            flags = _content_flags(requested.name, gated)
+            labelled, flags = _labelled(requested.name, gated)
             steps.append(
-                Step("tool.result", f"{len(gated)} chars", tool=requested.name, flags=flags)
+                Step("tool.result", f"{len(labelled)} chars", tool=requested.name, flags=flags)
             )
             conversation.append(
                 {
                     "role": "tool",
                     "tool_call_id": requested.call_id,
                     "name": requested.name,
-                    "content": gated,
+                    "content": labelled,
                 }
             )
 
@@ -191,16 +191,18 @@ def _json(arguments: Mapping[str, Any]) -> str:
     return json.dumps(dict(arguments), sort_keys=True)
 
 
-def _content_flags(tool: str, text: str) -> tuple[str, ...]:
-    """Label web content in the loop exactly as the researcher activity does.
+def _labelled(tool: str, text: str) -> tuple[str, tuple[str, ...]]:
+    """Label output the catalog marks external, exactly as the worker activities do.
 
-    A CLI tool's output is not `untrusted_external`: it came from the tenant's
-    own infrastructure. The catalog decides, so the loop and the runtime agree.
+    `gh` reads and `docker logs` carry text third parties wrote - a PR comment,
+    a request line - so the web path's label and scan apply to them too (#240);
+    the tenant's own infrastructure answering is not labelled. The catalog
+    decides, so this loop and the runtime agree.
     """
     spec = load_catalog().get(tool)
-    if spec is None or spec.transport != "http":
-        return ()
-    return tuple(external_flags(text))
+    if spec is None or spec.content_origin != "external":
+        return text, ()
+    return label_untrusted(text, source=tool), tuple(external_flags(text))
 
 
 def _cost(usage: Usage) -> str:
