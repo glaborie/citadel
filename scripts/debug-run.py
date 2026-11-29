@@ -2,7 +2,8 @@
 """Print one run's ledger timeline and the task it was asked.
 
     make debug-run RUN=<run-id>
-    uv run python scripts/debug-run.py --run <run-id>
+    make debug-run RUN=<run-id> JSON=1
+    uv run python scripts/debug-run.py --run <run-id> [--json]
 
 A run id joins several stores. The two that answer "what happened" and "what was
 it asked" are the audit ledger and the Temporal workflow input, and neither is
@@ -18,6 +19,13 @@ issue; a credential must not be able to ride along.
 
 The ledger read runs as the database owner, which bypasses RLS on purpose: this
 is a forensic view of one run id, not evidence about tenant isolation.
+
+`--json` prints the same run, task and events as one document on stdout and
+nothing else, so a report or a comparison between two runs can read it without
+parsing prose (ADR-026). The events keep the trajectory schema's `type` and
+payload vocabulary, so they line up with a recorded trajectory; this is not a
+replacement for `citadel.evals.recorder`, which reads through the app role, adds
+`audit_id`s and refuses an incomplete trajectory.
 
 Exit codes: 0 found, 1 no such run in either store, 2 bad usage, 4 the stack did
 not answer.
@@ -241,6 +249,16 @@ def _asked(task: dict[str, Any] | None, started: dict[str, Any]) -> str:
     )
 
 
+def document(
+    run_id: str,
+    run: dict[str, Any] | None,
+    events: list[dict[str, Any]],
+    task: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """The same facts as `render`, for a reader that is not a person."""
+    return {"run_id": run_id, "run": run, "task": task, "events": events}
+
+
 def render(
     run: dict[str, Any] | None,
     events: list[dict[str, Any]],
@@ -269,6 +287,7 @@ def render(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Print a run's ledger timeline and its task")
     parser.add_argument("--run", required=True, help="the run id (a uuid)")
+    parser.add_argument("--json", action="store_true", help="one document, nothing else")
     args = parser.parse_args(argv)
 
     try:
@@ -286,7 +305,10 @@ def main(argv: list[str] | None = None) -> int:
     if run is None and not events:
         print(f"debug-run: no run {run_id} in the ledger", file=sys.stderr)
         return 1
-    print(render(run, events, task), end="")
+    if args.json:
+        print(json.dumps(document(run_id, run, events, task), indent=2, sort_keys=True))
+    else:
+        print(render(run, events, task), end="")
     return 0
 
 

@@ -20,8 +20,10 @@ The answer is a claim about the model. It is never evidence about the host.
 ## 1. Read the ledger first
 
 `make debug-run RUN=<run-id>` prints the run row, the task and one line per
-event, with every credential already removed. Start there; drop to SQL when one
-payload's detail is the question:
+event, with every credential already removed. `RUN=<run-id> JSON=1` prints the
+same facts as one document on stdout, for a report or a diff between two runs;
+the errors still go to stderr, so a failed run yields no partial JSON. Start
+there; drop to SQL when one payload's detail is the question:
 
 `http://localhost:18001/runs/<run-id>` gives the shape of the run - events in
 `seq` order plus the tool calls - and truncates the payloads. Read them whole:

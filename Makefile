@@ -265,9 +265,9 @@ audit-verify:  ## Verify a tenant's audit chain and report unaudited tool calls
 # to paste into an issue.
 .PHONY: debug-run
 
-debug-run:  ## Print one run's ledger timeline and the task it was given (RUN=<run-id>)
-	@test -n "$(RUN)" || { echo "usage: make debug-run RUN=<run-id>" >&2; exit 2; }
-	@uv run --quiet python scripts/debug-run.py --run $(RUN)
+debug-run:  ## Print one run's ledger timeline and the task it was given (RUN=<run-id> [JSON=1])
+	@test -n "$(RUN)" || { echo "usage: make debug-run RUN=<run-id> [JSON=1]" >&2; exit 2; }
+	@uv run --quiet python scripts/debug-run.py --run $(RUN) $(if $(JSON),--json)
 # Retention for the offloaded tool output. Only the body expires: `tool.call` keeps
 # the digest, the byte count and the stream, so the record still says bytes existed.
 # Needs a DSN that can see every tenant - the app role cannot, by design.
