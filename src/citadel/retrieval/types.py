@@ -43,3 +43,6 @@ class RetrievalOutcome:
     filter_set_hash: str = ""
     citations: list[dict[str, Any]] = field(default_factory=list)
     chunks: list[dict[str, Any]] = field(default_factory=list)
+    # Labels the retrieved text earned (`untrusted_external`, `prompt_injection`).
+    # The workflow copies them onto the run so run.end can show a steered run (#239).
+    flags: list[str] = field(default_factory=list)

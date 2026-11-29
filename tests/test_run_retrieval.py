@@ -24,6 +24,7 @@ from citadel import dlp
 from citadel.evals.graders import grade
 from citadel.evals.recorder import rows_to_events
 from citadel.evals.schema import Case, check_events
+from citadel.research.labels import UNTRUSTED
 from citadel.retrieval import ingest
 from citadel.retrieval.activities import RetrievalActivities
 from citadel.workflows.model_step import ModelStepRequest, ModelStepResult
@@ -191,6 +192,8 @@ def test_a_task_run_retrieves_evidence_and_records_both_events(
     assert len(requests) == 1
     assert "fs:lab-a/runbook.md" in requests[0].task
     assert "alpha checkout runbook" in requests[0].task
+    assert UNTRUSTED in requests[0].task, "a retrieved chunk is labelled before the model sees it"
+    assert UNTRUSTED in ends[0].safety_flags, "the label reaches run.end (#239)"
     assert ends[0].citation_ids, "run.end has to carry the retrieved chunk ids"
 
     events = _events("lab-a", audit, ends[0])
@@ -231,7 +234,7 @@ def test_every_tenant_pairing_only_sees_its_own_chunk(
         result, requests, ends = asyncio.run(_run(client, audit, reader))
 
         assert result.status == "executed"
-        assert requests[0].task.count("fs:") == 1, "one evidence block, one source"
+        assert requests[0].task.count("chunk_id=") == 1, "one evidence block, one source"
         for writer in TENANTS:
             if writer != reader:
                 assert f"fs:{writer}/runbook.md" not in requests[0].task
