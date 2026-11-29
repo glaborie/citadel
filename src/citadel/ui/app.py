@@ -51,6 +51,7 @@ from citadel import __version__
 from citadel.db import tenant_connection
 from citadel.env import secret
 from citadel.identity import IdentityError, KeycloakVerifier, Principal
+from citadel.limits import MAX_REASON_CHARS
 from citadel.net import open_url
 from citadel.workflows.types import APPROVAL_TTL
 
@@ -771,7 +772,8 @@ def create_app(
             body += (
                 f'<form class="decide" method="post" action="/approvals/{_esc(request_id)}/decide">'
                 f'<input type="hidden" name="csrf" value="{csrf}">'
-                '<label>Reason (required)<textarea name="reason" required></textarea></label>'
+                '<label>Reason (required)<textarea name="reason"'
+                f' maxlength="{MAX_REASON_CHARS}" required></textarea></label>'
                 '<button name="decision" value="approve">Approve</button>'
                 '<button name="decision" value="deny">Deny</button>'
                 "</form>"
@@ -794,6 +796,13 @@ def create_app(
         reason = form.get("reason", "").strip()
         if not reason:
             raise HTTPException(status_code=400, detail="a reason is required")
+        if len(reason) > MAX_REASON_CHARS:
+            # The API caps it too, but refusing here keeps the oversize text from
+            # being forwarded at all; `maxlength` is only a browser hint.
+            raise HTTPException(
+                status_code=400,
+                detail=f"reason exceeds {MAX_REASON_CHARS} characters",
+            )
         row = _pending_row(request_id, principal.tenant_id)
         if row is None:
             raise HTTPException(status_code=404, detail="approval not found")

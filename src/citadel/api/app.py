@@ -13,6 +13,7 @@ import json
 import math
 import os
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated, Any, Final
 
@@ -35,6 +36,7 @@ from citadel.identity import (
     verify_run_token,
 )
 from citadel.identity.run_token import DEFAULT_TTL_SECONDS, private_key_from_env
+from citadel.limits import MAX_REASON_CHARS, BoundedArguments
 from citadel.policy import (
     ApprovalAuthorization,
     AuthorizationRequest,
@@ -43,7 +45,7 @@ from citadel.policy import (
     authorize_approval,
 )
 from citadel.policy.openfga import build_checker
-from citadel.ratelimit import RunBudget, runs_per_minute
+from citadel.ratelimit import RunBudget, approvals_per_minute, runs_per_minute
 from citadel.runs import PostgresRunStore
 from citadel.skills import SkillPack, SkillPackError, SkillPackMissing, load_pack
 from citadel.workflows.orchestrator import RunWorkflow
@@ -87,9 +89,11 @@ class ApprovalRequest(BaseModel):
     run_id: str
     tool: str
     agent_id: str
-    arguments: dict[str, Any] = {}
+    # Bounded at parse time: an oversize payload is refused before it reaches
+    # the ledger, the detector or a workflow signal (see `citadel.limits`).
+    arguments: BoundedArguments = {}
     approved: bool
-    reason: str
+    reason: str = Field(max_length=MAX_REASON_CHARS)
 
 
 @dataclass(frozen=True)
@@ -174,6 +178,7 @@ def create_app(
     expose_docs = _expose_api_docs()
     # One budget per app, so a rebuilt app in a test starts from a full bucket.
     run_budget = budget if budget is not None else RunBudget(runs_per_minute())
+    decision_budget = RunBudget(approvals_per_minute())
     app = FastAPI(
         title="Citadel API",
         version=__version__,
@@ -213,6 +218,29 @@ def create_app(
             # Never fall back to a default tenant or an anonymous principal.
             raise HTTPException(status_code=401, detail=str(exc)) from exc
 
+    def _charge(
+        budget: RunBudget,
+        principal: tuple[str, str],
+        *,
+        counter: Callable[[], None],
+        detail: str,
+    ) -> None:
+        """Take one token, or refuse with 429 and the wait the bucket reports.
+
+        A refusal is counted, never written to the ledger: the limiter exists to
+        stop a loop becoming work, and an append per refused request would be
+        that work (and a 500 whenever the database is the thing that is down).
+        """
+        wait = budget.take(*principal)
+        if wait is None:
+            return
+        counter()
+        raise HTTPException(
+            status_code=429,
+            detail=detail,
+            headers={"Retry-After": str(max(1, math.ceil(wait)))},
+        )
+
     def budgeted_principal(
         principal: Annotated[Principal, Depends(current_principal)],
     ) -> Principal:
@@ -222,18 +250,13 @@ def create_app(
         database, and before the body is inspected, so an exhausted credential
         cannot use 4xx detail to probe which agents exist.
         """
-        wait = run_budget.take(principal.tenant_id, principal.user_id)
-        if wait is None:
-            return principal
-        # A refusal is counted, not written to the ledger: the limiter exists to
-        # stop a loop becoming work, and an append per refused request would be
-        # that work (and a 500 whenever the database is the thing that is down).
-        metrics.run_refused()
-        raise HTTPException(
-            status_code=429,
+        _charge(
+            run_budget,
+            (principal.tenant_id, principal.user_id),
+            counter=metrics.run_refused,
             detail="run budget exhausted; retry after the given delay",
-            headers={"Retry-After": str(max(1, math.ceil(wait)))},
         )
+        return principal
 
     def current_approver(
         authorization: Annotated[str | None, Header()] = None,
@@ -488,6 +511,15 @@ def create_app(
         body: ApprovalRequest,
         approver: Annotated[Approver, Depends(current_approver)],
     ) -> dict[str, Any]:
+        # Charged after authentication and before any read, detector call, ledger
+        # append or signal. Its own bucket: a console stuck retrying must not stop
+        # colleagues creating runs.
+        _charge(
+            decision_budget,
+            (approver.tenant_id, approver.actor_id),
+            counter=metrics.approval_refused,
+            detail="approval budget exhausted; retry after the given delay",
+        )
         with tenant_connection(_dsn(), approver.tenant_id) as conn:
             run = conn.execute(
                 "SELECT user_id, agent_id FROM runs WHERE id = %s", (body.run_id,)

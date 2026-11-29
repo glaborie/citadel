@@ -174,8 +174,10 @@ first two items are the ones that survive that decision unchanged.
    regress: add a case where a pinned description is edited.
 3. **AP11 — the ingress limiter is in place (#256).** `RunBudget` charges one
    run per `(tenant, user)` before the request reaches the database and refuses
-   with 429 plus `Retry-After`. The one thing to keep true: the bucket is
-   in-process, so it needs a shared store the day a second `api` replica exists.
+   with 429 plus `Retry-After`. Approval decisions have their own bucket, so a
+   console retry loop cannot grow the ledger without limit (#304). The one thing
+   to keep true: the buckets are in-process, so they need a shared store the day
+   a second `api` replica exists.
 4. **AP12 — apply the ADR-012 flag set to the reranker image.** Non-root user,
    `cap_drop: ALL`, `no-new-privileges`, pid and memory limits. Confirmed as a
    fix rather than an accepted upstream constraint; filed as #227.
