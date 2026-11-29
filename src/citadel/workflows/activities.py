@@ -212,14 +212,13 @@ def _third_party(tool: str, payload: dict[str, Any]) -> tuple[dict[str, Any], li
     """Label output that someone outside the tenant wrote, before it enters context.
 
     The catalog decides which tools answer with third-party text. The label and the
-    flags travel with the payload so a replay of the stored row keeps both.
+    flags travel with the payload so a replay of the stored row keeps both. The
+    label goes into the text before the event cap, so truncation cannot strip it.
     """
     spec = load_catalog().get(tool)
-    text = payload.get("stdout")
-    if spec is None or spec.content_origin != "external" or not isinstance(text, str):
+    if spec is None or spec.content_origin != "external":
         return payload, []
-    flags = external_flags(text)
-    return {**payload, "stdout": label_untrusted(text, source=tool), "content_flags": flags}, flags
+    return payload, _label_streams(payload, source=tool)
 
 
 def _replayed(call: ToolCall, key: str, stored: dict[str, Any]) -> ToolResult:
@@ -813,6 +812,27 @@ class ToolActivities:
                 if isinstance(categories, list)
                 else "",
             )
+
+
+def _label_streams(payload: dict[str, Any], *, source: str) -> list[str]:
+    """Label each non-empty stream in place, and return the flags the text earned.
+
+    The flags come from the raw text, before any label is added, so the label
+    itself can never earn them; both streams are scanned because the
+    orchestrator falls back to stderr when stdout is empty.
+    """
+    streams = [
+        ("stdout", str(payload.get("stdout") or "")),
+        ("stderr", str(payload.get("stderr") or "")),
+    ]
+    scanned = "\n".join(text for _stream, text in streams if text)
+    flags = external_flags(scanned) if scanned else []
+    for stream, text in streams:
+        if text:
+            payload[stream] = label_untrusted(text, source=source)
+    if flags:
+        payload["content_flags"] = flags
+    return flags
 
 
 def _run_outputs(end: RunEnd) -> dict[str, Any]:

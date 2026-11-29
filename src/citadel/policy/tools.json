@@ -1,6 +1,6 @@
 {
-  "version": 2,
-  "comment": "Tool catalog. Classification is enforced by policy, never by a SKILL.md. 'command' links a tool to a command allowlist entry; a tool without one is authorisable but not executable. See docs/security/tool-tiers.md and docs/adr/ADR-023.md.",
+  "version": 3,
+  "comment": "Tool catalog. Classification is enforced by policy, never by a SKILL.md. 'command' links a tool to a command allowlist entry; a tool without one is authorisable but not executable. 'content_origin' says who wrote the output: 'external' output is labelled and injection-scanned like web content. See docs/security/tool-tiers.md and docs/adr/ADR-023.md.",
   "tiers": {
     "T0": "allow",
     "T1": "requires_approval",
@@ -17,13 +17,15 @@
       "tier": "T0",
       "agent": "docker",
       "command": "docker.logs",
+      "content_origin": "external",
       "params": [
         {
           "name": "service",
           "in": "positional",
           "max_length": 64
         }
-      ]
+      ],
+      "note": "Log lines are written by whoever the service talks to: request lines, user agents and upstream errors carry outside parties' text (#240). The output is labelled untrusted_external and scanned for injection like a fetched page."
     },
     "get_service_health": {
       "tier": "T0",
@@ -56,6 +58,7 @@
       "command": null,
       "transport": "http",
       "service": "searxng",
+      "content_origin": "external",
       "params": [
         {
           "name": "query",
@@ -72,6 +75,7 @@
       "command": null,
       "transport": "http",
       "service": "fetcher",
+      "content_origin": "external",
       "params": [
         {
           "name": "url",
@@ -86,6 +90,7 @@
       "tier": "T0",
       "agent": "github",
       "command": "gh.pr.list",
+      "content_origin": "external",
       "params": [
         {
           "name": "repo",
@@ -93,7 +98,8 @@
           "flag": "--repo",
           "max_length": 128
         }
-      ]
+      ],
+      "note": "Titles, branches and authors on an open PR are written by whoever opened it, not only by the tenant (#240). The output is labelled untrusted_external and scanned for injection like a fetched page."
     },
     "search_repos": {
       "tier": "T0",
@@ -209,6 +215,7 @@
       "tier": "T0",
       "agent": "github",
       "command": "gh.pr.diff",
+      "content_origin": "external",
       "params": [
         {
           "name": "repo",
@@ -224,7 +231,7 @@
           "required": true
         }
       ],
-      "note": "Diffs routinely contain credentials, so output is gated: a hard-rule hit blocks the result rather than redacting it, because a redacted diff is not the change under review."
+      "note": "Diffs routinely contain credentials, so output is gated: a hard-rule hit blocks the result rather than redacting it, because a redacted diff is not the change under review. The change itself was written by whoever opened the PR (#240), so the output is labelled untrusted_external and scanned for injection too."
     }
   }
 }

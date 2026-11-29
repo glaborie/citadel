@@ -294,6 +294,10 @@ class RunWorkflow:
                         {
                             "detail": f"{tool_result.rule_id}: {observation}",
                             "status": tool_result.status,
+                            # The turn frame names the taint, so the 2,000
+                            # characters the model keeps carry the marker even
+                            # when the observation was truncated down to it.
+                            "content_flags": sorted(flags),
                         }
                     ),
                 )
