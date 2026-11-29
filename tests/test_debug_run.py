@@ -13,6 +13,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "debug-run.py"
 RUN_ID = "b1130e9a-fea1-42e7-b3d9-89e6ac86c3f6"
@@ -66,6 +68,14 @@ def test_a_credential_in_a_field_nobody_expected_is_still_removed() -> None:
     # A digest-shaped key is not a credential and must survive: it is how a
     # reader joins a retry to the call it repeats.
     assert clean["idempotency_key"] == "run:tool:abc"
+
+
+def test_prose_about_a_bearer_token_is_not_redacted() -> None:
+    # Redaction runs over the answer, which is prose: the word alone is not a
+    # credential, and mangling it would make the report lie about what was said.
+    clean = debug_run.redacted({"answer": "the bearer token rotates hourly"})
+
+    assert clean["answer"] == "the bearer token rotates hourly"
 
 
 def test_summarise_names_the_evidence_not_its_ids() -> None:
@@ -144,6 +154,180 @@ def test_main_exits_zero_and_prints_the_report(monkeypatch: Any, capsys: Any) ->
     assert "asked: which?" in capsys.readouterr().out
 
 
+def test_json_mode_is_one_document_with_the_timeline_and_no_token(
+    monkeypatch: Any, capsys: Any
+) -> None:
+    events = [
+        _event(1, "run.start", {"agent_id": "docker", "task_chars": 40}),
+        _event(2, "run.end", {"outcome": "completed", "citation_ids": [], "safety_flags": []}),
+    ]
+    task = {"task": "which container is running checkout-api?", "run_token": JWT}
+    monkeypatch.setattr(
+        debug_run, "ledger", lambda run_id: ({"id": run_id, "status": "completed"}, events)
+    )
+    monkeypatch.setattr(debug_run, "workflow_input", lambda run_id: debug_run.redacted(task))
+
+    assert debug_run.main(["--run", RUN_ID, "--json"]) == 0
+    out = capsys.readouterr().out
+    doc = json.loads(out)  # one document and nothing else: no banner before it
+
+    assert doc["run_id"] == RUN_ID
+    assert doc["run"]["status"] == "completed"
+    assert doc["task"]["task"] == "which container is running checkout-api?"
+    assert [event["type"] for event in doc["events"]] == ["run.start", "run.end"]
+    assert JWT not in out
+
+
+def test_json_mode_reports_a_missing_workflow_as_null(
+    monkeypatch: Any, capsys: Any
+) -> None:
+    events = [_event(1, "run.start", {"task_sha256": "ab" * 32, "task_chars": 40})]
+    monkeypatch.setattr(debug_run, "ledger", lambda run_id: (None, events))
+    monkeypatch.setattr(debug_run, "workflow_input", lambda run_id: None)
+
+    assert debug_run.main(["--run", RUN_ID, "--json"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+
+    # The digest stays in the event; the task slot says "gone" rather than lying.
+    assert doc["task"] is None
+    assert doc["run"] is None
+    assert doc["events"][0]["payload"]["task_chars"] == 40
+
+
+def test_json_mode_keeps_errors_off_stdout(monkeypatch: Any, capsys: Any) -> None:
+    def dead(run_id: str) -> Any:  # noqa: ANN401 - raises
+        raise debug_run.Unavailable("postgres is not running")
+
+    monkeypatch.setattr(debug_run, "ledger", dead)
+
+    assert debug_run.main(["--run", RUN_ID, "--json"]) == 4
+    captured = capsys.readouterr()
+    # A pipe must not receive half a document on failure.
+    assert captured.out == ""
+    assert "postgres is not running" in captured.err
+
+
+def test_report_renders_the_document_as_markdown() -> None:
+    events = [
+        _event(
+            1,
+            "run.start",
+            {"agent_id": "docker", "prompt_pack_version": "docker-1.1.0", "risk_tier": "T0"},
+        ),
+        _event(
+            2,
+            "retrieval.result",
+            {
+                "status": "answered",
+                "source_uris": ["fs:topology/host-inventory.md"],
+                "revisions": ["f" * 64],
+                "scores": [0.612],
+            },
+        ),
+        _event(
+            3,
+            "tool.call",
+            {"tool": "inspect_containers", "status": "ok", "duration": 84, "args_hash": "ab" * 32},
+        ),
+        _event(
+            4,
+            "run.end",
+            {
+                "outcome": "completed",
+                "citation_ids": ["c1"],
+                "safety_flags": ["untrusted_external"],
+                "answer": "No container is running.",
+            },
+        ),
+    ]
+    task = {
+        "task": "which container is running checkout-api?",
+        "tenant_id": "lab-a",
+        "prompt_pack_version": "docker-1.1.0",
+        "model_alias": "auto/best-fast",
+        "entitlements": ["operator"],
+        "run_token": JWT,
+    }
+    doc = debug_run.document(
+        RUN_ID,
+        {"id": RUN_ID, "status": "completed", "agent_id": "docker", "risk_tier": "T0"},
+        events,
+        task,
+    )
+
+    text = debug_run.report(doc)
+
+    assert text.startswith(f"# Run `{RUN_ID}`")
+    assert "**Asked:** which container is running checkout-api?" in text
+    assert "| 2 | `retrieval.result`" in text
+    assert "| `fs:topology/host-inventory.md` | `ffffffff` | 0.612 |" in text
+    assert "| 3 | `inspect_containers` | ok | 84 |" in text
+    assert "1 citation(s)" in text
+    assert "flags: `untrusted_external`" in text
+    assert "No container is running." in text
+    assert JWT not in text
+
+
+def test_report_keeps_a_pipe_in_the_task_from_ending_the_row() -> None:
+    doc = debug_run.document(
+        RUN_ID,
+        None,
+        [_event(1, "run.start", {})],
+        {"task": "restart a | b\nand check", "run_token": JWT},
+    )
+
+    text = debug_run.report(doc)
+
+    assert "restart a \\| b and check" in text
+
+
+def test_report_redacts_a_document_it_is_handed_raw() -> None:
+    doc = {
+        "run_id": RUN_ID,
+        "run": None,
+        "task": {"task": f"the token is {JWT}"},
+        "events": [_event(1, "run.end", {"answer": JWT})],
+    }
+
+    text = debug_run.report(doc)
+
+    # The renderer is a boundary: a saved document from elsewhere is not trusted.
+    assert JWT not in text
+    assert debug_run.REDACTED in text
+
+
+def test_report_says_where_the_task_went_when_the_workflow_is_gone() -> None:
+    doc = debug_run.document(
+        RUN_ID,
+        None,
+        [_event(1, "run.start", {"task_sha256": "ab" * 32, "task_chars": 40})],
+        None,
+    )
+
+    text = debug_run.report(doc)
+
+    assert "workflow gone" in text
+    assert "task_sha256=abababababababab" in text
+    assert "task_chars=40" in text
+
+
+def test_markdown_mode_prints_the_report(monkeypatch: Any, capsys: Any) -> None:
+    monkeypatch.setattr(
+        debug_run, "ledger", lambda run_id: ({"id": run_id, "status": "completed"}, [])
+    )
+    monkeypatch.setattr(debug_run, "workflow_input", lambda run_id: {"task": "which?"})
+
+    assert debug_run.main(["--run", RUN_ID, "--markdown"]) == 0
+    assert capsys.readouterr().out.startswith(f"# Run `{RUN_ID}`")
+
+
+def test_json_and_markdown_together_is_a_usage_error(capsys: Any) -> None:
+    with pytest.raises(SystemExit) as raised:
+        debug_run.main(["--run", RUN_ID, "--json", "--markdown"])
+    assert raised.value.code == 2
+    assert "not allowed with" in capsys.readouterr().err
+
+
 def test_main_exits_one_for_a_run_neither_store_has(monkeypatch: Any, capsys: Any) -> None:
     monkeypatch.setattr(debug_run, "ledger", lambda run_id: (None, []))
     monkeypatch.setattr(debug_run, "workflow_input", lambda run_id: None)
@@ -173,3 +357,13 @@ def test_the_makefile_target_guards_and_forwards_the_run_id() -> None:
     recipe = makefile.split("\ndebug-run:", 1)[1].split("\n\n", 1)[0]
     assert 'test -n "$(RUN)"' in recipe
     assert "scripts/debug-run.py --run $(RUN)" in recipe
+    # JSON=1 is the only switch: no ARGS passthrough, so the argv stays fixed.
+    assert "$(if $(JSON),--json)" in recipe
+
+
+def test_the_report_target_guards_and_forwards_the_run_id() -> None:
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    recipe = makefile.split("\ndebug-report:", 1)[1].split("\n\n", 1)[0]
+
+    assert 'test -n "$(RUN)"' in recipe
+    assert "scripts/debug-run.py --run $(RUN) --markdown" in recipe
