@@ -30,6 +30,7 @@ from citadel.evals.recorder import export_run
 from citadel.hashing import arguments_hash
 from citadel.identity import IdentityError
 from citadel.identity.run_token import (
+    WORKER_AUDIENCE,
     bind_identity,
     public_key_from_env,
     verify_run_token,
@@ -103,7 +104,7 @@ def _identity_refusal(call: ToolCall) -> tuple[str, str]:
         # a bad caller: refuse rather than trust the payload.
         return "identity.token_unverifiable", "the worker cannot verify run tokens"
     try:
-        context = verify_run_token(call.run_token, key)
+        context = verify_run_token(call.run_token, key, audience=WORKER_AUDIENCE)
     except IdentityError as exc:
         return "identity.token_invalid", f"the run token was rejected: {exc}"
     try:

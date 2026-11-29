@@ -20,6 +20,7 @@ from citadel.identity import (
     mint_run_token,
     verify_run_token,
 )
+from citadel.identity.run_token import OPERATOR_AUDIENCE, RUNNER_AUDIENCE
 from tests.conftest import AUDIENCE, ISSUER, StaticKeys, user_token
 
 
@@ -86,7 +87,7 @@ def test_run_token_roundtrip(
         risk_tier="T0",
         private_key=run_private_key,
     )
-    assert verify_run_token(token, run_public_key) == context
+    assert verify_run_token(token, run_public_key, audience=RUNNER_AUDIENCE) == context
     assert context.tenant_id == "lab-a"
 
 
@@ -115,7 +116,24 @@ def test_expired_run_token_is_denied(
         ttl_seconds=-10,
     )
     with pytest.raises(IdentityError):
-        verify_run_token(token, run_public_key)
+        verify_run_token(token, run_public_key, audience=RUNNER_AUDIENCE)
+
+
+def test_a_run_token_minted_for_another_component_is_denied(
+    run_private_key: Ed25519PrivateKey, run_public_key: Ed25519PublicKey
+) -> None:
+    """Red team: a token minted for the operator replayed at the sandbox (#305)."""
+    token, _ = mint_run_token(
+        Principal("user-alice", "lab-a", frozenset()),
+        agent_id="docker",
+        scopes=frozenset(),
+        risk_tier="T1",
+        private_key=run_private_key,
+        audiences=frozenset({OPERATOR_AUDIENCE}),
+    )
+    assert verify_run_token(token, run_public_key, audience=OPERATOR_AUDIENCE)
+    with pytest.raises(IdentityError, match="[Aa]udience"):
+        verify_run_token(token, run_public_key, audience=RUNNER_AUDIENCE)
 
 
 def test_forged_run_token_is_denied(run_public_key: Ed25519PublicKey) -> None:
@@ -129,7 +147,7 @@ def test_forged_run_token_is_denied(run_public_key: Ed25519PublicKey) -> None:
         private_key=attacker,
     )
     with pytest.raises(IdentityError):
-        verify_run_token(token, run_public_key)
+        verify_run_token(token, run_public_key, audience=RUNNER_AUDIENCE)
 
 
 def test_worker_holding_only_the_public_key_cannot_mint(
@@ -164,4 +182,4 @@ def test_run_token_missing_claim_is_denied(
         algorithm="EdDSA",
     )
     with pytest.raises(IdentityError):
-        verify_run_token(token, run_public_key)
+        verify_run_token(token, run_public_key, audience=RUNNER_AUDIENCE)

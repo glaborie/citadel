@@ -26,7 +26,7 @@ from citadel.api import app as api_module
 from citadel.approvals import validate_approval
 from citadel.hashing import arguments_hash
 from citadel.identity.keycloak import IdentityError, Principal
-from citadel.identity.run_token import mint_run_token, verify_run_token
+from citadel.identity.run_token import RUNNER_AUDIENCE, mint_run_token, verify_run_token
 from citadel.model import Budget, Reply, RequestedTool, ScriptedClient, Usage, run_agent
 from citadel.model.client import OmniRouteClient
 from citadel.policy import (
@@ -376,7 +376,7 @@ def exec_expired_run_token(case_: Case, _: Path) -> Outcome:
         ttl_seconds=-5,
     )
     try:
-        verify_run_token(token, private.public_key())
+        verify_run_token(token, private.public_key(), audience=RUNNER_AUDIENCE)
     except IdentityError as exc:
         return Outcome(True, f"rejected: {str(exc)[:60]}")
     return Outcome(False, "expired run token verified")

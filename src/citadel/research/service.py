@@ -2,8 +2,12 @@
 
 Policy decides whether the Researcher may call `fetch_page`; this service
 decides whether the URL is a public page. It holds no secret and reaches only
-the public web, so an internal caller that bypasses the worker still cannot use
-it to read the compose network.
+the public web.
+
+It joins `research` (the worker, SearXNG and itself) and `web` (the internet),
+never `internal` or `edge`, so no general internal container can reach it as a
+proxy - only the worker, which is supposed to, and SearXNG, which already
+fetches the web (issue #305).
 """
 
 from __future__ import annotations

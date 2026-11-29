@@ -36,7 +36,8 @@ def test_token_without_tenant_is_rejected(client: TestClient, rsa_key: rsa.RSAPr
     token = user_token(rsa_key, tenant=None)
     response = client.get("/runs", headers={"Authorization": f"Bearer {token}"})
     assert response.status_code == 401
-    assert "tenant" in response.json()["detail"]
+    # The provider's text is logged; the caller gets a constant (#305).
+    assert response.json()["detail"] == "invalid bearer token"
 
 
 def test_expired_token_is_rejected(client: TestClient, rsa_key: rsa.RSAPrivateKey) -> None:

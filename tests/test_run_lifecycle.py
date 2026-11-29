@@ -166,8 +166,25 @@ def test_a_workflow_that_does_not_start_is_not_reported_as_started(
 
     assert response.status_code == 503
     assert "was recorded but its workflow did not start" in response.json()["detail"]
+    # The transport's own text is logged, never echoed to the caller (#305).
+    assert "temporal is down" not in response.json()["detail"]
     assert [event["event_type"] for event in ledger.events] == ["run.start", "run.end"]
     assert ledger.events[1]["payload"]["safety_flags"] == ["workflow_not_started"]
+
+
+def test_a_body_cannot_widen_scopes_or_name_an_unranked_tier(
+    client: tuple[TestClient, FakeLedger], rsa_key: rsa.RSAPrivateKey
+) -> None:
+    """Red team: the run carries roles, not a claimed scope list (#305)."""
+    http, ledger = client
+    headers = {"Authorization": f"Bearer {user_token(rsa_key, tenant='lab-a')}"}
+
+    scoped = http.post("/runs", json=_body() | {"scopes": ["force_push"]}, headers=headers)
+    assert scoped.status_code == 422
+
+    tier = http.post("/runs", json=_body() | {"risk_tier": "T9"}, headers=headers)
+    assert tier.status_code == 422
+    assert ledger.events == []
 
 
 def test_a_run_without_a_task_is_recorded_only(

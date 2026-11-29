@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import tempfile
+from functools import partial
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException
@@ -21,7 +22,7 @@ from citadel import __version__, dlp
 from citadel.env import secret
 from citadel.identity import IdentityError
 from citadel.identity.bearer import require_run_token
-from citadel.identity.run_token import RunContext, bind_identity
+from citadel.identity.run_token import RUNNER_AUDIENCE, RunContext, bind_identity
 from citadel.limits import BoundedArguments
 from citadel.policy.catalog import load_catalog
 from citadel.tools import CommandDenied, build_argv
@@ -141,7 +142,7 @@ def _output_limit(command: Any) -> int:  # noqa: ANN401 - an allowlist entry
 @app.post("/execute")
 def execute(
     request: ExecuteRequest,
-    ctx: Annotated[RunContext, Depends(require_run_token)],
+    ctx: Annotated[RunContext, Depends(partial(require_run_token, audience=RUNNER_AUDIENCE))],
 ) -> ExecuteResponse:
     # Identity comes from the verified token; the body only has to agree with it.
     try:
