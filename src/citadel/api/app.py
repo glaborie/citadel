@@ -28,7 +28,7 @@ from citadel.approval_requests import close_request
 from citadel.audit import AuditLedger
 from citadel.db import tenant_connection
 from citadel.entitlements import Entitlements
-from citadel.env import secret
+from citadel.env import schema_endpoints, secret
 from citadel.hashing import arguments_hash
 from citadel.identity import (
     IdentityError,
@@ -67,15 +67,6 @@ EXECUTION_MARGIN_SECONDS: Final = 120
 
 def run_token_ttl() -> int:
     return max(DEFAULT_TTL_SECONDS, APPROVAL_TTL + EXECUTION_MARGIN_SECONDS)
-
-# Values that turn CITADEL_EXPOSE_API_DOCS on. Unset, empty or anything else is
-# off: a typo must not publish the schema, and these paths are served before
-# any auth exists to answer for them.
-_EXPOSE_DOCS_TRUTHY = frozenset({"1", "true", "yes", "on"})
-
-
-def _expose_api_docs() -> bool:
-    return os.environ.get("CITADEL_EXPOSE_API_DOCS", "").strip().lower() in _EXPOSE_DOCS_TRUTHY
 
 
 class AuthorizeRequest(BaseModel):
@@ -181,19 +172,15 @@ def create_app(
     budget: RunBudget | None = None,
 ) -> FastAPI:
     # The schema is a complete map of the attack surface, so it is served only
-    # when an environment opts in (#220). Redoc is never served; /docs and
-    # /openapi.json ride the same flag. Read per app, not at import, so tests
-    # can toggle it by rebuilding the app.
-    expose_docs = _expose_api_docs()
+    # when an environment opts in (#220, #233). Read per app, not at import, so
+    # tests can toggle it by rebuilding the app.
     # One budget per app, so a rebuilt app in a test starts from a full bucket.
     run_budget = budget if budget is not None else RunBudget(runs_per_minute())
     decision_budget = RunBudget(approvals_per_minute())
     app = FastAPI(
         title="Citadel API",
         version=__version__,
-        docs_url="/docs" if expose_docs else None,
-        redoc_url=None,
-        openapi_url="/openapi.json" if expose_docs else None,
+        **schema_endpoints(opt_in=True),
     )
     # The trace's free-text fields export only through the DLP gate: even with the
     # explicit CITADEL_TRACE_CONTENT=full opt-in, a refused field ships as its hash.
