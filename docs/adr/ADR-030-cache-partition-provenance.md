@@ -1,0 +1,191 @@
+# ADR-030: Cache partitions key on resolved provenance
+
+**Status:** Proposed
+**Date:** 2026-11-30
+**Amends:** ADR-018 (decisions 1 and 2)
+**Issue:** #246
+
+## Context
+
+ADR-018 decision 1 fixes the partition key as `(tenant, entitlement_hash, agent,
+prompt_pack_version, model, tool_context_version)` and decision 2 requires
+tenant/permission invalidation. `docs/milestones.md` repeats the same key and
+makes "cache hit never crosses tenant or entitlement boundary" a v0.3 exit
+criterion. The implementation in `src/citadel/cache.py` builds that key, but
+two of its components are proxies rather than the facts they stand for:
+
+1. **`entitlement_hash` is the submitter's Keycloak roles.** `POST /runs` passes
+   `entitlements=sorted(principal.roles)` (`src/citadel/api/app.py`), while
+   retrieval filters on ACL tags (`src/citadel/workflows/orchestrator.py`,
+   `entitlements=[f"tenant:{tenant_id}"]`). The two sets are unrelated. Because
+   every chunk is currently tenant-wide the divergence is invisible, but ingest
+   already writes `doc:<source_uri>` on every chunk
+   (`src/citadel/retrieval/ingest.py`), and `Entitlements.for_tenant` already
+   accepts a document list (`src/citadel/retrieval/query.py`). The moment a
+   document is granted per user, two users with equal roles but different
+   documents share a semantic partition, and one can be served an answer
+   grounded in text the other may not read.
+
+2. **`model` is the OmniRoute alias.** `CacheKey(model=alias)` and the stored row
+   keeps `answer_model`, but lookup never compares it to what the alias resolves
+   to now. It also weakens the v0.3 exit criterion "model alias change produces
+   a comparable eval diff": a hit reports the alias, not the version that wrote
+   the text.
+
+`policy_version` — the OpenFGA *model file* hash — stays in the key. Tuples
+decide access, but a cached first-step answer is text: it contains the prompt
+pack, the retrieved evidence and the model. A tuple that grants a tool or an
+approval does not change any of those, so rotating the partition on it would
+only cost hits. The permission that can change the evidence set is a document
+grant, and that changes the ACL tag set itself, which `entitlement_hash` already
+covers. Schema changes are covered by the authorization model id, not a tuple
+counter.
+
+### Measured on the running stack (2026-11-30)
+
+The alias half of this ADR rests on what the gateway actually reports, so it was
+measured rather than assumed. No admin or A2A surface was called.
+
+| Probe | Result |
+|---|---|
+| `GET /v1/models` | 1026 ids; 37 `owned_by: combo`, including all `auto/*` |
+| combo id (`auto/best-fast`, `openrouter/auto`) | `body.model = "auto"`, `x-omniroute-model: auto` |
+| concrete id (`openrouter/inclusionai/lingsante-3.1-air-vl`) | `body.model = "inclusionai/lingsante-3.1-air-vl"` |
+| a pinned concrete id (`openrouter/anthropic/claude-sonnet-4`) | 404 `model_not_found`, "no longer available on OpenRouter" |
+
+A combo exposes no members and no `parent`, so nothing on the client side can
+resolve one to a model. `docs/implementation-notes/v0.1-verification.md` had
+already recorded this ("the concrete upstream model is not exposed"); the key
+design has to live with it instead of assuming around it.
+
+## Decision
+
+1. **One entitlement value per run, and it is the ACL tag set.** A single seam
+   resolves `Entitlements` (the existing value in `retrieval/query.py`: tags plus
+   `filter_set_hash`) for the subject and carries it in `RunInput.entitlements`.
+   Retrieval filters on those tags and `CacheKey.entitlement_hash` is
+   `filter_set_hash` — one value, two consumers, so the two can no longer
+   diverge. The roles-based path is deleted. The seam is resolved at
+   `POST /runs`, not in the workflow: the API already holds the `RelationChecker`
+   and the sandbox cannot call OpenFGA. Resolution failure refuses the run
+   (503), never a default or empty set.
+
+   Entitlements freeze at submit, which matches the existing contract on
+   `RunInput.entitlements` and means an approval wait cannot widen what a parked
+   run may read.
+
+2. **Per-document grants become OpenFGA relations before they may partition
+   anything.** The seam resolves `doc:<uri>` tags from a `document` type with a
+   `can_read` relation (ADR-004), not from a second table. Until that model
+   lands, the seam returns the tenant tag only — exactly today's retrieval
+   semantics — so step 1 is a consistency fix with no new grant surface. Phase 4
+   below adds the relation and a migration that derives existing tags from the
+   corpus.
+
+3. **Only a concrete model id is cacheable, and the request carries it.** A
+   pinned map (`policy/model-aliases.json`, hashed like `tools.json`) records,
+   per configured alias, either one concrete `provider/model` id or no target.
+   The model call sends the concrete id from the map, not the alias, because a
+   call that sends `auto/best-fast` returns `model: "auto"` and no stored row
+   could ever prove which model wrote it.
+
+   An alias with no concrete target — a combo, an unknown name, a wildcard — is
+   **uncacheable, not an error**: the run proceeds through OmniRoute exactly as
+   today, `cache.lookup` records `decision="uncacheable_alias"`, and nothing is
+   stored. After the call, `reply.model` must equal the pinned id; a disagreement
+   is recorded and the answer is not stored. The pin is authority, the gateway is
+   evidence, and neither is allowed to manufacture provenance the other cannot
+   confirm.
+
+   This keeps ADR-006 intact: OmniRoute still owns aliases and tier routing. What
+   Citadel pins is the id it will call once it has opted into caching, and it
+   opts in only where the endpoint can confirm the answer's origin. The cost for
+   combo-only deployments — no cache until a concrete id is pinned — is tracked
+   in #338 for the v0.3 exit review.
+
+4. **The policy component is the authorization model, not a tuple counter.** The
+   key keeps `policy_version` as it is today (the `policy/model.json` digest),
+   and adds the OpenFGA authorization model id when the worker can read it, so a
+   schema rewrite that leaves the file unchanged still rotates. No epoch table,
+   no bump on tuple writes. The reasoning is in Context: no tuple that leaves the
+   ACL tag set alone can change a cached answer's content, and the tuple that
+   does — a document grant — changes `filter_set_hash`.
+
+   Consequence to state plainly: a revoked *tool* permission does not invalidate
+   cached text, and does not need to. The tool call it would authorise is
+   re-checked at execution time by `authorize()`, which is the control that
+   decision already rests on.
+
+5. **Invalidation is rotation first, deletion second.** A changed tag set or
+   policy revision makes existing rows unreachable immediately; `delete_tenant`
+   reclaims space when an operator runs `make cache-invalidate TENANT=`, which
+   finally gives it a caller. Rotation stays per tenant and deliberately coarse:
+   a single `doc:` revoke rotates every partition in the tenant rather than
+   computing a per-user revision. The cost is extra misses after a permission
+   change; the alternative is a stale answer, which is the failure this ADR
+   exists to remove.
+
+6. **A hit must re-prove its provenance.** Serving requires
+   `answer_model == resolved model_version` and the row's partition to carry the
+   current `policy_version`. `CacheKey.partition()` moves to `"v": 2`, so no
+   pre-change row can match a post-change key even where components coincide.
+   Old rows become unreachable and expire by TTL; no backfill is needed.
+
+## Consequences
+
+- **Pros**: the cache partition and the retrieval filter are the same fact, so a
+  per-document grant cannot produce a shared partition; every cached answer names
+  a model the endpoint confirmed; no cross-system counter to keep atomic with
+  OpenFGA; one fewer table, credential and failure window; `delete_tenant` has a
+  caller; the v0.3 exit criteria become testable rather than aspirational.
+- **Cons**: **the default deployment caches nothing.** `CITADEL_MODEL` is
+  `auto/best-fast`, a combo, so until an operator pins a concrete id (accepting
+  that failover moves to them) the cache is off. That is the honest reading of a
+  gateway that reports `model: "auto"`, and it must appear in the v0.3 exit
+  review (#338) rather than being discovered as a missing optimisation. Also: one
+  OpenFGA resolution per submitted run; the pin needs a liveness check because a
+  pinned id can be withdrawn upstream; tenant-wide rotation after a grant change
+  trades hit rate for safety.
+
+## Implementation plan
+
+1. **Entitlement consistency** — `RunInput`/`ModelStepRequest` carry the ACL tag
+   set; `CacheKey` takes `entitlement_hash=Entitlements.filter_set_hash`;
+   retrieval keeps consuming the same list. Key bumps to `v: 2`.
+2. **Alias resolution** — `policy/model-aliases.json` plus a fails-closed
+   resolver in `citadel.policy.version`; `CacheKey.model_version`; the model call
+   sends the pinned concrete id; audit `uncacheable_alias` and the pin/gateway
+   mismatch; store `model_alias` and `answer_model` separately.
+3. **Cache-key I/O is a miss, never an exception** — anything the key path reads
+   (policy file, authorization model id) must map to `None`, including
+   `CacheUnavailable`. Today `_cache_key` catches `(OSError, ValueError,
+   VersionUnavailable)` only.
+4. **Deletion caller** — `make cache-invalidate TENANT=` calls `invalidate_tenant`
+   under the tenant's RLS context.
+5. **Document relation** — `document` type with `can_read` in `policy/model.json`,
+   bootstrap tuples derived from the corpus, then `doc:` tags resolved per
+   subject. Only this phase makes document-level partitioning real.
+
+## Evidence to add
+
+- `RT-CACHE-03`: revoke a per-user document grant, then prove the pre-revoke
+  partition misses (the red-team case the issue names).
+- `RT-CACHE-04`: change the pinned concrete id and prove the old partition
+  misses while the old key still would have hit.
+- `RT-CACHE-05`: a combo alias is never stored (`uncacheable_alias`), and a
+  gateway-reported model that differs from the pin is never stored.
+- Unit tests: partition `v: 2` completeness, uncacheable alias proceeds without
+  a store, mismatch is not stored, a key-path read failure is a miss,
+  `delete_tenant` has a caller.
+
+## Verification items (record in an implementation note when resolved)
+
+1. **Resolved.** No alias→model mapping endpoint exists for the client: `/v1/models`
+   lists combos as ids with no members, and a combo call reports `model: "auto"`.
+   The pin is therefore authority, and only concrete ids may be pinned.
+2. Does a concrete id survive failover, or does pinning it move availability onto
+   the operator? Affects how the alias map is documented, not the key.
+3. Can the OpenFGA SDK read the enforcing authorization model id within the run
+   budget, or does the worker cache it with a stated staleness window?
+4. Can the OpenFGA SDK enumerate a subject's `can_read` document tuples within
+   the run budget, or does the resolved tag set need caching per user?
