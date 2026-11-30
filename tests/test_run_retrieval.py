@@ -94,7 +94,7 @@ def _input(tenant: str) -> RunInput:
         tool="",
         task="alpha checkout runbook",
         max_steps=1,
-        entitlements=["viewer"],
+        entitlements=[f"tenant:{tenant}"],
     )
 
 
@@ -190,6 +190,9 @@ def test_a_task_run_retrieves_evidence_and_records_both_events(
 
     assert (result.status, result.rule_id) == ("executed", "model.answered")
     assert len(requests) == 1
+    assert requests[0].entitlements == ["tenant:lab-a"], (
+        "the model step keys on the run's frozen tag set, never the submitter's roles"
+    )
     assert "fs:lab-a/runbook.md" in requests[0].task
     assert "alpha checkout runbook" in requests[0].task
     assert UNTRUSTED in requests[0].task, "a retrieved chunk is labelled before the model sees it"

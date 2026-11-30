@@ -20,7 +20,8 @@ from temporalio import activity
 
 from citadel import dlp, metrics
 from citadel.audit import AuditLedger
-from citadel.cache import AnswerCache, CacheHit, CacheKey, entitlement_hash
+from citadel.cache import AnswerCache, CacheHit, CacheKey
+from citadel.entitlements import Entitlements
 from citadel.env import optional_secret
 from citadel.model import ModelUnavailable, OmniRouteClient, contains_tool_markup
 from citadel.policy.version import (
@@ -30,6 +31,7 @@ from citadel.policy.version import (
 )
 from citadel.prompts import Prompt, assemble
 from citadel.research.labels import UNTRUSTED
+from citadel.retrieval.errors import QueryRefused
 from citadel.telemetry import record_span
 
 DLP_URL = os.environ.get("CITADEL_DLP_URL", "http://presidio:3000")
@@ -165,16 +167,19 @@ class ModelActivities:
         if self._cache is None or prompt.requires_tool:
             return None
         try:
+            # The same rule the retrieval activity applies, so the filter and the
+            # partition describe one entitlement set (ADR-030).
+            entitlements = Entitlements.for_run(request.entitlements, request.tenant_id)
             return CacheKey(
                 tenant_id=request.tenant_id,
-                entitlement_hash=entitlement_hash(request.entitlements),
+                entitlement_hash=entitlements.filter_set_hash,
                 agent_id=request.agent_id,
                 prompt_pack_version=prompt.pack_id,
                 model=alias,
                 tool_context_version=tool_context_version(),
                 policy_version=policy_version(),
             )
-        except (OSError, ValueError, VersionUnavailable):
+        except (OSError, ValueError, VersionUnavailable, QueryRefused):
             return None
 
     def _record_cache(self, request: ModelStepRequest, payload: dict[str, Any]) -> None:

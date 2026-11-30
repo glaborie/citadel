@@ -362,10 +362,11 @@ def _retrieval_request(item: RunInput) -> RetrievalRequest:
         user_id=item.user_id,
         agent_id=item.agent_id,
         query=item.task,
-        # The run's ACL tag set. Roles partition the answer cache; the corpus
-        # entitlement a run holds is its tenant, and the activity refuses a set
-        # that does not carry this tenant's tag.
-        entitlements=[f"tenant:{item.tenant_id}"],
+        # The run's ACL tag set, frozen at submit (ADR-030). An empty set means
+        # the tenant's own tags; the activity applies the same rule the cache key
+        # does, so the retrieval filter cannot describe a different set than the
+        # partition it is cached under.
+        entitlements=list(item.entitlements),
     )
 
 

@@ -45,12 +45,6 @@ class Embedder(Protocol):
     def embed(self, texts: Sequence[str]) -> list[list[float]]: ...
 
 
-def entitlement_hash(values: Sequence[str]) -> str:
-    """The digest of the subject's entitlement set, not the set itself."""
-    material = "\n".join(sorted(values)).encode("utf-8")
-    return "sha256:" + hashlib.sha256(material).hexdigest()
-
-
 @dataclass(frozen=True)
 class CacheKey:
     tenant_id: str
@@ -78,7 +72,7 @@ class CacheKey:
     def partition(self) -> str:
         material = json.dumps(
             {
-                "v": 1,
+                "v": 2,
                 "tenant": self.tenant_id,
                 "entitlements": self.entitlement_hash,
                 "agent": self.agent_id,
