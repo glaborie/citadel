@@ -14,6 +14,7 @@ from citadel.audit import AuditLedger
 from citadel.cache import AnswerCache, InMemoryCacheStore
 from citadel.model import ModelUnavailable, Reply, RequestedTool, ScriptedClient, Usage
 from citadel.model.client import parse_reply
+from citadel.policy.version import VersionUnavailable
 from citadel.prompts import assemble
 from citadel.skills import load_pack
 from citadel.workflows.model_step import ModelActivities, ModelStepRequest
@@ -40,6 +41,14 @@ def pinned(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     )
     monkeypatch.setenv("CITADEL_MODEL_ALIASES", str(path))
     return path
+
+
+@pytest.fixture(autouse=True)
+def fixed_model_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The key path reads OpenFGA; a unit test never leaves the process."""
+    monkeypatch.setattr(
+        "citadel.workflows.model_step.authorization_model_id", lambda: "sha256:model-1"
+    )
 
 
 class FakeAudit(AuditLedger):
@@ -563,3 +572,49 @@ def test_an_unreadable_pin_map_caches_nothing(
 
     assert result.status == "answered"
     assert not store.entries
+
+
+@pytest.mark.parametrize(
+    "name", ["policy_version", "tool_context_version", "authorization_model_id"]
+)
+def test_a_key_path_read_that_fails_is_a_miss(
+    name: str, pinned: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ADR-030 phase 3: nothing the key reads may crash the step."""
+    as_chat_agent(monkeypatch)
+
+    def unavailable() -> str:
+        raise VersionUnavailable(f"{name} unavailable")
+
+    monkeypatch.setattr(f"citadel.workflows.model_step.{name}", unavailable)
+    activities, audit, store, calls = cached_build([answered(model=PINNED_REPORTS)])
+
+    result = activities.next_step(request(model_alias=PINNED_ALIAS))
+
+    assert result.status == "answered", "an unavailable key is a miss, not a failed run"
+    assert len(calls) == 1, "the model call still happens"
+    assert not store.entries
+    recorded = [
+        event["payload"] for event in audit.events if event["event_type"] == "cache.lookup"
+    ]
+    assert [payload["decision"] for payload in recorded] == ["key_unavailable"]
+    assert name in recorded[0]["reason"]
+
+
+def test_a_new_authorization_model_misses_the_old_partition(
+    pinned: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A schema swap that leaves model.json alone must still rotate the key."""
+    as_chat_agent(monkeypatch)
+    replies = [answered(model=PINNED_REPORTS), answered(model=PINNED_REPORTS)]
+    activities, _, store, calls = cached_build(replies)
+
+    activities.next_step(request(model_alias=PINNED_ALIAS))
+    monkeypatch.setattr(
+        "citadel.workflows.model_step.authorization_model_id", lambda: "sha256:model-2"
+    )
+    second = activities.next_step(request(model_alias=PINNED_ALIAS))
+
+    assert second.rule_id == "model.answered"
+    assert len(calls) == 2
+    assert len(store.entries) == 2, "the two models cannot share a partition"

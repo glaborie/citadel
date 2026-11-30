@@ -20,13 +20,14 @@ from temporalio import activity
 
 from citadel import dlp, metrics
 from citadel.audit import AuditLedger
-from citadel.cache import AnswerCache, CacheHit, CacheKey
+from citadel.cache import AnswerCache, CacheHit, CacheKey, CacheUnavailable
 from citadel.entitlements import Entitlements
 from citadel.env import optional_secret
 from citadel.model import ModelUnavailable, OmniRouteClient, contains_tool_markup
 from citadel.policy.version import (
     PinnedModel,
     VersionUnavailable,
+    authorization_model_id,
     pinned_model,
     policy_version,
     tool_context_version,
@@ -73,7 +74,17 @@ def _cache_key(request: ModelStepRequest, prompt: Prompt, pin: PinnedModel) -> C
         model_alias=pin.alias,
         tool_context_version=tool_context_version(),
         policy_version=policy_version(),
+        authorization_model_id=authorization_model_id(),
     )
+
+
+def _key_miss(pin: PinnedModel, prompt_digest: str, exc: Exception) -> dict[str, Any]:
+    """What a key-path read failure records: bounded, no credential, no text."""
+    return {
+        "alias": pin.alias,
+        "prompt_digest": prompt_digest,
+        "reason": f"{type(exc).__name__}: {exc}"[:200],
+    }
 
 
 def _cache_metric(decision: str) -> None:
@@ -194,8 +205,7 @@ class ModelActivities:
     ) -> CacheKey | None:
         """The key, or None with the reason recorded.
 
-        Only a first-step answer from a pack that may answer is cacheable, and an
-        uncacheable alias is written to the ledger rather than skipped silently.
+        Only a first-step answer may be cached; an uncacheable alias is recorded.
         """
         if request.history or self._cache is None or prompt.requires_tool:
             return None
@@ -206,7 +216,9 @@ class ModelActivities:
             return None
         try:
             return _cache_key(request, prompt, pin)
-        except (OSError, ValueError, VersionUnavailable, QueryRefused):
+        except (CacheUnavailable, OSError, QueryRefused, ValueError, VersionUnavailable) as exc:
+            # A key that cannot be built is a miss, never a failed step.
+            self._record_cache(request, "key_unavailable", **_key_miss(pin, prompt_digest, exc))
             return None
 
     def _record_cache(self, request: ModelStepRequest, decision: str, **facts: Any) -> None:

@@ -51,7 +51,7 @@ Design confirmed 2026-11-23. Four milestones, each with a demonstrable exit test
 **Included**
 - Online sampling of real runs into MLflow eval datasets.
 - Regression comparisons across runs and model aliases.
-- Exact + semantic cache with partition key `(tenant, entitlement_hash, agent, prompt_pack_version, model_version, tool_context_version, policy_version)`, where `model_version` is a concrete, pin-confirmed model and never an alias (ADR-030).
+- Exact + semantic cache with partition key `(tenant, entitlement_hash, agent, prompt_pack_version, model_version, tool_context_version, policy_version, authorization_model_id)`, where `model_version` is a concrete, pin-confirmed model and never an alias (ADR-030).
 - Tenant/permission change invalidation; red-team cross-tenant cache prompt test.
 - Prometheus metrics (optional Grafana).
 

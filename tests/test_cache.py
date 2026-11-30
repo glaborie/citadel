@@ -51,6 +51,7 @@ def key(**overrides: str) -> CacheKey:
         "model_version": MODEL,
         "tool_context_version": "sha256:tools",
         "policy_version": "sha256:policy",
+        "authorization_model_id": "sha256:model-1",
     }
     base.update(overrides)
     return CacheKey(**base)
@@ -86,6 +87,7 @@ def test_the_partition_changes_with_every_component() -> None:
         key(model_version="inclusionai/lingsante-3.1-air-vl-2"),
         key(tool_context_version="sha256:other-tools"),
         key(policy_version="sha256:other-policy"),
+        key(authorization_model_id="sha256:model-2"),
     ]
     assert all(variant.partition() != base for variant in variants)
 
@@ -99,7 +101,7 @@ def test_the_partition_version_is_pinned() -> None:
     """`v` is load-bearing: a pre-change row must never match a post-change key."""
     expected = json.dumps(
         {
-            "v": 3,
+            "v": 4,
             "tenant": "lab-a",
             "entitlements": digest("operator"),
             "agent": "docker",
@@ -107,6 +109,7 @@ def test_the_partition_version_is_pinned() -> None:
             "model_version": MODEL,
             "tool_context": "sha256:tools",
             "policy": "sha256:policy",
+            "authz_model": "sha256:model-1",
         },
         sort_keys=True,
         separators=(",", ":"),
@@ -127,6 +130,8 @@ def test_a_key_missing_a_component_is_refused() -> None:
         key(tenant_id="")
     with pytest.raises(ValueError):
         key(policy_version="")
+    with pytest.raises(ValueError):
+        key(authorization_model_id="")
 
 
 def test_an_exact_answer_is_served_only_inside_its_partition() -> None:
