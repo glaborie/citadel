@@ -561,6 +561,57 @@ def test_a_pinned_alias_sends_the_concrete_id_and_stores_both_names(
     ]
 
 
+def test_the_shipped_documentation_pack_caches_its_first_answer(pinned: Path) -> None:
+    """#343: the cache has a live caller - a docs run's first reply is an answer.
+
+    No monkeypatched pack here: this is `skills/docs` on disk, and the decision
+    list proves a miss followed by an exact hit on the same partition.
+    """
+    replies = [answered(model=PINNED_REPORTS), answered(model=PINNED_REPORTS)]
+    activities, audit, store, calls = cached_build(replies)
+
+    first = activities.next_step(
+        request(agent_id="docs", pack_version="docs-1.0.0", model_alias=PINNED_ALIAS)
+    )
+    second = activities.next_step(
+        request(agent_id="docs", pack_version="docs-1.0.0", model_alias=PINNED_ALIAS)
+    )
+
+    assert (first.status, first.rule_id) == ("answered", "model.answered")
+    assert (second.status, second.rule_id) == ("answered", "cache.hit")
+    assert second.content == first.content
+    assert len(calls) == 1, "a hit must not spend a model call"
+    decisions = [
+        event["payload"]["decision"]
+        for event in audit.events
+        if event["event_type"] == "cache.lookup"
+    ]
+    assert decisions == ["miss", "exact"]
+    assert [(entry.answer_model, entry.model_alias) for entry in store.entries.values()] == [
+        (PINNED_REPORTS, PINNED_ALIAS)
+    ]
+
+
+def test_a_shipped_acting_pack_never_builds_a_cache_key(pinned: Path) -> None:
+    """#343: the rule that made the cache unreachable still holds for acting packs.
+
+    `docker` is not monkeypatched into a chat agent here: its first prose reply is
+    a plan, so it is refused and no `cache.lookup` is even attempted.
+    """
+    activities, audit, store, calls = cached_build(
+        [answered(model=PINNED_REPORTS), answered(model=PINNED_REPORTS)]
+    )
+
+    first = activities.next_step(request(model_alias=PINNED_ALIAS))
+
+    assert (first.status, first.rule_id) == ("refused", "model.no_tool_call")
+    assert not store.entries
+    assert [
+        event for event in audit.events if event["event_type"] == "cache.lookup"
+    ] == [], "an acting pack must not build a key from a plan"
+    assert len(calls) == 1
+
+
 def test_a_gateway_model_that_disagrees_with_the_pin_is_not_stored(
     pinned: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

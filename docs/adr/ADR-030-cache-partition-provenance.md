@@ -172,6 +172,34 @@ for the first read and 0.01 ms inside the window.
 `cache.lookup decision=key_unavailable` with a bounded reason. An unavailable
 key path never fails the activity: the model call proceeds with the cache off.
 
+### Amendment 2026-11-30 (phase 4) — a tool-less pack gives the cache a caller
+
+Phases 1-3 were implemented and tested but unreachable in a shipped deployment:
+every pack the repository shipped set `requires_tool: true`, so
+`_cache_key_for_call` refused a first-step answer and no run ever built a key
+(measured 2026-11-30 on run `b90a4adc-e058-4957-8c9f-fa9cdb200e1c`, #343).
+
+`skills/docs` (`docs-1.0.0`) is now the deployment's documentation specialist: it
+answers from the evidence the orchestrator retrieves and declares
+`requires_tool: false`. Its first reply is an answer, so the cache has a live
+caller as soon as an operator pins a concrete model id (decision 3).
+
+What did not change:
+
+- The acting rule stands. `docker`, `github` and `researcher` still declare
+  `requires_tool: true`, so a first-step plan is still refused as
+  `model.no_tool_call` and still builds no key.
+- The pack grants nothing. It carries no tool manifest and names no catalog
+  tool, and a tool request from it is denied by the orchestrator as
+  `delegation.unknown_agent`: the docs agent has no specialist worker, so there
+  is nowhere to delegate to. Fail-closed, as before.
+- The combo default still caches nothing (#338); pinning a concrete id remains
+  the operator's choice, with failover moving to them.
+
+Consequence to state plainly: the cache's live caller is the documentation
+specialist, not every run. That is the v0.3 exit-review reading, not a claim that
+the stock deployment caches answers.
+
 ## Consequences
 
 - **Pros**: the cache partition and the retrieval filter are the same fact, so a
@@ -184,9 +212,11 @@ key path never fails the activity: the model call proceeds with the cache off.
   that failover moves to them) the cache is off. That is the honest reading of a
   gateway that reports `model: "auto"`, and it must appear in the v0.3 exit
   review (#338) rather than being discovered as a missing optimisation. A second,
-  independent reason survives pinning: every shipped pack sets
-  `requires_tool: true`, so a first-step answer is never cacheable even with a
-  concrete id (measured 2026-11-30, #343). Also: one
+  independent reason survived pinning: every shipped pack set
+  `requires_tool: true`, so a first-step answer was never cacheable even with a
+  concrete id (measured 2026-11-30, #343). Phase 4 ships one pack that answers
+  without a tool call, so the cache has a caller where an operator pins an id.
+  Also: one
   OpenFGA resolution per submitted run; the pin needs a liveness check because a
   pinned id can be withdrawn upstream; tenant-wide rotation after a grant change
   trades hit rate for safety.
