@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -15,6 +17,29 @@ from citadel.model.client import parse_reply
 from citadel.prompts import assemble
 from citadel.skills import load_pack
 from citadel.workflows.model_step import ModelActivities, ModelStepRequest
+
+# One alias pinned to a concrete id, and the two names a pin carries: the id
+# Citadel sends and the name the endpoint must report (ADR-030 decision 3).
+PINNED_ALIAS = "fast"
+PINNED_REQUEST = "openrouter/inclusionai/lingsante-3.1-air-vl"
+PINNED_REPORTS = "inclusionai/lingsante-3.1-air-vl"
+
+
+@pytest.fixture
+def pinned(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Pin one alias the way a deployment that opts into caching would."""
+    path = tmp_path / "model_aliases.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "aliases": {PINNED_ALIAS: {"request": PINNED_REQUEST, "reports": PINNED_REPORTS}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("CITADEL_MODEL_ALIASES", str(path))
+    return path
 
 
 class FakeAudit(AuditLedger):
@@ -92,7 +117,11 @@ def build(
     return activities, audit
 
 
-def answered(text: str = "it restarted twice", cost: float | None = 0.001) -> Reply:
+def answered(
+    text: str = "it restarted twice",
+    cost: float | None = 0.001,
+    model: str = "auto/best-fast",
+) -> Reply:
     return Reply(
         content=text,
         tools=(),
@@ -102,19 +131,19 @@ def answered(text: str = "it restarted twice", cost: float | None = 0.001) -> Re
             cost_usd=cost,
             cost_source="reported" if cost is not None else "unreported",
         ),
-        model="auto/best-fast",
+        model=model,
         latency_ms=12,
     )
 
 
-def wants(tool: str, arguments: dict[str, Any]) -> Reply:
+def wants(tool: str, arguments: dict[str, Any], *, model: str = "auto/best-fast") -> Reply:
     return Reply(
         content="checking the container",
         tools=(RequestedTool(name=tool, arguments=arguments),),
         usage=Usage(
             prompt_tokens=120, completion_tokens=30, cost_usd=0.002, cost_source="reported"
         ),
-        model="auto/best-fast",
+        model=model,
         latency_ms=15,
     )
 
@@ -356,7 +385,7 @@ def test_history_is_appended_after_the_task() -> None:
 
 
 def cached_build(
-    replies: list[Reply], *, detector: Detector | None = None
+    replies: list[Reply], *, detector: Detector | None = None, seen: list[str] | None = None
 ) -> tuple[ModelActivities, FakeAudit, InMemoryCacheStore, list[int]]:
     """A model step with a cache, counting how often the gateway is asked."""
     calls: list[int] = []
@@ -365,6 +394,8 @@ def cached_build(
 
     def factory(alias: str) -> ScriptedClient:
         calls.append(1)
+        if seen is not None:
+            seen.append(alias)
         return ScriptedClient([next(remaining)])
 
     store = InMemoryCacheStore()
@@ -378,12 +409,15 @@ def cached_build(
     return activities, audit, store, calls
 
 
-def test_a_cached_answer_skips_the_second_model_call(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_cached_answer_skips_the_second_model_call(
+    pinned: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     as_chat_agent(monkeypatch)
-    activities, audit, _, calls = cached_build([answered(), answered()])
+    replies = [answered(model=PINNED_REPORTS), answered(model=PINNED_REPORTS)]
+    activities, audit, _, calls = cached_build(replies)
 
-    first = activities.next_step(request())
-    second = activities.next_step(request())
+    first = activities.next_step(request(model_alias=PINNED_ALIAS))
+    second = activities.next_step(request(model_alias=PINNED_ALIAS))
 
     assert (first.status, first.rule_id) == ("answered", "model.answered")
     assert (second.status, second.rule_id) == ("answered", "cache.hit")
@@ -398,15 +432,20 @@ def test_a_cached_answer_skips_the_second_model_call(monkeypatch: pytest.MonkeyP
     assert decisions == ["miss", "exact"]
 
 
-def test_a_tool_request_is_never_cached(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_tool_request_is_never_cached(
+    pinned: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Only a plain answer is cacheable, so no tool result can be replayed."""
     as_chat_agent(monkeypatch)
     activities, audit, _, calls = cached_build(
-        [wants("read_logs", {"service": "checkout-api"}), answered()]
+        [
+            wants("read_logs", {"service": "checkout-api"}, model=PINNED_REPORTS),
+            answered(model=PINNED_REPORTS),
+        ]
     )
 
-    first = activities.next_step(request())
-    second = activities.next_step(request())
+    first = activities.next_step(request(model_alias=PINNED_ALIAS))
+    second = activities.next_step(request(model_alias=PINNED_ALIAS))
 
     assert first.rule_id == "model.tool_requested"
     assert second.rule_id == "model.answered"
@@ -419,26 +458,108 @@ def test_a_tool_request_is_never_cached(monkeypatch: pytest.MonkeyPatch) -> None
     assert decisions == ["miss", "miss"]
 
 
-def test_an_output_blocked_answer_is_not_stored(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_output_blocked_answer_is_not_stored(
+    pinned: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     as_chat_agent(monkeypatch)
     secret = "here it is: ghp_" + "A" * 36
-    activities, _, store, _ = cached_build([answered(secret), answered("clean")])
+    activities, _, store, _ = cached_build(
+        [answered(secret, model=PINNED_REPORTS), answered("clean", model=PINNED_REPORTS)]
+    )
 
-    blocked = activities.next_step(request())
+    blocked = activities.next_step(request(model_alias=PINNED_ALIAS))
     assert blocked.status == "dlp_blocked"
     assert not store.entries, "a refused answer must not be cached"
 
-    again = activities.next_step(request())
+    again = activities.next_step(request(model_alias=PINNED_ALIAS))
     assert again.rule_id == "model.answered"
 
 
-def test_a_later_step_does_not_read_the_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_later_step_does_not_read_the_cache(
+    pinned: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A conversation with tool output cannot be answered by a first-step entry."""
     as_chat_agent(monkeypatch)
-    activities, _, _, calls = cached_build([answered(), answered()])
+    replies = [answered(model=PINNED_REPORTS), answered(model=PINNED_REPORTS)]
+    activities, _, _, calls = cached_build(replies)
 
-    activities.next_step(request())
-    later = activities.next_step(request(history=[{"role": "user", "content": "[tool result] ok"}]))
+    activities.next_step(request(model_alias=PINNED_ALIAS))
+    later = activities.next_step(
+        request(
+            model_alias=PINNED_ALIAS,
+            history=[{"role": "user", "content": "[tool result] ok"}],
+        )
+    )
 
     assert later.rule_id == "model.answered"
     assert len(calls) == 2
+
+
+def test_a_combo_alias_is_never_cached(monkeypatch: pytest.MonkeyPatch) -> None:
+    """RT-CACHE-05: a combo reports no member, so nothing may be stored."""
+    as_chat_agent(monkeypatch)
+    activities, audit, store, calls = cached_build([answered(), answered()])
+
+    activities.next_step(request(model_alias="auto/best-fast"))
+
+    assert not store.entries, "a combo's answer cannot prove which model wrote it"
+    assert len(calls) == 1
+
+    activities.next_step(request(model_alias="auto/best-fast"))
+    assert len(calls) == 2, "an uncached alias must ask the gateway again"
+    decisions = [
+        event["payload"]["decision"]
+        for event in audit.events
+        if event["event_type"] == "cache.lookup"
+    ]
+    assert decisions == ["uncacheable_alias", "uncacheable_alias"]
+
+
+def test_a_pinned_alias_sends_the_concrete_id_and_stores_both_names(
+    pinned: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    as_chat_agent(monkeypatch)
+    seen: list[str] = []
+    activities, _, store, _ = cached_build([answered(model=PINNED_REPORTS)], seen=seen)
+
+    result = activities.next_step(request(model_alias=PINNED_ALIAS))
+
+    assert result.rule_id == "model.answered"
+    assert seen == [PINNED_REQUEST], "the alias itself names no cacheable model"
+    assert [(entry.answer_model, entry.model_alias) for entry in store.entries.values()] == [
+        (PINNED_REPORTS, PINNED_ALIAS)
+    ]
+
+
+def test_a_gateway_model_that_disagrees_with_the_pin_is_not_stored(
+    pinned: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RT-CACHE-05: the pin is authority, the gateway is evidence, neither is ignored."""
+    as_chat_agent(monkeypatch)
+    activities, audit, store, _ = cached_build([answered(model="auto")])
+
+    result = activities.next_step(request(model_alias=PINNED_ALIAS))
+
+    assert result.rule_id == "model.answered", "the run still gets its answer"
+    assert not store.entries, "no row may claim provenance the gateway contradicts"
+    recorded = [
+        event["payload"]
+        for event in audit.events
+        if event["event_type"] == "cache.lookup"
+    ]
+    assert recorded[-1]["decision"] == "provenance_mismatch"
+    assert (recorded[-1]["expected"], recorded[-1]["model"]) == (PINNED_REPORTS, "auto")
+
+
+def test_an_unreadable_pin_map_caches_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A cache-provenance file that cannot be read turns the cache off, not the run."""
+    monkeypatch.setenv("CITADEL_MODEL_ALIASES", str(tmp_path / "absent.json"))
+    as_chat_agent(monkeypatch)
+    activities, _, store, _ = cached_build([answered()])
+
+    result = activities.next_step(request())
+
+    assert result.status == "answered"
+    assert not store.entries

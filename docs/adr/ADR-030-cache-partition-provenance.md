@@ -134,6 +134,24 @@ design has to live with it instead of assuming around it.
    pre-change row can match a post-change key even where components coincide.
    Old rows become unreachable and expire by TTL; no backfill is needed.
 
+### Amendment 2026-11-30 (phase 2) — the pin records the name the endpoint reports
+
+Decision 3 said `reply.model` must equal the pinned id. Measured on the running
+stack during implementation, that is only true of the *reported* name: a request
+for `openrouter/inclusionai/lingsante-3.1-air-vl` answers
+`body.model: inclusionai/lingsante-3.1-air-vl` with `strategy=single`. Comparing
+the reply to the request id would therefore make every pinned call uncacheable.
+The pin now records both strings per alias — `request` (what Citadel sends) and
+`reports` (what must come back) — and the post-call check compares `reply.model`
+to `reports`. A pin whose `reports` is `auto` is refused, because that is the
+combo marker and names no member.
+
+Decision 6's partition bump is taken again for this phase (`v: 3`): phase 1 keyed
+the model component on the alias, phase 2 keys it on the resolved id, so no `v: 2`
+row may match a key built now. A hit also re-proves
+`answer_model == model_version` inside its own partition, for exact and semantic
+lookups alike.
+
 ## Consequences
 
 - **Pros**: the cache partition and the retrieval filter are the same fact, so a
@@ -202,3 +220,8 @@ design has to live with it instead of assuming around it.
    budget, or does the worker cache it with a stated staleness window?
 4. Can the OpenFGA SDK enumerate a subject's `can_read` document tuples within
    the run budget, or does the resolved tag set need caching per user?
+5. **Resolved (phase 2).** The pin has to record the name the endpoint reports,
+   not the id it was asked for: `openrouter/inclusionai/lingsante-3.1-air-vl`
+   answers `inclusionai/lingsante-3.1-air-vl` with `strategy=single` (measured
+   2026-11-30). See the amendment above for the two-string pin and the `v: 3`
+   partition.
