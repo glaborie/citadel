@@ -99,7 +99,9 @@ design has to live with it instead of assuming around it.
 
    This keeps ADR-006 intact: OmniRoute still owns aliases and tier routing. What
    Citadel pins is the id it will call once it has opted into caching, and it
-   opts in only where the endpoint can confirm the answer's origin.
+   opts in only where the endpoint can confirm the answer's origin. The cost for
+   combo-only deployments — no cache until a concrete id is pinned — is tracked
+   in #338 for the v0.3 exit review.
 
 4. **The policy component is the authorization model, not a tuple counter.** The
    key keeps `policy_version` as it is today (the `policy/model.json` digest),
@@ -140,7 +142,7 @@ design has to live with it instead of assuming around it.
   `auto/best-fast`, a combo, so until an operator pins a concrete id (accepting
   that failover moves to them) the cache is off. That is the honest reading of a
   gateway that reports `model: "auto"`, and it must appear in the v0.3 exit
-  review rather than being discovered as a missing optimisation. Also: one
+  review (#338) rather than being discovered as a missing optimisation. Also: one
   OpenFGA resolution per submitted run; the pin needs a liveness check because a
   pinned id can be withdrawn upstream; tenant-wide rotation after a grant change
   trades hit rate for safety.
