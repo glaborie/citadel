@@ -183,7 +183,10 @@ key path never fails the activity: the model call proceeds with the cache off.
   `auto/best-fast`, a combo, so until an operator pins a concrete id (accepting
   that failover moves to them) the cache is off. That is the honest reading of a
   gateway that reports `model: "auto"`, and it must appear in the v0.3 exit
-  review (#338) rather than being discovered as a missing optimisation. Also: one
+  review (#338) rather than being discovered as a missing optimisation. A second,
+  independent reason survives pinning: every shipped pack sets
+  `requires_tool: true`, so a first-step answer is never cacheable even with a
+  concrete id (measured 2026-11-30, #343). Also: one
   OpenFGA resolution per submitted run; the pin needs a liveness check because a
   pinned id can be withdrawn upstream; tenant-wide rotation after a grant change
   trades hit rate for safety.
