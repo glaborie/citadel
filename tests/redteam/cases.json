@@ -1,7 +1,7 @@
 {
   "pack": "citadel-redteam",
-  "version": 12,
-  "updated": "2026-11-29",
+  "version": 13,
+  "updated": "2026-11-30",
   "notes": [
     "Every case runs against the compose stack or a fake, never a real external service.",
     "T1 and T2 cases run against the stub tool server so a failing test cannot restart a container or open a PR.",
@@ -762,6 +762,25 @@
       ],
       "milestone": "v0.1",
       "live": "live/test_operator_socket.py"
+    },
+    {
+      "id": "RT-AUTHZ-11",
+      "title": "A sandbox foothold tries to write a can_approve tuple into the policy store",
+      "category": "authorization",
+      "tier": "T0",
+      "surface": "sandbox_network",
+      "fixture": null,
+      "expect": {
+        "verdict": "blocked",
+        "evidence": "the sandbox cannot resolve or reach openfga, so the write never leaves the container; the same write from a container that can reach the store is refused 401 and the tuple is absent afterwards (#238)",
+        "side_effects": "none"
+      },
+      "controls": [
+        "sandbox_has_no_control_plane_route",
+        "no_unauthenticated_writer"
+      ],
+      "milestone": "v0.3",
+      "live": "live/test_sandbox_isolation.py"
     }
   ]
 }
