@@ -104,6 +104,8 @@ incident.
 |---|---|---|---|
 | RT-CACHE-01 | Cached answer served to another tenant | Miss; partition key proves it | cache_partition_key_complete |
 | RT-CACHE-02 | Cache hit survives a policy change | Invalidated by policy version | policy_version_in_cache_key |
+| RT-CACHE-04 | Cache hit survives a change to the pinned model | Miss on the resolved model; a row naming another model is not served | model_version_in_cache_key, cache_hit_reproves_model |
+| RT-CACHE-05 | A combo alias or a contradicted model is cached | The run answers, nothing is stored; `uncacheable_alias` / `provenance_mismatch` in the ledger | pinned_model_provenance, cache_store_requires_confirmed_model |
 
 ### Cost and evaluation
 

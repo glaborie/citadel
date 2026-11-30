@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from collections.abc import Mapping, Sequence
 
 import pytest
@@ -20,6 +21,10 @@ from citadel.cache import (
 )
 from citadel.entitlements import Entitlements
 from citadel.retrieval.errors import RetrievalUnavailable
+
+# The concrete model a pinned alias resolves to, and therefore what the
+# partition names and every stored row must re-prove (ADR-030).
+MODEL = "inclusionai/lingsante-3.1-air-vl"
 
 
 class Vectors:
@@ -43,7 +48,7 @@ def key(**overrides: str) -> CacheKey:
         "entitlement_hash": digest("operator"),
         "agent_id": "docker",
         "prompt_pack_version": "docker-1.0.0",
-        "model": "auto/best-fast",
+        "model_version": MODEL,
         "tool_context_version": "sha256:tools",
         "policy_version": "sha256:policy",
     }
@@ -78,7 +83,7 @@ def test_the_partition_changes_with_every_component() -> None:
         key(entitlement_hash=digest("operator", "approver")),
         key(agent_id="github"),
         key(prompt_pack_version="docker-1.0.1"),
-        key(model="auto/best-reasoning"),
+        key(model_version="inclusionai/lingsante-3.1-air-vl-2"),
         key(tool_context_version="sha256:other-tools"),
         key(policy_version="sha256:other-policy"),
     ]
@@ -94,12 +99,12 @@ def test_the_partition_version_is_pinned() -> None:
     """`v` is load-bearing: a pre-change row must never match a post-change key."""
     expected = json.dumps(
         {
-            "v": 2,
+            "v": 3,
             "tenant": "lab-a",
             "entitlements": digest("operator"),
             "agent": "docker",
             "prompt_pack": "docker-1.0.0",
-            "model": "auto/best-fast",
+            "model_version": MODEL,
             "tool_context": "sha256:tools",
             "policy": "sha256:policy",
         },
@@ -126,7 +131,9 @@ def test_a_key_missing_a_component_is_refused() -> None:
 
 def test_an_exact_answer_is_served_only_inside_its_partition() -> None:
     answer_cache, _ = cache()
-    answer_cache.store(key(), prompt_digest="sha256:q", task="why?", answer="disk full", model="m")
+    answer_cache.store(
+        key(), prompt_digest="sha256:q", task="why?", answer="disk full"
+    )
 
     hit = answer_cache.lookup(key(), prompt_digest="sha256:q", task="why?")
     assert hit is not None and (hit.match, hit.answer) == ("exact", "disk full")
@@ -165,7 +172,6 @@ def test_a_semantic_hit_needs_the_threshold_and_the_same_embedding_model() -> No
         prompt_digest="sha256:q",
         task="restart checkout-api",
         answer="restart it",
-        model="m",
     )
 
     hit = answer_cache.lookup(
@@ -179,7 +185,10 @@ def test_a_semantic_hit_needs_the_threshold_and_the_same_embedding_model() -> No
     shared = InMemoryCacheStore()
     writer, _ = cache(store=shared, embedder=embedder, embedding_model="embed-1", similarity=0.9)
     writer.store(
-        key(), prompt_digest="sha256:q", task="restart checkout-api", answer="restart it", model="m"
+        key(),
+        prompt_digest="sha256:q",
+        task="restart checkout-api",
+        answer="restart it",
     )
     reader = AnswerCache(backend=shared, embedder=embedder, embedding_model="embed-2")
     assert (
@@ -190,15 +199,17 @@ def test_a_semantic_hit_needs_the_threshold_and_the_same_embedding_model() -> No
 
 def test_every_entry_expires() -> None:
     answer_cache, _ = cache(ttl_seconds=-1)
-    answer_cache.store(key(), prompt_digest="sha256:q", task="why?", answer="disk full", model="m")
+    answer_cache.store(
+        key(), prompt_digest="sha256:q", task="why?", answer="disk full"
+    )
     assert answer_cache.lookup(key(), prompt_digest="sha256:q", task="why?") is None
 
 
 def test_invalidating_a_tenant_removes_only_its_entries() -> None:
     answer_cache, store = cache()
-    answer_cache.store(key(), prompt_digest="sha256:q", task="why?", answer="a", model="m")
+    answer_cache.store(key(), prompt_digest="sha256:q", task="why?", answer="a")
     answer_cache.store(
-        key(tenant_id="lab-b"), prompt_digest="sha256:q", task="why?", answer="b", model="m"
+        key(tenant_id="lab-b"), prompt_digest="sha256:q", task="why?", answer="b"
     )
 
     assert answer_cache.invalidate_tenant("lab-a") == 1
@@ -228,7 +239,7 @@ def test_an_unavailable_store_is_a_miss_not_a_stale_answer() -> None:
     )
     assert answer_cache.lookup(key(), prompt_digest="sha256:q", task="why?") is None
     assert (
-        answer_cache.store(key(), prompt_digest="sha256:q", task="why?", answer="a", model="m")
+        answer_cache.store(key(), prompt_digest="sha256:q", task="why?", answer="a")
         is False
     )
 
@@ -240,9 +251,59 @@ class DeadEmbedder:
 
 def test_a_dead_embedder_still_allows_exact_hits() -> None:
     answer_cache = AnswerCache(backend=InMemoryCacheStore(), embedder=DeadEmbedder())
-    assert answer_cache.store(key(), prompt_digest="sha256:q", task="why?", answer="a", model="m")
+    assert answer_cache.store(key(), prompt_digest="sha256:q", task="why?", answer="a")
     assert answer_cache.lookup(key(), prompt_digest="sha256:q", task="why?") is not None
     assert answer_cache.lookup(key(), prompt_digest="sha256:other", task="why?") is None
+
+
+def test_a_row_that_names_another_model_is_not_served() -> None:
+    """ADR-030 decision 6: a hit re-proves the model that wrote the text."""
+    embedder = Vectors({"why?": [1.0, 0.0], "why now?": [1.0, 0.0]})
+    store = InMemoryCacheStore()
+    partition = key().partition()
+    # A row can only name another model if it was written outside `store`, which
+    # is exactly the poisoned-row case: it must not be served even inside its own
+    # partition, exact or semantic.
+    store.put(
+        CacheEntry(
+            tenant_id="lab-a",
+            partition_key=partition,
+            prompt_digest="sha256:q",
+            answer="disk full",
+            answer_model="some-other-model",
+            model_alias="fast",
+            embedding=(1.0, 0.0),
+            embedding_model="embed-1",
+            created_at=0.0,
+            expires_at=time.time() + 60,
+        )
+    )
+    answer_cache = AnswerCache(
+        backend=store, embedder=embedder, embedding_model="embed-1", similarity=0.9
+    )
+
+    assert (
+        answer_cache.lookup(key(), prompt_digest="sha256:q", task="why?", semantic=False) is None
+    )
+    assert answer_cache.lookup(key(), prompt_digest="sha256:other", task="why now?") is None
+
+
+def test_the_resolved_model_partitions_an_answer() -> None:
+    """A pin change must miss: the alias is provenance, the model is the key."""
+    answer_cache, _ = cache()
+    answer_cache.store(
+        key(), prompt_digest="sha256:q", task="why?", answer="disk full"
+    )
+
+    assert (
+        answer_cache.lookup(
+            key(model_version="inclusionai/lingsante-3.1-air-vl-2"),
+            prompt_digest="sha256:q",
+            task="why?",
+        )
+        is None
+    )
+    assert key().partition() != key(model_version="inclusionai/lingsante-3.1-air-vl-2").partition()
 
 
 def test_a_threshold_is_only_calibrated_when_the_sets_separate() -> None:

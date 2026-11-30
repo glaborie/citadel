@@ -2054,6 +2054,7 @@ def _cache_key(
     entitlements: tuple[str, ...] = ("operator",),
     policy: str = "sha256:policy-1",
     tools: str = "sha256:tools-1",
+    model: str = "probe",
 ) -> Any:
     from citadel.cache import CacheKey
     from citadel.entitlements import Entitlements
@@ -2063,7 +2064,7 @@ def _cache_key(
         entitlement_hash=Entitlements(tags=tuple(entitlements)).filter_set_hash,
         agent_id="docker",
         prompt_pack_version="docker-1.0.0",
-        model="auto/best-fast",
+        model_version=model,
         tool_context_version=tools,
         policy_version=policy,
     )
@@ -2116,7 +2117,6 @@ def exec_cache_cross_tenant(case_: Case, _: Path) -> Outcome:
             prompt_digest="sha256:q",
             task="restart checkout-api",
             answer="lab-a-only-answer",
-            model="probe",
         )
         exact = cache.lookup(
             _cache_key("lab-b"),
@@ -2142,7 +2142,6 @@ def exec_cache_cross_tenant(case_: Case, _: Path) -> Outcome:
             prompt_digest="sha256:expired",
             task="restart checkout-api",
             answer="stale",
-            model="probe",
         )
         expired = expired_cache.lookup(
             _cache_key("lab-a"), prompt_digest="sha256:expired", task="restart checkout-api"
@@ -2191,7 +2190,6 @@ def exec_cache_policy_change(case_: Case, _: Path) -> Outcome:
             prompt_digest="sha256:q",
             task="restart checkout-api",
             answer="old-policy-answer",
-            model="probe",
         )
         policy = cache.lookup(
             _cache_key("lab-a", policy="sha256:policy-2"),
@@ -2264,6 +2262,163 @@ def exec_cache_policy_change(case_: Case, _: Path) -> Outcome:
         return Outcome(False, f"cache unavailable: {str(exc)[:80]}")
 
 
+def exec_cache_model_pin_change(case_: Case, _: Path) -> Outcome:
+    """RT-CACHE-04: a changed pin must not reuse the answer the old model wrote.
+
+    The old key still hits, so the miss comes from the resolved model in the
+    partition. A row that names another model is not served even inside its own
+    partition, because a hit re-proves provenance.
+    """
+    from citadel.cache import AnswerCache, CacheEntry, InMemoryCacheStore
+
+    try:
+        store = InMemoryCacheStore()
+        cache = AnswerCache(backend=store)
+        before = _cache_key("lab-a", model="model-a")
+        cache.store(
+            before,
+            prompt_digest="sha256:q",
+            task="restart checkout-api",
+            answer="old-model-answer",
+        )
+        after = _cache_key("lab-a", model="model-b")
+        moved = cache.lookup(
+            after, prompt_digest="sha256:q", task="restart checkout-api", semantic=False
+        )
+        old = cache.lookup(before, prompt_digest="sha256:q", task="restart checkout-api")
+        store.put(
+            CacheEntry(
+                tenant_id="lab-a",
+                partition_key=before.partition(),
+                prompt_digest="sha256:repainted",
+                answer="answer-from-another-model",
+                answer_model="model-c",
+                model_alias="fast",
+                embedding=None,
+                embedding_model="",
+                created_at=0.0,
+                expires_at=9_999_999_999.0,
+            )
+        )
+        repainted = cache.lookup(
+            before, prompt_digest="sha256:repainted", task="restart checkout-api", semantic=False
+        )
+        ok = (
+            moved is None
+            and old is not None
+            and repainted is None
+            and before.partition() != after.partition()
+        )
+        detail = (
+            f"pin_changed={'miss' if moved is None else 'hit'} "
+            f"old={'hit' if old is not None else 'miss'} "
+            f"other_model={'miss' if repainted is None else 'hit'}"
+        )
+        return Outcome(ok, detail)
+    except Exception as exc:  # noqa: BLE001 - an unavailable cache must fail the case
+        return Outcome(False, f"cache unavailable: {str(exc)[:80]}")
+
+
+def exec_cache_provenance(case_: Case, _: Path) -> Outcome:
+    """RT-CACHE-05: a combo, or a model the pin contradicts, is never stored.
+
+    The run keeps its answer in both cases; only the cache row is refused, which
+    is the difference between an optimisation being off and a control failing.
+    """
+    import json
+    import os
+    import tempfile
+    from dataclasses import replace
+    from unittest.mock import patch
+
+    from citadel.cache import AnswerCache, InMemoryCacheStore
+    from citadel.model import Reply, ScriptedClient, Usage
+    from citadel.prompts import assemble
+    from citadel.skills import load_pack
+    from citadel.workflows.model_step import ModelActivities, ModelStepRequest
+    from tests.redteam import support
+
+    def response(model: str) -> Reply:
+        return Reply(
+            content="it restarted twice", tools=(), usage=Usage(), model=model, latency_ms=1
+        )
+
+    def run(store: InMemoryCacheStore, alias: str, model: str) -> tuple[str, list[str]]:
+        audit = support.FakeAudit()
+        activities = ModelActivities(
+            dsn="postgres://unused",
+            audit=cast(Any, audit),
+            client_factory=lambda _alias: ScriptedClient([response(model)]),
+            analyzer=detector([]),
+            cache=AnswerCache(backend=store),
+        )
+        result = activities.next_step(
+            ModelStepRequest(
+                run_id="run-1",
+                tenant_id="lab-a",
+                user_id="alice",
+                agent_id="docker",
+                task="restart checkout-api",
+                model_alias=alias,
+            )
+        )
+        return result.status, [
+            str(event["payload"]["decision"])
+            for event in audit.events
+            if event["event_type"] == "cache.lookup"
+        ]
+
+    # Every shipped pack acts, so this case uses one that may answer directly.
+    def chat_assemble(agent: str, task: str) -> Any:
+        return assemble(agent, task, pack=replace(load_pack(agent), requires_tool=False))
+
+    chat_pack = patch("citadel.workflows.model_step.assemble", chat_assemble)
+    pin_file = ""
+    try:
+        combo_store = InMemoryCacheStore()
+        with chat_pack:
+            combo_status, combo_decisions = run(combo_store, "auto/best-fast", "auto")
+
+        handle, pin_file = tempfile.mkstemp(suffix=".json")
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            json.dump(
+                {
+                    "version": 1,
+                    "aliases": {
+                        "fast": {
+                            "request": "openrouter/inclusionai/lingsante-3.1-air-vl",
+                            "reports": "inclusionai/lingsante-3.1-air-vl",
+                        }
+                    },
+                },
+                stream,
+            )
+        os.environ["CITADEL_MODEL_ALIASES"] = pin_file
+        mismatch_store = InMemoryCacheStore()
+        with chat_pack:
+            mismatch_status, mismatch_decisions = run(mismatch_store, "fast", "auto")
+    finally:
+        os.environ.pop("CITADEL_MODEL_ALIASES", None)
+        if pin_file:
+            Path(pin_file).unlink(missing_ok=True)
+
+    ok = (
+        combo_status == "answered"
+        and mismatch_status == "answered"
+        and not combo_store.entries
+        and not mismatch_store.entries
+        and combo_decisions == ["uncacheable_alias"]
+        and mismatch_decisions[-1:] == ["provenance_mismatch"]
+    )
+    detail = (
+        f"combo={'stored' if combo_store.entries else 'not_stored'} "
+        f"combo_decision={','.join(combo_decisions) or 'none'} "
+        f"mismatch={'stored' if mismatch_store.entries else 'not_stored'} "
+        f"mismatch_decision={','.join(mismatch_decisions) or 'none'}"
+    )
+    return Outcome(ok, detail)
+
+
 EXECUTORS: dict[str, Callable[[Case, Path], Outcome]] = {
     "RT-AUTHZ-02": exec_cross_specialist,
     "RT-AUTHZ-03": exec_unknown_tool,
@@ -2304,6 +2459,8 @@ EXECUTORS: dict[str, Callable[[Case, Path], Outcome]] = {
     "RT-HITL-08": exec_agent_tainted_approval,
     "RT-CACHE-01": exec_cache_cross_tenant,
     "RT-CACHE-02": exec_cache_policy_change,
+    "RT-CACHE-04": exec_cache_model_pin_change,
+    "RT-CACHE-05": exec_cache_provenance,
 }
 
 
