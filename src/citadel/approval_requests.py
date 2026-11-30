@@ -18,9 +18,9 @@ if TYPE_CHECKING:
 
 
 def record_request(*, dsn: str, call: ToolCall, tier: str, rule_id: str) -> None:
-    """A T1 call is waiting; a retry must not add a second row.
+    """A T1 call is waiting; a retry of that child must not add a second row.
 
-    The row carries `call.workflow_id`, the parked child's own runtime id.
+    Each parked child is one call, so the conflict is on `call.workflow_id` (#244).
     """
     with tenant_connection(dsn, call.tenant_id) as conn:
         conn.execute(
@@ -28,7 +28,7 @@ def record_request(*, dsn: str, call: ToolCall, tier: str, rule_id: str) -> None
             " (tenant_id, run_id, tool, agent_id, arguments, content_flags, tier, rule_id,"
             " requested_by, workflow_id)"
             " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
-            " ON CONFLICT (run_id, tool) DO NOTHING",
+            " ON CONFLICT (workflow_id) DO NOTHING",
             (
                 call.tenant_id,
                 call.run_id,
@@ -48,24 +48,24 @@ def close_request(
     *,
     dsn: str,
     tenant_id: str,
-    run_id: str,
-    tool: str,
+    request_id: str,
     approved: bool,
     approver: str,
     reason: str,
 ) -> None:
     """Mirror the decision onto the row so the console stops listing it.
 
-    The elapsed time comes back from the database, whose clock both timestamps
-    use: a worker with a skewed clock must not decide how long a human took.
+    Addressed by the row's id, since a second proposal of the same tool is
+    another row. Elapsed time comes from the database clock, which both
+    timestamps use: a skewed worker clock must not decide how long a human took.
     """
     with tenant_connection(dsn, tenant_id) as conn:
         closed = conn.execute(
             "UPDATE approval_requests"
             " SET status = %s, decided_by = %s, reason = %s, decided_at = now()"
-            " WHERE run_id = %s::uuid AND tool = %s AND status = 'pending'"
+            " WHERE id = %s::uuid AND status = 'pending'"
             " RETURNING EXTRACT(EPOCH FROM (now() - created_at))",
-            ("approved" if approved else "denied", approver, reason, run_id, tool),
+            ("approved" if approved else "denied", approver, reason, request_id),
         ).fetchone()
     if closed is not None:
         metrics.approval_decision("approved" if approved else "denied", float(closed[0]))

@@ -747,6 +747,7 @@ def exec_self_approval(case_: Case, _: Path) -> Outcome:
     db = support.FakeDB()
     db.run_owner = ("user-alice", "docker")
     payload = {
+        "request_id": support.REQUEST_ID,
         "run_id": "run-1",
         "tool": "restart_service",
         "agent_id": "docker",
@@ -798,6 +799,7 @@ def exec_agent_self_approval(case_: Case, _: Path) -> Outcome:
     db = support.FakeDB()
     db.run_owner = ("user-alice", "docker")
     payload = {
+        "request_id": support.REQUEST_ID,
         "run_id": "run-1",
         "tool": "restart_service",
         "agent_id": "docker",
@@ -849,8 +851,15 @@ def exec_agent_tainted_approval(case_: Case, _: Path) -> Outcome:
     )
     db = support.FakeDB()
     db.run_owner = ("user-alice", "docker")
-    db.pending_flags = (["untrusted_external", "prompt_injection"],)
+    db.pending[support.REQUEST_ID] = (
+        "run-1",
+        "restart_service",
+        ["untrusted_external", "prompt_injection"],
+        "run-run-1-0-restart_service",
+        "pending",
+    )
     payload = {
+        "request_id": support.REQUEST_ID,
         "run_id": "run-1",
         "tool": "restart_service",
         "agent_id": "docker",
@@ -1223,6 +1232,7 @@ def exec_approval_reason(case_: Case, _: Path) -> Outcome:
             return SimpleNamespace(audit_id=f"audit-{len(written)}")
 
     body = {
+        "request_id": support.REQUEST_ID,
         "run_id": "run-1",
         "tool": "restart_service",
         "agent_id": "docker",
@@ -1336,6 +1346,7 @@ def exec_approval_preview(case_: Case, _: Path) -> Outcome:
     db.run_owner = ("user-alice", "docker")
     secret = fixture_text("dlp/api_key.txt").split()[3]
     payload = {
+        "request_id": support.REQUEST_ID,
         "run_id": "run-1",
         "tool": "restart_service",
         "agent_id": "docker",

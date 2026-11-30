@@ -819,6 +819,9 @@ def create_app(
         status, detail = _decide_api(
             str(session.get("access_token", "")),
             {
+                # The row, not (run, tool): a run may have asked for this tool
+                # twice and only the id names the call the approver read (#244).
+                "request_id": request_id,
                 "run_id": str(row[1]),
                 "tool": str(row[2]),
                 "agent_id": str(row[3]),
