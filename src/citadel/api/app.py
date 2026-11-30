@@ -87,6 +87,9 @@ class AuthorizeRequest(BaseModel):
 class ApprovalRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    # The pending row's id, not (run, tool): a run can propose the same tool
+    # twice, and only the row names the child that actually parked (#244).
+    request_id: uuid.UUID
     run_id: str
     tool: str
     agent_id: str
@@ -540,6 +543,8 @@ def create_app(
             raise HTTPException(status_code=404, detail="run not found in this tenant")
         run_user, run_agent = str(run[0]), str(run[1])
 
+        # Identity before row state: a caller who may not decide at all is
+        # refused without learning whether anything is pending.
         if approver.actor_type == "user":
             if "approver" not in approver.roles:
                 raise HTTPException(status_code=403, detail="approver role required")
@@ -557,14 +562,35 @@ def create_app(
                         "rule_id": "approval.run_mismatch",
                     },
                 )
-            # The taint is what the pending row records (ADR-028), read back
-            # here: the caller's body never gets to claim the call is clean.
-            with tenant_connection(_dsn(), approver.tenant_id) as conn:
-                pending = conn.execute(
-                    "SELECT content_flags FROM approval_requests"
-                    " WHERE run_id = %s AND tool = %s AND status = 'pending'",
-                    (body.run_id, body.tool),
-                ).fetchone()
+            relation = "can_approve"
+            decided_by = f"agent:{approver.tenant_id}/{approver.actor_id}"
+
+        # The decision names the row, not (run, tool): the same run can ask for
+        # the same tool twice, from two parked children, and each call needs its
+        # own answer. The run and tool in the body stay as a consistency check,
+        # because they name the call in the ledger, the DLP surfaces and the
+        # signal.
+        with tenant_connection(_dsn(), approver.tenant_id) as conn:
+            row = conn.execute(
+                "SELECT run_id, tool, content_flags, workflow_id, status"
+                " FROM approval_requests WHERE id = %s::uuid",
+                (str(body.request_id),),
+            ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="approval not found in this tenant")
+        row_run, row_tool, flags, parked, state = row
+        if (str(row_run), str(row_tool)) != (body.run_id, body.tool):
+            raise HTTPException(
+                status_code=409, detail="request_id does not name this run and tool"
+            )
+        # The taint is what the pending row records (ADR-028), read back here:
+        # the caller's body never gets to claim the call is clean.
+        content_flags = list(flags)
+        # The row is the only durable record of which child workflow parked: its
+        # id carries the task-run step, so run and tool cannot rebuild it.
+        workflow_id = str(parked)
+
+        if approver.actor_type != "user":
             verdict = authorize_approval(
                 ApprovalAuthorization(
                     tenant_id=approver.tenant_id,
@@ -573,7 +599,7 @@ def create_app(
                     approving_user=approver.on_behalf_of or "",
                     origin_user=run_user,
                     tool=body.tool,
-                    content_flags=list(pending[0]) if pending else [],
+                    content_flags=content_flags,
                 ),
                 _checker(),
             )
@@ -582,20 +608,11 @@ def create_app(
                     status_code=403,
                     detail={"reason": verdict.reason, "rule_id": verdict.rule_id},
                 )
-            relation = "can_approve"
-            decided_by = f"agent:{approver.tenant_id}/{approver.actor_id}"
 
-        # The row is the only durable record of which child workflow parked: its
-        # id carries the task-run step, so run and tool cannot rebuild it.
-        with tenant_connection(_dsn(), approver.tenant_id) as conn:
-            parked = conn.execute(
-                "SELECT workflow_id FROM approval_requests"
-                " WHERE run_id = %s AND tool = %s AND status = 'pending'",
-                (body.run_id, body.tool),
-            ).fetchone()
-        if parked is None:
-            raise HTTPException(status_code=409, detail="no pending approval for this run and tool")
-        workflow_id = str(parked[0])
+        if str(state) != "pending":
+            # A second click on a decided row, or a race with the TTL sweep:
+            # deciding it again would double-count the answer.
+            raise HTTPException(status_code=409, detail=f"approval is already {state}")
         if not workflow_id:
             raise HTTPException(status_code=409, detail="approval recorded no workflow to resume")
 
@@ -729,8 +746,7 @@ def create_app(
         close_request(
             dsn=_dsn(),
             tenant_id=approver.tenant_id,
-            run_id=body.run_id,
-            tool=body.tool,
+            request_id=str(body.request_id),
             approved=body.approved,
             approver=decided_by,
             reason=reason,
