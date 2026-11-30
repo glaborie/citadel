@@ -328,6 +328,81 @@ def test_json_and_markdown_together_is_a_usage_error(capsys: Any) -> None:
     assert "not allowed with" in capsys.readouterr().err
 
 
+def _done(stdout: str = "", stderr: str = "", returncode: int = 0) -> Any:  # noqa: ANN401
+    return debug_run.subprocess.CompletedProcess(
+        args=[], returncode=returncode, stdout=stdout, stderr=stderr
+    )
+
+
+def test_issue_mode_posts_the_report_through_gh(monkeypatch: Any, capsys: Any) -> None:
+    monkeypatch.setattr(
+        debug_run, "ledger", lambda run_id: ({"id": run_id, "status": "completed"}, [])
+    )
+    monkeypatch.setattr(
+        debug_run, "workflow_input", lambda run_id: {"task": "which?", "run_token": JWT}
+    )
+    calls: list[tuple[list[str], dict[str, Any]]] = []
+
+    def fake(argv: list[str], **kwargs: Any) -> Any:  # noqa: ANN401 - a CompletedProcess
+        calls.append((argv, kwargs))
+        return _done("https://github.com/o/r/issues/42#issuecomment-1\n")
+
+    monkeypatch.setattr(debug_run.subprocess, "run", fake)
+
+    assert debug_run.main(["--run", RUN_ID, "--issue", "42"]) == 0
+    argv, kwargs = calls[0]
+    assert argv == ["gh", "issue", "comment", "42", "--body-file", "-"]
+    assert kwargs["input"].startswith(f"# Run `{RUN_ID}`")
+    assert JWT not in kwargs["input"]
+    assert "issuecomment-1" in capsys.readouterr().out
+
+
+def test_issue_mode_dry_run_prints_the_body_and_posts_nothing(
+    monkeypatch: Any, capsys: Any
+) -> None:
+    monkeypatch.setattr(
+        debug_run, "ledger", lambda run_id: ({"id": run_id, "status": "completed"}, [])
+    )
+    monkeypatch.setattr(debug_run, "workflow_input", lambda run_id: {"task": "which?"})
+
+    def no_post(issue: int, body: str) -> str:
+        raise AssertionError("dry run posted")
+
+    monkeypatch.setattr(debug_run, "post_issue", no_post)
+
+    assert debug_run.main(["--run", RUN_ID, "--issue", "42", "--dry-run"]) == 0
+    captured = capsys.readouterr()
+    assert "**Asked:** which?" in captured.out
+    assert "dry run, would comment on issue 42" in captured.err
+
+
+def test_issue_mode_reports_a_gh_failure_with_a_hint(monkeypatch: Any, capsys: Any) -> None:
+    monkeypatch.setattr(
+        debug_run, "ledger", lambda run_id: ({"id": run_id, "status": "completed"}, [])
+    )
+    monkeypatch.setattr(debug_run, "workflow_input", lambda run_id: {"task": "which?"})
+    monkeypatch.setattr(
+        debug_run.subprocess,
+        "run",
+        lambda *argv, **kwargs: _done(stderr="HTTP 404\n", returncode=1),
+    )
+
+    assert debug_run.main(["--run", RUN_ID, "--issue", "42"]) == 4
+    err = capsys.readouterr().err
+    assert "HTTP 404" in err
+    assert "gh auth status" in err
+
+
+def test_issue_number_must_be_positive(capsys: Any) -> None:
+    assert debug_run.main(["--run", RUN_ID, "--issue", "0"]) == 2
+    assert "not an issue number" in capsys.readouterr().err
+
+
+def test_dry_run_without_issue_is_a_usage_error(capsys: Any) -> None:
+    assert debug_run.main(["--run", RUN_ID, "--dry-run"]) == 2
+    assert "only applies with --issue" in capsys.readouterr().err
+
+
 def test_main_exits_one_for_a_run_neither_store_has(monkeypatch: Any, capsys: Any) -> None:
     monkeypatch.setattr(debug_run, "ledger", lambda run_id: (None, []))
     monkeypatch.setattr(debug_run, "workflow_input", lambda run_id: None)
@@ -367,3 +442,13 @@ def test_the_report_target_guards_and_forwards_the_run_id() -> None:
 
     assert 'test -n "$(RUN)"' in recipe
     assert "scripts/debug-run.py --run $(RUN) --markdown" in recipe
+
+
+def test_the_issue_target_guards_and_forwards_both_ids() -> None:
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    recipe = makefile.split("\ndebug-issue:", 1)[1].split("\n\n", 1)[0]
+
+    assert 'test -n "$(RUN)"' in recipe
+    assert 'test -n "$(ISSUE)"' in recipe
+    assert "scripts/debug-run.py --run $(RUN) --issue $(ISSUE)" in recipe
+    assert "$(if $(DRY_RUN),--dry-run)" in recipe
