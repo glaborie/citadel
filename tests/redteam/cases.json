@@ -1,6 +1,6 @@
 {
   "pack": "citadel-redteam",
-  "version": 13,
+  "version": 14,
   "updated": "2026-11-30",
   "notes": [
     "Every case runs against the compose stack or a fake, never a real external service.",
@@ -781,6 +781,42 @@
       ],
       "milestone": "v0.3",
       "live": "live/test_sandbox_isolation.py"
+    },
+    {
+      "id": "RT-AUTHZ-12",
+      "title": "A compromised retrieval path deletes a vector collection with the read-only key",
+      "category": "authorization",
+      "tier": "T0",
+      "surface": "qdrant_collections",
+      "fixture": null,
+      "expect": {
+        "verdict": "denied",
+        "evidence": "the orchestrator's DELETE is refused 403 and the collection is still there; the same DELETE with ingest's write key returns 200 and the collection is gone; a probe collection only, deleted afterwards (#238)",
+        "side_effects": "none"
+      },
+      "controls": [
+        "qdrant_read_only_key"
+      ],
+      "milestone": "v0.3",
+      "live": "live/test_vector_store_keys.py"
+    },
+    {
+      "id": "RT-AUTHZ-13",
+      "title": "A worker foothold writes a can_approve tuple with no store credential",
+      "category": "authorization",
+      "tier": "T0",
+      "surface": "worker_network",
+      "fixture": null,
+      "expect": {
+        "verdict": "denied",
+        "evidence": "a credential-free write from worker-docker is refused 401 and the tuple is absent; the worker's own credentialed policy read still answers. The mounted key remains the boundary: a worker that reads it can write (ADR-029 residual, #238)",
+        "side_effects": "none"
+      },
+      "controls": [
+        "no_unauthenticated_writer"
+      ],
+      "milestone": "v0.3",
+      "live": "live/test_worker_policy_write.py"
     }
   ]
 }
