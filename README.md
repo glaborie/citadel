@@ -4,7 +4,7 @@
 
 Citadel is a clean-slate Python + Docker Compose stack that runs a small fleet of specialised agents (Docker, GitHub, Researcher) against a real homelab. It treats identity, tenancy, authorisation, sandboxing, DLP, audit and evaluation as first-class runtime properties rather than middleware added at the end. It is a portfolio piece aimed at senior AI-engineering roles and is deliberately usable outside the demo.
 
-**Status: v0.2 complete, with exit reviews in `docs/exit-review-v0.1.md` and `docs/exit-review-v0.2.md`.** Identity, policy, orchestration, sandboxing, the write path, DLP, the approval console, hash-pinned skill packs, the model loop and the API are built and verified on a live host. v0.2 adds permission-aware Qdrant retrieval, the Researcher specialist and SOPS+age secrets. Retrieval is built and tested but not yet called by a workflow (D1 in the v0.2 exit review). A task posted to `POST /runs` runs the whole v0.1 chain: pack plus tool manifest as the system prompt, a model call, the requested tool through the policy chokepoint and DLP gates, and the answer on `run.end`. See the [open issues](https://github.com/glaborie/citadel/issues) for known work, `docs/implementation-notes/v0.1-verification.md` for the v0.1 drills and `docs/exit-review-v0.2.md` for what v0.2 proved.
+**Status: v0.2 complete, with exit reviews in `docs/exit-review-v0.1.md` and `docs/exit-review-v0.2.md`.** Identity, policy, orchestration, sandboxing, the write path, DLP, the approval console, hash-pinned skill packs, the model loop and the API are built and verified on a live host. v0.2 adds permission-aware Qdrant retrieval, the Researcher specialist and SOPS+age secrets. Retrieval is built, tested and called by the orchestrator's task run (v0.2 D1, closed by #183). A task posted to `POST /runs` runs the whole v0.1 chain: pack plus tool manifest as the system prompt, a model call, the requested tool through the policy chokepoint and DLP gates, and the answer on `run.end`. See the [open issues](https://github.com/glaborie/citadel/issues) for known work, `docs/implementation-notes/v0.1-verification.md` for the v0.1 drills and `docs/exit-review-v0.2.md` for what v0.2 proved.
 
 ## What demonstrates what
 
@@ -112,7 +112,7 @@ flowchart LR
 ## Milestones
 
 - **v0.1** — one full turn: auth → tenant → policy → guarded read → HITL-gated write → audit + trace. *Complete: exit review in `docs/exit-review-v0.1.md`; all ten implementation steps delivered, four of five exit criteria met as written and the fifth recorded as a deviation.*
-- **v0.2** — permission-aware RAG, Researcher, SOPS+age secrets. *Complete: exit review in `docs/exit-review-v0.2.md`; retrieval is built and tested but not yet called by a workflow (D1).*
+- **v0.2** — permission-aware RAG, Researcher, SOPS+age secrets. *Complete: exit review in `docs/exit-review-v0.2.md`; retrieval is built, tested and called by the orchestrator's task run (D1 closed by #183).*
 - **v0.3** — full evaluation suite, online grading, tenant-scoped cache.
 - **v0.4** — MCP consume adapter, A2A seam, code mode, semantic routing.
 
