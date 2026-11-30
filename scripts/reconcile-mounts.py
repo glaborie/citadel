@@ -9,9 +9,11 @@ bind source. `docker compose up` aborts on the first one, so the rest of the
 stack never starts either (issue #271).
 
 This retires the containers that would fail — created elsewhere and not running
-— so compose recreates them from this checkout. A running container is left
-alone: its mount already resolved, and it carries no stale source the next time
-compose recreates it.
+— so compose recreates them from this checkout, and every running container that
+still bind-mounts another checkout's file secret. A mounted secret is live data,
+not a path that resolves once: the container keeps presenting that checkout's
+token, while this checkout's `up` rewrote its own, so the check that reads the
+store answers 401. A running container with no such mount is left alone.
 
     scripts/reconcile-mounts.py [--dry-run]
 """
@@ -39,16 +41,31 @@ def _labels(container: dict[str, Any]) -> dict[str, str]:
     return (container.get("Config") or {}).get("Labels") or {}
 
 
+def _keeps_another_checkouts_secrets(container: dict[str, Any], created_in: str) -> bool:
+    """True when a running container still reads a file secret from `created_in`."""
+    secrets = Path(created_in) / "secrets"
+    for mount in container.get("Mounts") or []:
+        if mount.get("Type") != "bind":
+            continue
+        source = Path(str(mount.get("Source", "")))
+        if source.parent == secrets:
+            return True
+    return False
+
+
 def stale_containers(items: list[dict[str, Any]], here: Path) -> list[dict[str, Any]]:
     """Containers that cannot be started from `here`, because their mounts point
-    at a directory that no longer holds this checkout's secrets."""
+    at a directory that no longer holds this checkout's secrets, and running ones
+    whose secrets still are another checkout's."""
     stale: list[dict[str, Any]] = []
     for container in items:
-        if (container.get("State") or {}).get("Running"):
-            # The mount already resolved; a restart would be a recreation.
-            continue
-        created_in = _labels(container).get(WORKING_DIR)
+        created_in = _labels(container).get(WORKING_DIR) or ""
         if created_in and Path(created_in).is_dir() and Path(created_in).resolve() == here:
+            continue
+        if (container.get("State") or {}).get("Running") and not (
+            created_in and _keeps_another_checkouts_secrets(container, created_in)
+        ):
+            # The mount already resolved; a restart would be a recreation.
             continue
         stale.append(container)
     return stale

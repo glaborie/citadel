@@ -40,7 +40,10 @@ worktree's paths. Once the worktree is pruned, a stopped container cannot start
 at all: the daemon fails the bind mount before the process exists and
 `docker compose up` aborts, taking the rest of the stack with it. `make up` and
 `make rebuild` retire those containers first (`scripts/reconcile-mounts.py`,
-issue #271) so compose recreates them from the checkout you invoked from.
+issue #271) so compose recreates them from the checkout you invoked from. That
+includes a *running* container still reading another checkout's file secret: the
+mounted file is live, so the other checkout's token stays in effect after this
+one rotates its own (#332), and OpenFGA answers the drift check with 401.
 
 Check the invariant:
 
