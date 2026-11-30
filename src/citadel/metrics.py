@@ -35,6 +35,7 @@ MODEL_OUTCOMES: Final = frozenset({"ok", "unavailable", "dlp_blocked"})
 DLP_SURFACES: Final = frozenset({"input", "output", "record"})
 DLP_REASONS: Final = frozenset({"dlp_blocked", "dlp_unavailable"})
 CACHE_RESULTS: Final = frozenset({"exact", "semantic", "miss"})
+EVAL_SAMPLE_RESULTS: Final = frozenset({"recorded", "skipped", "not_drawn", "disabled"})
 APPROVAL_DECISIONS: Final = frozenset({"approved", "denied"})
 # The denial set is the one this deployment can emit. A new rule still counts,
 # under `other`, until it is named here; a rule id from a request never does.
@@ -104,6 +105,12 @@ CACHE_LOOKUPS: Final = Counter(
     ["result"],
     registry=REGISTRY,
 )
+EVAL_SAMPLES: Final = Counter(
+    "citadel_eval_samples_total",
+    "Online eval samples, by bounded outcome.",
+    ["result"],
+    registry=REGISTRY,
+)
 RUNS_REFUSED: Final = Counter(
     "citadel_runs_refused_total",
     "Run creations refused by the per-credential ingress budget.",
@@ -169,6 +176,10 @@ def approval_refused() -> None:
 
 def cache_lookup(result: str) -> None:
     CACHE_LOOKUPS.labels(result=_label(result, CACHE_RESULTS)).inc()
+
+
+def eval_sample(result: str) -> None:
+    EVAL_SAMPLES.labels(result=_label(result, EVAL_SAMPLE_RESULTS)).inc()
 
 
 def approval_decision(decision: str, seconds: float) -> None:

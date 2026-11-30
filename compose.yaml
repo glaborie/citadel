@@ -733,11 +733,6 @@ services:
       MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-http://mlflow:5000}
       MLFLOW_EXPERIMENT_ID: ${MLFLOW_EXPERIMENT_ID:-1}
       CITADEL_TRACE_CONTENT: "${CITADEL_TRACE_CONTENT:-summary}"  # full is an explicit dev opt-in: traces carry text only after the DLP gate
-      # ADR-017 decision 3. Rate 0 means no run is sampled; the cap bounds a day.
-      CITADEL_EVAL_SAMPLE_RATE: ${CITADEL_EVAL_SAMPLE_RATE:-0}
-      CITADEL_EVAL_SAMPLE_CAP: ${CITADEL_EVAL_SAMPLE_CAP:-25}
-      CITADEL_EVAL_DATASET_VERSION: ${CITADEL_EVAL_DATASET_VERSION:-1}
-      CITADEL_EVAL_JUDGE: ${CITADEL_EVAL_JUDGE:-}
       # The model step runs here, so this worker needs the pack on disk, the
       # detector and the gateway. It is the only worker that talks to a model.
       CITADEL_SKILLS_DIR: /app/skills
@@ -767,6 +762,44 @@ services:
       - tools
     depends_on:
       temporal:
+        condition: service_healthy
+      mlflow-bootstrap:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import pathlib,sys,time; p=pathlib.Path('/tmp/citadel-heartbeat'); sys.exit(0 if p.exists() and time.time()-p.stat().st_mtime < 30 else 1)"]
+      <<: *http-health
+
+  # ADR-017 decision 3. Its own queue (#247): a slow detector or MLflow spends
+  # this worker's slots, never the orchestrator's or a specialist's.
+  worker-evals:
+    <<: *app
+    command: ["python", "-m", "citadel.worker"]
+    environment:
+      CITADEL_WORKER_ROLE: evals
+      CITADEL_METRICS_PORT: "9100"
+      CITADEL_METRICS_TOKEN_FILE: /run/secrets/metrics_token
+      TEMPORAL_ADDRESS: temporal:7233
+      TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-default}
+      CITADEL_DB_DSN_FILE: /run/secrets/db_dsn
+      # Free text is gated on the `record` surface before it is exported.
+      CITADEL_DLP_URL: http://presidio:3000
+      MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-http://mlflow:5000}
+      MLFLOW_EXPERIMENT_ID: ${MLFLOW_EXPERIMENT_ID:-1}
+      CITADEL_EVAL_SAMPLE_RATE: ${CITADEL_EVAL_SAMPLE_RATE:-0}
+      CITADEL_EVAL_SAMPLE_CAP: ${CITADEL_EVAL_SAMPLE_CAP:-25}
+      CITADEL_EVAL_DATASET_VERSION: ${CITADEL_EVAL_DATASET_VERSION:-1}
+      CITADEL_EVAL_JUDGE: ${CITADEL_EVAL_JUDGE:-}
+    secrets:
+      - db_dsn
+      - metrics_token
+    networks:
+      # `internal` for the ledger, Temporal and MLflow; `tools` for the detector.
+      - internal
+      - tools
+    depends_on:
+      temporal:
+        condition: service_healthy
+      presidio:
         condition: service_healthy
       mlflow-bootstrap:
         condition: service_completed_successfully

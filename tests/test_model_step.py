@@ -12,6 +12,7 @@ import pytest
 from citadel import dlp
 from citadel.audit import AuditLedger
 from citadel.cache import AnswerCache, InMemoryCacheStore
+from citadel.evals.schema import EVENT_FIELDS
 from citadel.model import ModelUnavailable, Reply, RequestedTool, ScriptedClient, Usage
 from citadel.model.client import parse_reply
 from citadel.policy.version import VersionUnavailable
@@ -439,6 +440,26 @@ def test_a_cached_answer_skips_the_second_model_call(
         if event["event_type"] == "cache.lookup"
     ]
     assert decisions == ["miss", "exact"]
+
+
+def test_every_cache_event_carries_the_trajectory_schema_fields(
+    pinned: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sampled run is refused if one cache event is incomplete (#247)."""
+    as_chat_agent(monkeypatch)
+    activities, audit, _, _ = cached_build(
+        [answered(model=PINNED_REPORTS), answered(model=PINNED_REPORTS)]
+    )
+
+    activities.next_step(request(model_alias=PINNED_ALIAS))
+    activities.next_step(request(model_alias="auto/best-fast"))
+
+    events = [event for event in audit.events if event["event_type"] == "cache.lookup"]
+    assert {event["payload"]["decision"] for event in events} == {"miss", "uncacheable_alias"}
+    for event in events:
+        # `audit_id` is attached by the exporter from the audit row, not the payload.
+        missing = EVENT_FIELDS["cache.lookup"] - set(event["payload"]) - {"audit_id"}
+        assert not missing, f"{event['payload']['decision']} misses {sorted(missing)}"
 
 
 def test_a_tool_request_is_never_cached(

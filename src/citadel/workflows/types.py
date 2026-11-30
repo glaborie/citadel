@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Final
 
 TASK_QUEUES = {
     "orchestrator": "orchestrator",
@@ -16,6 +16,11 @@ TASK_QUEUES = {
     "github": "github",
     "researcher": "researcher",
 }
+
+# Online sampling has its own queue (#247): a slow detector or MLflow must not
+# occupy the orchestrator's or a specialist's activity slots.
+EVAL_QUEUE: Final = "evals"
+WORKER_QUEUES: Final = {**TASK_QUEUES, "evals": EVAL_QUEUE}
 
 # Seconds. Deployment-wide: the console, the API and the workflow must agree.
 APPROVAL_TTL = int(os.environ.get("CITADEL_APPROVAL_TTL_SECONDS", "300"))
@@ -44,6 +49,14 @@ class ToolCall:
     # info. The approval row stores it, so the API signals the workflow that
     # actually parked instead of rebuilding an id from run and tool.
     workflow_id: str = ""
+
+
+@dataclass(frozen=True)
+class EvalSample:
+    """A finished run offered to the online sampler, on its own queue."""
+
+    run_id: str
+    tenant_id: str
 
 
 @dataclass
