@@ -41,7 +41,8 @@ from citadel.tools import CommandDenied, build_argv
 from citadel.workflows import activities as activities_module
 from citadel.workflows.activities import idempotency_key
 from citadel.workflows.model_step import ModelStepRequest, ModelStepResult
-from citadel.workflows.types import RunEnd, RunInput, ToolCall
+from citadel.workflows.types import EVAL_QUEUE, RunEnd, RunInput, ToolCall
+from tests.eval_sample_stub import StubEvalSampleWorkflow
 
 HERE = Path(__file__).parent
 PACK = HERE / "cases.json"
@@ -1666,12 +1667,20 @@ def exec_retrieval_injection(case_: Case, _: Path) -> Outcome:
         env = await WorkflowEnvironment.start_time_skipping()
         executor = ThreadPoolExecutor(max_workers=4)
         try:
-            async with Worker(
-                env.client,
-                task_queue="orchestrator",
-                workflows=[RunWorkflow],
-                activities=[retrieval.retrieve, stub_next_step, stub_finish_run],
-                activity_executor=executor,
+            async with (
+                Worker(
+                    env.client,
+                    task_queue="orchestrator",
+                    workflows=[RunWorkflow],
+                    activities=[retrieval.retrieve, stub_next_step, stub_finish_run],
+                    activity_executor=executor,
+                ),
+                Worker(
+                    env.client,
+                    task_queue=EVAL_QUEUE,
+                    workflows=[StubEvalSampleWorkflow],
+                    activity_executor=executor,
+                ),
             ):
                 await env.client.execute_workflow(
                     RunWorkflow.run,

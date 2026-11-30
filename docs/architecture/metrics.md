@@ -73,6 +73,7 @@ request.
 | `citadel_dlp_blocks_total` | counter | `surface` (`input`, `output`, `record`), `reason` (`dlp_blocked`, `dlp_unavailable`) | `dlp.gate` |
 | `citadel_policy_denials_total` | counter | `rule` (the bounded rule ids in `policy/authorize.py`) | `_deny` |
 | `citadel_cache_lookups_total` | counter | `result` (`exact`, `semantic`, `miss`) | `ModelActivities._cached` |
+| `citadel_eval_samples_total` | counter | `result` (`recorded`, `skipped`, `not_drawn`, `disabled`) | `EvalActivities.sample_run` |
 | `citadel_approval_wait_seconds` | histogram | `decision` (`approved`, `denied`) | `close_request`, from the approval row's database clock |
 | `citadel_runs_refused_total` | counter | - | `budgeted_principal`, when `POST /runs` returns `429` |
 | `citadel_approvals_refused_total` | counter | - | `approve`, when `POST /approvals` returns `429` |

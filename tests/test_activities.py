@@ -26,12 +26,14 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from citadel import approval_requests, dlp, net
+from citadel.evals import online as eval_online
 from citadel.hashing import arguments_hash
 from citadel.identity import Principal, mint_run_token
 from citadel.policy import Decision
-from citadel.workflows import activities
+from citadel.workflows import activities, eval_activities
 from citadel.workflows.activities import RunActivities, ToolActivities, idempotency_key
-from citadel.workflows.types import RunEnd, ToolCall, ToolResult
+from citadel.workflows.eval_activities import EvalActivities
+from citadel.workflows.types import EvalSample, RunEnd, ToolCall, ToolResult
 
 # The worker refuses a call whose payload does not agree with a verified run
 # token, so every call here carries one minted for exactly its own identity.
@@ -964,6 +966,141 @@ def test_finish_run_writes_the_end_event(monkeypatch: pytest.MonkeyPatch) -> Non
     assert [event["event_type"] for event in ledger.events] == ["run.end"]
     assert ledger.events[0]["payload"]["outcome"] == "completed"
     assert ledger.events[0]["payload"]["answer"] == "two containers are running"
+
+
+class _SamplePolicy:
+    """The sampler's policy surface: the day, the rate and the draw."""
+
+    def __init__(self, *, admits: bool) -> None:
+        self.rate = 1.0
+        self.cap = 25
+        self.day = "2026-11-30"
+        self._admits = admits
+
+    def admits(self, **_kwargs: Any) -> bool:
+        return self._admits
+
+
+def _sampler(
+    monkeypatch: pytest.MonkeyPatch, *, admits: bool = True
+) -> tuple[EvalActivities, FakeAudit]:
+    """A sampler whose ledger, policy and export boundary are all local."""
+    ledger = FakeAudit()
+    monkeypatch.setattr(
+        eval_activities,
+        "_eval_policy",
+        lambda: (_SamplePolicy(admits=admits), "http://mlflow:5000"),
+    )
+    monkeypatch.setattr(eval_activities, "_sample_counts", lambda **_kwargs: (0, []))
+    monkeypatch.setattr(eval_activities, "_ledger_sample", lambda **_kwargs: object())
+    monkeypatch.setattr(eval_activities, "_sample_endpoint", lambda **_kwargs: object())
+    monkeypatch.setattr(eval_activities.EvalActivities, "_recorded", lambda _self, _sample: False)
+    return EvalActivities(dsn="unused", audit=cast(Any, ledger)), ledger
+
+
+def test_a_sampled_run_records_one_eval_sample(monkeypatch: pytest.MonkeyPatch) -> None:
+    sampler, ledger = _sampler(monkeypatch)
+    recorded: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        eval_online, "offer", lambda *_args, **_kwargs: ({"inputs": {}}, object())
+    )
+    monkeypatch.setattr(eval_activities, "_audit_sample", lambda **kwargs: recorded.append(kwargs))
+
+    assert sampler.sample_run(EvalSample(run_id="run-1", tenant_id="lab-a")) == "recorded"
+    assert [item["sample"].run_id for item in recorded] == ["run-1"]
+    assert ledger.events == []
+
+
+def test_a_run_the_draw_skips_leaves_no_event(monkeypatch: pytest.MonkeyPatch) -> None:
+    sampler, ledger = _sampler(monkeypatch, admits=False)
+    monkeypatch.setattr(
+        eval_online, "offer", lambda *_args, **_kwargs: pytest.fail("not offered")
+    )
+
+    assert sampler.sample_run(EvalSample(run_id="run-1", tenant_id="lab-a")) == "not_drawn"
+    assert ledger.events == []
+
+
+def test_sampling_is_disabled_without_a_rate(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(eval_activities, "_eval_policy", lambda: None)
+    monkeypatch.setattr(
+        eval_activities.EvalActivities, "_recorded", lambda *_args: pytest.fail("nothing to check")
+    )
+    sampler = EvalActivities(dsn="unused", audit=cast(Any, FakeAudit()))
+
+    assert sampler.sample_run(EvalSample(run_id="run-1", tenant_id="lab-a")) == "disabled"
+
+
+def test_a_refused_sample_is_one_skipped_event(monkeypatch: pytest.MonkeyPatch) -> None:
+    sampler, ledger = _sampler(monkeypatch)
+
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise eval_online.SampleRefused("incomplete trajectory: run.end missing")
+
+    monkeypatch.setattr(eval_online, "offer", refuse)
+
+    assert sampler.sample_run(EvalSample(run_id="run-1", tenant_id="lab-a")) == "skipped"
+    payload = ledger.events[0]["payload"]
+    assert payload["run_id"] == "run-1"
+    assert payload["status"] == "skipped"
+    assert payload["reason"] == "trajectory_invalid"
+
+
+def test_a_credential_refusal_is_recorded_as_dlp_blocked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sampler, ledger = _sampler(monkeypatch)
+
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise dlp.DlpBlocked("dlp_blocked", {"surface": "record"})
+
+    monkeypatch.setattr(eval_online, "offer", refuse)
+
+    assert sampler.sample_run(EvalSample(run_id="run-1", tenant_id="lab-a")) == "skipped"
+    assert ledger.events[0]["payload"]["reason"] == "dlp_blocked"
+
+
+def test_an_earlier_attempt_reraises_so_temporal_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sampler, ledger = _sampler(monkeypatch)
+    monkeypatch.setattr(eval_activities, "_last_attempt", lambda: False)
+
+    def down(*_args: Any, **_kwargs: Any) -> None:
+        raise eval_online.DatasetError("POST /datasets: HTTP 503")
+
+    monkeypatch.setattr(eval_online, "offer", down)
+
+    with pytest.raises(eval_online.DatasetError):
+        sampler.sample_run(EvalSample(run_id="run-1", tenant_id="lab-a"))
+    assert ledger.events == []
+
+
+def test_the_last_attempt_records_the_loss_instead_of_retrying(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sampler, ledger = _sampler(monkeypatch)
+    monkeypatch.setattr(eval_activities, "_last_attempt", lambda: True)
+
+    def down(*_args: Any, **_kwargs: Any) -> None:
+        raise eval_online.DatasetError("POST /datasets: HTTP 503")
+
+    monkeypatch.setattr(eval_online, "offer", down)
+
+    assert sampler.sample_run(EvalSample(run_id="run-1", tenant_id="lab-a")) == "skipped"
+    payload = ledger.events[0]["payload"]
+    assert payload["reason"] == "mlflow_unavailable"
+    assert "503" in payload["detail"]
+
+
+def test_a_recorded_run_is_not_sampled_twice(monkeypatch: pytest.MonkeyPatch) -> None:
+    sampler, _ledger = _sampler(monkeypatch)
+    monkeypatch.setattr(eval_activities.EvalActivities, "_recorded", lambda _self, _sample: True)
+    monkeypatch.setattr(
+        eval_activities, "_sample_counts", lambda **_kwargs: pytest.fail("nothing to count")
+    )
+
+    assert sampler.sample_run(EvalSample(run_id="run-1", tenant_id="lab-a")) == "recorded"
 
 
 def test_finish_run_does_not_fork_an_existing_end(monkeypatch: pytest.MonkeyPatch) -> None:
