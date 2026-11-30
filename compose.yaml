@@ -7,6 +7,12 @@
 # on `edge`. Data, policy, worker and model tiers stay internal-only, so the
 # tool runner and workers cannot reach the internet. OmniRoute is the only
 # component that holds provider keys (architecture §1).
+#
+# The tool runner is not on `internal` at all: `tools` reaches its callers, the
+# DLP detector and the egress proxy, and `sandbox` reaches the socket proxy, so
+# a foothold there has no route to policy, the vector store, Temporal, the
+# database or the operator (#238). Those stores also authenticate their callers
+# now, so network position alone is not authority.
 
 name: citadel
 
@@ -232,6 +238,13 @@ services:
       PGPASSFILE: /run/secrets/openfga_pgpass
     secrets:
       - openfga_pgpass
+      # Pre-shared authentication (#238). The image is distroless, so the key
+      # cannot be exported from a file at start-up: OpenFGA reads
+      # /etc/openfga/config.yaml, which the provisioning script derives from the
+      # token file. Every caller must present it as a bearer token, so a caller
+      # that merely reaches this port can no longer read or write policy.
+      - source: openfga_config
+        target: /etc/openfga/config.yaml
     depends_on:
       openfga-migrate:
         condition: service_completed_successfully
@@ -467,14 +480,35 @@ services:
       start_period: 60s
     logging: *logging
     networks:
+      # Internal for every caller; `tools` because the sandbox redacts every
+      # output through it, and the sandbox no longer reaches `internal` (#238).
       - internal
+      - tools
 
   qdrant:
     # Per-tenant collections (ADR-005): the collection name is the tenant
     # boundary, so a cross-tenant read is a collection that does not exist.
-    # Internal only; no port, no credentials to leak or rotate.
+    # Internal only and with no published port, but a collection name is a
+    # naming convention, not an access control, so the API key is the control
+    # (#238): the orchestrator holds the read-only key, `ingest` alone the
+    # read-write one.
     image: qdrant/qdrant:v1.20.0@sha256:9bfc89f9914fc14876a88c05270685921a55b8877b254a98bcc1cc2f0a424cd2
     <<: *infra
+    # Qdrant reads both keys from the environment, and Config.Env is readable
+    # through the socket proxy (#221), so the entrypoint exports them from the
+    # mounted files before the image's own entrypoint runs. That script is kept
+    # as the exec target so its OOM handling still applies.
+    entrypoint:
+      - /bin/bash
+      - -c
+      - |
+        set -e
+        export QDRANT__SERVICE__API_KEY="$$(cat /run/secrets/qdrant_api_key)"
+        export QDRANT__SERVICE__READ_ONLY_API_KEY="$$(cat /run/secrets/qdrant_read_only_key)"
+        exec ./entrypoint.sh
+    secrets:
+      - qdrant_api_key
+      - qdrant_read_only_key
     volumes:
       - qdrant-data:/qdrant/storage
     healthcheck:
@@ -617,10 +651,13 @@ services:
       MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-http://mlflow:5000}
       MLFLOW_EXPERIMENT_ID: ${MLFLOW_EXPERIMENT_ID:-1}
       CITADEL_TRACE_CONTENT: "${CITADEL_TRACE_CONTENT:-summary}"  # full is an explicit dev opt-in: traces carry text only after the DLP gate
+      # OpenFGA refuses an unauthenticated caller (#238); the key is mounted.
+      CITADEL_OPENFGA_API_TOKEN_FILE: /run/secrets/openfga_api_token
     secrets:
       - db_dsn
       - run_token_private_key
       - metrics_token
+      - openfga_api_token
     ports:
       - "127.0.0.1:18000:8000"
     depends_on:
@@ -685,6 +722,7 @@ services:
       CITADEL_METRICS_TOKEN_FILE: /run/secrets/metrics_token
       TEMPORAL_ADDRESS: temporal:7233
       OPENFGA_API_URL: http://openfga:8080
+      CITADEL_OPENFGA_API_TOKEN_FILE: /run/secrets/openfga_api_token
       CITADEL_TOOL_RUNNER_URL: http://tool-runner:8020
       CITADEL_OPERATOR_URL: http://operator:8030
       CITADEL_DB_DSN_FILE: /run/secrets/db_dsn
@@ -710,6 +748,8 @@ services:
       # Retrieval runs in this worker; an empty embedding alias refuses the
       # query rather than searching without its dense half.
       CITADEL_QDRANT_URL: http://qdrant:6333
+      # Read-only, not the key `ingest` holds (#238).
+      CITADEL_QDRANT_API_KEY_FILE: /run/secrets/qdrant_read_only_key
       CITADEL_EMBEDDING_MODEL: ${CITADEL_EMBEDDING_MODEL:-}
       CITADEL_RERANKER_URL: http://reranker:8080
       CITADEL_CACHE_TTL_SECONDS: ${CITADEL_CACHE_TTL_SECONDS:-3600}
@@ -718,6 +758,13 @@ services:
       - db_dsn
       - omniroute_api_key
       - metrics_token
+      - openfga_api_token
+      - qdrant_read_only_key
+    networks:
+      # `internal` for the ledger, Temporal, OmniRoute, Qdrant and the reranker;
+      # `tools` to reach the sandbox it delegates the Docker tools to (#238).
+      - internal
+      - tools
     depends_on:
       temporal:
         condition: service_healthy
@@ -736,6 +783,7 @@ services:
       CITADEL_METRICS_TOKEN_FILE: /run/secrets/metrics_token
       TEMPORAL_ADDRESS: temporal:7233
       OPENFGA_API_URL: http://openfga:8080
+      CITADEL_OPENFGA_API_TOKEN_FILE: /run/secrets/openfga_api_token
       CITADEL_TOOL_RUNNER_URL: http://tool-runner:8020
       CITADEL_OPERATOR_URL: http://operator:8030
       CITADEL_DB_DSN_FILE: /run/secrets/db_dsn
@@ -749,6 +797,10 @@ services:
     secrets:
       - db_dsn
       - metrics_token
+      - openfga_api_token
+    networks:
+      - internal
+      - tools
     depends_on:
       temporal:
         condition: service_healthy
@@ -767,6 +819,7 @@ services:
       CITADEL_METRICS_TOKEN_FILE: /run/secrets/metrics_token
       TEMPORAL_ADDRESS: temporal:7233
       OPENFGA_API_URL: http://openfga:8080
+      CITADEL_OPENFGA_API_TOKEN_FILE: /run/secrets/openfga_api_token
       CITADEL_TOOL_RUNNER_URL: http://tool-runner:8020
       CITADEL_OPERATOR_URL: http://operator:8030
       CITADEL_DB_DSN_FILE: /run/secrets/db_dsn
@@ -780,6 +833,10 @@ services:
     secrets:
       - db_dsn
       - metrics_token
+      - openfga_api_token
+    networks:
+      - internal
+      - tools
     depends_on:
       temporal:
         condition: service_healthy
@@ -798,6 +855,7 @@ services:
       CITADEL_METRICS_TOKEN_FILE: /run/secrets/metrics_token
       TEMPORAL_ADDRESS: temporal:7233
       OPENFGA_API_URL: http://openfga:8080
+      CITADEL_OPENFGA_API_TOKEN_FILE: /run/secrets/openfga_api_token
       CITADEL_TOOL_RUNNER_URL: http://tool-runner:8020
       CITADEL_OPERATOR_URL: http://operator:8030
       CITADEL_DB_DSN_FILE: /run/secrets/db_dsn
@@ -816,6 +874,7 @@ services:
     secrets:
       - db_dsn
       - metrics_token
+      - openfga_api_token
     depends_on:
       temporal:
         condition: service_healthy
@@ -830,9 +889,11 @@ services:
       <<: *http-health
     networks:
       # Internal for Temporal, policy, the ledger and DLP; `research` for the
-      # two web services. It never joins `web` or `edge`.
+      # two web services; `tools` to reach the sandbox it delegates GitHub reads
+      # to. It never joins `web` or `edge`.
       - internal
       - research
+      - tools
 
   operator:
     build:
@@ -919,6 +980,9 @@ services:
     networks:
       - internal
       - edge
+      # The sandbox reaches its egress proxy here rather than on `internal`
+      # (#238); the proxy still only permits CONNECT api.github.com:443.
+      - tools
 
   docker-socket-proxy:
     image: tecnativa/docker-socket-proxy:latest@sha256:be1ac64f33bd82043beb504822a17ba6b71668ea1ad7cf51a9a01d27bb7ab047
@@ -1004,8 +1068,11 @@ services:
       start_period: 20s
     logging: *logging
     networks:
-      # `internal` so workers can reach it; `sandbox` only it and the proxy.
-      - internal
+      # `tools` for the workers that call it, the DLP detector and the egress
+      # proxy; `sandbox` for the socket proxy alone. Deliberately not
+      # `internal`: from here there is no route to policy, the vector store,
+      # Temporal, the database or the operator (#238).
+      - tools
       - sandbox
 
   # One-shot knowledge ingestion: `make ingest TENANT=lab-a`. Not started by
@@ -1020,6 +1087,9 @@ services:
     entrypoint: ["python", "-m", "citadel.retrieval.ingest"]
     environment:
       CITADEL_QDRANT_URL: http://qdrant:6333
+      # The read-write key: this is the only component that creates, upserts to
+      # and deletes collections (#238).
+      CITADEL_QDRANT_API_KEY_FILE: /run/secrets/qdrant_api_key
       CITADEL_INGEST_ROOT: /knowledge
       CITADEL_INGEST_REPOS: ${CITADEL_INGEST_REPOS:-}
       CITADEL_EMBEDDING_MODEL: ${CITADEL_EMBEDDING_MODEL:-}
@@ -1035,6 +1105,7 @@ services:
     secrets:
       - gh_read_token
       - omniroute_api_key
+      - qdrant_api_key
     volumes:
       - ./knowledge:/knowledge:ro
     depends_on:
@@ -1059,11 +1130,15 @@ services:
     environment:
       OPENFGA_API_URL: http://openfga:8080
       OPENFGA_STORE_NAME: ${OPENFGA_STORE_NAME:-citadel}
+      # This one-shot is the only writer of policy tuples, and it has to pass
+      # the server's pre-shared check too (#238).
+      CITADEL_OPENFGA_API_TOKEN_FILE: /run/secrets/openfga_api_token
       KEYCLOAK_ADMIN_URL: http://keycloak:8080
       KEYCLOAK_REALM: ${KEYCLOAK_REALM:-citadel}
       KEYCLOAK_ADMIN_USER: ${KEYCLOAK_ADMIN_USER}
       KEYCLOAK_ADMIN_PASSWORD_FILE: /run/secrets/keycloak_admin_password
     secrets:
+      - openfga_api_token
       - keycloak_admin_password
     depends_on:
       keycloak:
@@ -1108,6 +1183,19 @@ secrets:
     file: ${CITADEL_SECRETS_DIR:-./secrets}/keycloak_admin_password
   openfga_pgpass:
     file: ${CITADEL_SECRETS_DIR:-./secrets}/openfga_pgpass
+  # Generated once by scripts/provision-secrets.sh and kept until rotated. The
+  # server reads the derived `openfga_config`; the callers read this file and
+  # send it as a bearer token (#238).
+  openfga_api_token:
+    file: ${CITADEL_SECRETS_DIR:-./secrets}/openfga_api_token
+  openfga_config:
+    file: ${CITADEL_SECRETS_DIR:-./secrets}/openfga_config
+  # The vector store's keys (#238): `ingest` writes with the first, the
+  # orchestrator reads with the second.
+  qdrant_api_key:
+    file: ${CITADEL_SECRETS_DIR:-./secrets}/qdrant_api_key
+  qdrant_read_only_key:
+    file: ${CITADEL_SECRETS_DIR:-./secrets}/qdrant_read_only_key
   omniroute_jwt_secret:
     file: ${CITADEL_SECRETS_DIR:-./secrets}/omniroute_jwt_secret
   omniroute_api_key_secret:
@@ -1129,6 +1217,11 @@ networks:
   # Researcher worker <-> SearXNG/fetcher only. Internal, so a compromised
   # worker cannot use it to reach the internet directly.
   research:
+    internal: true
+  # The sandbox and the components it is allowed to reach: its calling workers,
+  # the DLP detector and the egress proxy. Internal, so only the allowlisted
+  # proxy leads off the host, and it carries no control-plane store (#238).
+  tools:
     internal: true
   # The only network with a route off the host that the web services use.
   # Deliberately distinct from `edge`, which the host-reachable services share.

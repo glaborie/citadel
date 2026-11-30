@@ -406,7 +406,11 @@ def _redactor() -> Callable[[str], str]:
 
 
 def _run(sources: list[Iterable[Document]], args: argparse.Namespace) -> None:
-    client = QdrantClient(url=args.qdrant_url)
+    # The only writer, so the only holder of the read-write key (#238); the
+    # orchestrator reads with the read-only one.
+    client = QdrantClient(
+        url=args.qdrant_url, api_key=env.optional_secret("CITADEL_QDRANT_API_KEY") or None
+    )
     embedder = _embedder()
     redact = _redactor()
     collections: set[str] = set()

@@ -32,6 +32,7 @@ Citadel records one ADR per architectural decision. Numbers are sequential; ADR-
 | 026 | One CLI for humans and agents | Accepted |
 | 027 | Workers and tool services verify the run token and bind the payload to its claims | Accepted |
 | 028 | Content taint travels with the tool call and refuses an agent approver | Accepted |
+| 029 | The sandbox shares no network with a control-plane store | Accepted |
 
 ## ADR-008 evolution roadmap
 

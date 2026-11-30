@@ -162,6 +162,8 @@ reach every other service on the host (#228).
 
 Researcher network access is via SearXNG + a trafilatura fetcher with size/MIME/time limits, no cookies, no internal targets, no cloud metadata addresses, and explicit `untrusted_external` labelling before content reaches a model. The two services sit on a dedicated `web` bridge (not `edge`) for egress and on an internal `research` network shared only with `worker-researcher`; neither publishes a port. The worker calls them directly, so the sandbox keeps its no-egress property.
 
+The runner is also off the control-plane network. `tools` carries only its calling workers, the DLP detector and the egress proxy; `sandbox` carries only the socket proxy. OpenFGA, Qdrant and the operator are not on either, so a foothold has no route to them, and the two stores it used to reach anonymously now authenticate their callers: OpenFGA with a pre-shared key, Qdrant with a read-write key for `ingest` and a read-only one for the orchestrator (ADR-029, #238).
+
 ## 8. Audit, telemetry and evaluation
 
 Three distinct records, cross-referenced but never conflated:
@@ -185,7 +187,7 @@ MLflow stores versioned eval datasets and `mlflow.genai.evaluate()` results. Sco
 | Secret exfiltration to hosted model | Local fail-closed DLP, credential masking, no secrets in sandboxes |
 | Secret in a refusal message | The raw arguments are inspected before `build_argv`, so a rejected argument still meets the detector; refusals name the position and the class, never the value |
 | Duplicate side effects on retry | Durable idempotency keys + Postgres unique constraint; documented crash window |
-| Sandbox escape | No socket, no egress, dropped caps, gVisor upgrade; no host credentials in runner |
+| Sandbox escape | No socket, no egress, and no route to a control-plane store (dedicated `tools`/`sandbox` networks); dropped caps, gVisor upgrade; no host credentials in runner |
 | Approval forgery | Keycloak RBAC, server-side authorisation, CSRF, TTL, signed reason, audit before resume, and `X-Frame-Options: DENY` plus CSP `frame-ancestors 'none'` on every console response - a framed decision form is a decoy click on a real approval |
 | Agent approves its own run | The agent presents its own run token, must hold the OpenFGA `can_approve` relation, and is refused when it is the run's originating agent; the ledger records `actor_type=agent` and `on_behalf_of` (ADR-022) |
 | Cache leak | Tenant + entitlement partition before similarity search, TTL, no T1/T2 caching |

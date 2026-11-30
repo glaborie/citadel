@@ -49,7 +49,9 @@ def test_the_researcher_worker_reaches_research_but_not_the_web() -> None:
     block = service_block(COMPOSE.read_text(encoding="utf-8"), "worker-researcher")
     assert "ports:" not in block
     joined = networks(block)
-    assert joined == ["internal", "research"], joined
+    # `tools` is the sandbox it delegates GitHub reads to (#238); neither web
+    # nor edge may appear, and the exact list keeps a new network deliberate.
+    assert joined == ["internal", "research", "tools"], joined
 
 
 def test_searxng_is_pinned_by_digest_and_the_fetcher_by_build_target() -> None:
