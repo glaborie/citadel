@@ -695,6 +695,7 @@ services:
       CITADEL_API_URL: http://api:8000
       CITADEL_DB_DSN_FILE: /run/secrets/db_dsn
       CITADEL_APPROVAL_TTL_SECONDS: ${CITADEL_APPROVAL_TTL_SECONDS:-300}
+      CITADEL_EXPOSE_API_DOCS: "${CITADEL_EXPOSE_API_DOCS:-false}"  # dev: serve the console schema (unauthenticated)
     secrets:
       - db_dsn
       - console_session_key
