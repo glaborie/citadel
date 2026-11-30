@@ -101,7 +101,9 @@ design has to live with it instead of assuming around it.
    Citadel pins is the id it will call once it has opted into caching, and it
    opts in only where the endpoint can confirm the answer's origin. The cost for
    combo-only deployments — no cache until a concrete id is pinned — is tracked
-   in #338 for the v0.3 exit review.
+   in #338 for the v0.3 exit review, where pinning was measured to opt out of
+   combo routing: the default stays uncached and caching is an explicit
+   deployment choice.
 
 4. **The policy component is the authorization model, not a tuple counter.** The
    key keeps `policy_version` as it is today (the `policy/model.json` digest),
@@ -183,8 +185,18 @@ design has to live with it instead of assuming around it.
 1. **Resolved.** No alias→model mapping endpoint exists for the client: `/v1/models`
    lists combos as ids with no members, and a combo call reports `model: "auto"`.
    The pin is therefore authority, and only concrete ids may be pinned.
-2. Does a concrete id survive failover, or does pinning it move availability onto
-   the operator? Affects how the alias map is documented, not the key.
+2. **Resolved (#338): pinning a concrete id does lose combo routing.** The
+   gateway reports `x-omniroute-decision: strategy=auto` with an
+   `x-omniroute-combo-trace` for `auto/best-fast`, and `strategy=single` with no
+   combo trace for `openrouter/inclusionai/lingsante-3.1-air-vl`. A failed
+   concrete id surfaces the provider's own error to the caller (`401`
+   `provider_not_configured`, earlier `404 model_not_found` for a withdrawn
+   model) with no `x-omniroute-decision` at all, so the operator owns
+   availability once they pin. Consequence: v0.3 ships with the combo default
+   uncached; caching is opt-in and documented as owning failover. The
+   `x-omniroute-fallback-attempts` header named in
+   `docs/implementation-notes/v0.1-verification.md` is absent in 3.8.54, so the
+   attempt count is not observable either.
 3. Can the OpenFGA SDK read the enforcing authorization model id within the run
    budget, or does the worker cache it with a stated staleness window?
 4. Can the OpenFGA SDK enumerate a subject's `can_read` document tuples within
