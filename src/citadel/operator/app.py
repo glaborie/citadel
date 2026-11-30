@@ -27,7 +27,7 @@ from citadel import __version__, dlp
 from citadel.approvals import resolve_approval
 from citadel.audit import AuditLedger
 from citadel.db import tenant_connection
-from citadel.env import secret
+from citadel.env import schema_endpoints, secret
 from citadel.identity import IdentityError
 from citadel.identity.bearer import require_run_token
 from citadel.identity.run_token import OPERATOR_AUDIENCE, RunContext, bind_identity
@@ -42,7 +42,9 @@ DLP_URL = os.environ.get("CITADEL_DLP_URL", "http://presidio:3000")
 # decides how much of the already-redacted text is served (issue #305).
 OUTPUT_LIMIT: Final = 4000
 
-app = FastAPI(title="Citadel Operator", version=__version__)
+# No opt-in: this service brokers host Docker writes, and its schema is
+# exactly the map a compromised sandbox on the shared network would want (#233).
+app = FastAPI(title="Citadel Operator", version=__version__, **schema_endpoints(opt_in=False))
 
 
 class ExecuteRequest(BaseModel):

@@ -27,7 +27,7 @@ from citadel.policy import RelationChecker, RunStore
 from citadel.policy.openfga import build_checker
 from citadel.runs import PostgresRunStore
 from citadel.workflows import activities_for, namespace, temporal_address, workflows_for
-from citadel.workflows.types import TASK_QUEUES
+from citadel.workflows.types import WORKER_QUEUES
 
 HEARTBEAT = Path(tempfile.gettempdir()) / "citadel-heartbeat"
 HEARTBEAT_INTERVAL = 5
@@ -54,7 +54,7 @@ def _beat(stop: threading.Event) -> None:
 
 
 async def serve(role: str) -> None:
-    if role not in TASK_QUEUES:
+    if role not in WORKER_QUEUES:
         raise SystemExit(f"unknown worker role {role!r}")
 
     client = await Client.connect(temporal_address(), namespace=namespace())
@@ -62,7 +62,9 @@ async def serve(role: str) -> None:
     dsn = secret("CITADEL_DB_DSN")
     checker: RelationChecker | None = None
     run_store: RunStore | None = None
-    if role != "orchestrator":
+    # Only a specialist authorises and executes tools; the orchestrator and the
+    # sampler need the ledger and nothing from OpenFGA.
+    if role in ("docker", "github", "researcher"):
         checker = build_checker(
             os.environ.get("OPENFGA_API_URL", "http://openfga:8080"),
             os.environ.get("OPENFGA_STORE_NAME", "citadel"),
@@ -88,12 +90,12 @@ async def serve(role: str) -> None:
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
         worker = Worker(
             client,
-            task_queue=TASK_QUEUES[role],
+            task_queue=WORKER_QUEUES[role],
             workflows=workflows_for(role),
             activities=activities,
             activity_executor=executor,
         )
-        print(f"worker {role} polling {TASK_QUEUES[role]!r}", flush=True)
+        print(f"worker {role} polling {WORKER_QUEUES[role]!r}", flush=True)
         async with worker:
             await stop.wait()
 

@@ -31,3 +31,4 @@ scrape_configs:
           - worker-docker:9100
           - worker-github:9100
           - worker-researcher:9100
+          - worker-evals:9100

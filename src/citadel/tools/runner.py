@@ -19,7 +19,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict
 
 from citadel import __version__, dlp
-from citadel.env import secret
+from citadel.env import schema_endpoints, secret
 from citadel.identity import IdentityError
 from citadel.identity.bearer import require_run_token
 from citadel.identity.run_token import RUNNER_AUDIENCE, RunContext, bind_identity
@@ -37,7 +37,9 @@ DLP_URL = os.environ.get("CITADEL_DLP_URL", "http://presidio:3000")
 SAFE_ENV_KEYS = ("PATH", "DOCKER_HOST", "HOME", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY")
 BINARY_ENV_KEYS = {"gh": ("GH_TOKEN",)}
 
-app = FastAPI(title="Citadel Tool Runner", version=__version__)
+# No opt-in: the sidecar is reachable from `tools` and `sandbox`, so a reader
+# of its schema is a workload, not a developer (#233).
+app = FastAPI(title="Citadel Tool Runner", version=__version__, **schema_endpoints(opt_in=False))
 
 
 class ExecuteRequest(BaseModel):

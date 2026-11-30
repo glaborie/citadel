@@ -87,6 +87,23 @@ def _key_miss(pin: PinnedModel, prompt_digest: str, exc: Exception) -> dict[str,
     }
 
 
+def _cache_payload(
+    request: ModelStepRequest, decision: str, facts: dict[str, Any]
+) -> dict[str, Any]:
+    """The complete `cache.lookup` payload, with the schema's fields defaulted."""
+    return {
+        "run_id": request.run_id,
+        "decision": decision,
+        "alias": _alias(request),
+        "model": "",
+        "expected": "",
+        "partition_key": "",
+        "prompt_digest": "",
+        "score": 0.0,
+        **facts,
+    }
+
+
 def _cache_metric(decision: str) -> None:
     metrics.cache_lookup(decision)
 
@@ -222,13 +239,18 @@ class ModelActivities:
             return None
 
     def _record_cache(self, request: ModelStepRequest, decision: str, **facts: Any) -> None:
+        """Every cache event carries the trajectory schema's fields, defaults included.
+
+        Without the defaults a miss is complete in the ledger but incomplete to the
+        exporter, which then refuses the whole sampled run.
+        """
         _cache_metric(decision)
         self._audit.append(
             tenant_id=request.tenant_id,
             event_type="cache.lookup",
             actor_type="agent",
             actor_id=request.agent_id,
-            payload={"run_id": request.run_id, "decision": decision, **facts},
+            payload=_cache_payload(request, decision, facts),
         )
 
     def _cached(

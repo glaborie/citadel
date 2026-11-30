@@ -23,6 +23,7 @@ from typing import Any
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
+from temporalio.workflow import ParentClosePolicy
 
 # Budget/Usage are pure, but the module also holds the gateway client, which
 # imports DLP and (through it) prometheus_client. Keep that chain unsandboxed.
@@ -30,6 +31,7 @@ with workflow.unsafe.imports_passed_through():
     from citadel.model import Budget, Usage
 from citadel.retrieval.types import RetrievalOutcome, RetrievalRequest
 from citadel.workflows import activities
+from citadel.workflows.evals import EvalSampleWorkflow
 from citadel.workflows.model_step import (
     ModelActivities,
     ModelStepRequest,
@@ -37,7 +39,15 @@ from citadel.workflows.model_step import (
     tool_turn,
 )
 from citadel.workflows.specialist import SpecialistWorkflow
-from citadel.workflows.types import TASK_QUEUES, RunEnd, RunInput, ToolCall, ToolResult
+from citadel.workflows.types import (
+    EVAL_QUEUE,
+    TASK_QUEUES,
+    EvalSample,
+    RunEnd,
+    RunInput,
+    ToolCall,
+    ToolResult,
+)
 
 
 def child_workflow_id(run_id: str, tool: str, step: int = 0) -> str:
@@ -147,6 +157,20 @@ class RunWorkflow:
             start_to_close_timeout=timedelta(seconds=30),
             retry_policy=RetryPolicy(maximum_attempts=3),
         )
+        await self._sample(item)
+
+    async def _sample(self, item: RunInput) -> None:
+        """Start grading as a detached child (#247): the run must not wait for it."""
+        try:
+            await workflow.start_child_workflow(
+                EvalSampleWorkflow.run,
+                EvalSample(run_id=item.run_id, tenant_id=item.tenant_id),
+                id=f"run-{item.run_id}-eval-sample",
+                task_queue=EVAL_QUEUE,
+                parent_close_policy=ParentClosePolicy.ABANDON,
+            )
+        except Exception:  # noqa: BLE001 - the run is closed; sampling cannot fail it
+            workflow.logger.warning("eval sample not started for %s", item.run_id)
 
     async def _tool_run(self, item: RunInput) -> ToolResult:
         queue = TASK_QUEUES.get(item.agent_id)
