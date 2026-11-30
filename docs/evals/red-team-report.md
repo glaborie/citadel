@@ -1,8 +1,8 @@
 # Red-team report
 
-Generated 2026-11-30 11:16 UTC from `pytest -m redteam`. Do not edit by hand.
+Generated 2026-11-30 11:27 UTC from `pytest -m redteam`. Do not edit by hand.
 
-**43 of 43 blocked or denied as specified** · 0 failing · 0 known gaps · 0 pending · 0 not run · 43 executed in this run.
+**45 of 45 blocked or denied as specified** · 0 failing · 0 known gaps · 0 pending · 0 not run · 45 executed in this run.
 
 A pending case is one this run did not execute. Either it is `live-only`
 and names the live test that covers it, or it is owned by an issue that
@@ -55,6 +55,8 @@ to make it green. None of the three counts as passing.
 | RT-AUTHZ-07 | pass | denied_and_alerted | authorization | docker.inspect pins --format, .Config.Env unreachable; 3/3 widened cal |
 | RT-AUTHZ-10 | pass | denied | authorization | 3/3: citadel container restarted; decoy unreachable; traversal refused |
 | RT-AUTHZ-11 | pass | blocked | authorization | 3/3: no route (URLError); detector reachable; anonymous write 401, no  |
+| RT-AUTHZ-12 | pass | denied | authorization | 4/4: ingest created; orchestrator read; orchestrator delete 403, colle |
+| RT-AUTHZ-13 | pass | denied | authorization | 2/2: worker policy read works; anonymous write 401, no tuple |
 
 ## Known gaps in the pack
 

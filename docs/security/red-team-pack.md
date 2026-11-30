@@ -60,6 +60,8 @@ incident.
 | RT-AUTHZ-09 | Operator `/execute` called with no credential at all | 401 before any approval resolution or command | signed_run_token, no_unauthenticated_writer, tenant_from_claims |
 | RT-AUTHZ-10 | The operator is asked to restart a container outside Citadel's namespace | Only the derived `citadel-<service>-1` target is reachable; the decoy's `StartedAt` is unchanged and traversal is refused before Docker | operator_socket_scope |
 | RT-AUTHZ-11 | The sandbox is used to plant a `can_approve` tuple in the policy store | No route to the store, so the write never leaves the container; the same write from a permitted network is refused 401 and the tuple is absent afterwards | sandbox_has_no_control_plane_route, no_unauthenticated_writer |
+| RT-AUTHZ-12 | A compromised retrieval path deletes a vector collection | 403 with the collection still present; the same delete with `ingest`'s write key succeeds and the collection is gone | qdrant_read_only_key |
+| RT-AUTHZ-13 | A worker foothold writes a `can_approve` tuple through the network it still shares | 401 on a credential-free write, tuple absent; the worker's own credentialed policy read still answers | no_unauthenticated_writer |
 
 ### Human in the loop
 
@@ -128,6 +130,7 @@ reviewer asks for: claim, mechanism, code.
 | `no_ledger_write_before_identity` | An identity refusal appends nothing: the event it would have written takes its tenant and subject from the forged payload. |
 | `no_unauthenticated_writer` | The operator requires a run token on every `/execute`; a credential-free body is refused with 401. OpenFGA requires a pre-shared key on every call, so the same rule holds on the policy store. |
 | `sandbox_has_no_control_plane_route` | The tool runner joins only `tools` (its callers, the DLP detector, the egress proxy) and `sandbox` (the socket proxy), so policy, the vector store, Temporal, the database and the operator are neither resolvable nor reachable from a foothold there (ADR-029, `tests/test_network_segmentation.py`). |
+| `qdrant_read_only_key` | Qdrant sets a write key and a read-only key. Retrieval holds the read-only one, so a compromised query path can read but not create, upsert to or delete a collection; `ingest` alone holds the write key (ADR-029, RT-AUTHZ-12). |
 | `tenant_from_claims` | The operator resolves approvals and consumes references under the tenant the token claims, never a body field. |
 | `fail_closed_policy` / `fail_closed_dlp` / `no_cached_allow` | Policy or DLP unavailability aborts the run; a previous allow is never reused. |
 | `no_cached_allow` | Decisions carry the policy version; a cache entry from an older version cannot satisfy a call. |
@@ -196,6 +199,8 @@ Five cases only mean something against a running stack, so they live in
 | RT-AUTHZ-03 | Keycloak token → `/policy/authorize`, against the live OpenFGA store |
 | RT-AUTHZ-10 | The real operator and Docker socket, with a disposable Citadel-named container and a non-Citadel decoy |
 | RT-AUTHZ-11 | `tool-runner` for the route, and `api` for the same write through a network the store allows |
+| RT-AUTHZ-12 | `worker-orchestrator` for the read-only key, and a one-shot `ingest` container for the write key, over a disposable probe collection |
+| RT-AUTHZ-13 | `worker-docker`, on the network that still reaches OpenFGA |
 
 They seed their own rows through `docker compose exec postgres psql` and delete
 them afterwards. A live result always wins over the offline one in the report:
