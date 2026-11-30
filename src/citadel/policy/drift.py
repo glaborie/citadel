@@ -43,7 +43,7 @@ from openfga_sdk.client.models import ClientTuple
 
 from citadel.net import open_url
 from citadel.policy import PolicyError, bootstrap
-from citadel.policy.openfga import resolve_store_id
+from citadel.policy.openfga import auth_headers, resolve_store_id
 
 TupleKey = tuple[str, str, str]
 USAGE: Final = "usage: python -m citadel.policy.drift"
@@ -153,7 +153,8 @@ def model_problems(committed: dict[str, Any], loaded: dict[str, Any]) -> tuple[s
 def latest_model(api_url: str, store_id: str) -> dict[str, Any]:
     """The model the store enforces: the newest one it holds."""
     url = f"{api_url}/stores/{store_id}/authorization-models?page_size=1"
-    with open_url(urllib.request.Request(url), timeout=REQUEST_TIMEOUT_SECONDS) as response:
+    request = urllib.request.Request(url, headers=auth_headers())
+    with open_url(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
         page: dict[str, Any] = json.loads(response.read())
     models = page.get("authorization_models") or []
     if not models:

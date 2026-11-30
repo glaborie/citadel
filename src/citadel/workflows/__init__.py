@@ -69,7 +69,12 @@ def activities_for(
         )
         retrieval = RetrievalActivities(
             audit=audit,
-            client=QdrantClient(url=os.environ.get("CITADEL_QDRANT_URL", "http://qdrant:6333")),
+            client=QdrantClient(
+                url=os.environ.get("CITADEL_QDRANT_URL", "http://qdrant:6333"),
+                # The orchestrator only reads, so it carries the read-only key
+                # (#238): a foothold here cannot create or delete a collection.
+                api_key=optional_secret("CITADEL_QDRANT_API_KEY") or None,
+            ),
             embedder=embedder,
             reranker=TeiReranker(os.environ.get("CITADEL_RERANKER_URL", "")),
             analyzer_url=os.environ.get("CITADEL_DLP_URL", "http://presidio:3000"),

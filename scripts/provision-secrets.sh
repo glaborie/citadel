@@ -26,6 +26,19 @@ write() {
     chmod 0644 "$dir/$name"
 }
 
+# An internal key nobody should have to type. SOPS may supply it; otherwise keep
+# the first generated value, so a `make up` does not rotate a key out from under
+# a service that read the old one at start-up.
+keep_or_generate() {
+    local name="$1" var="$2"
+    if [ -n "${!var:-}" ]; then
+        printf '%s' "${!var}" > "$dir/$name"
+    elif [ ! -s "$dir/$name" ]; then
+        openssl rand -hex 32 > "$dir/$name"
+    fi
+    chmod 0644 "$dir/$name"
+}
+
 write db_dsn CITADEL_DB_DSN
 write run_token_private_key CITADEL_RUN_TOKEN_PRIVATE_KEY
 write console_session_key CITADEL_CONSOLE_SESSION_KEY
@@ -39,6 +52,20 @@ write omniroute_api_key_secret OMNIROUTE_API_KEY_SECRET
 write omniroute_storage_encryption_key OMNIROUTE_STORAGE_ENCRYPTION_KEY
 write omniroute_admin_password OMNIROUTE_ADMIN_PASSWORD
 write omniroute_api_key OMNIROUTE_API_KEY
+
+# The control-plane stores authenticate their callers (#238).
+keep_or_generate openfga_api_token OPENFGA_API_TOKEN
+keep_or_generate qdrant_api_key QDRANT_API_KEY
+keep_or_generate qdrant_read_only_key QDRANT_READ_ONLY_API_KEY
+
+# OpenFGA's image is distroless, so the server cannot export the key from a file
+# at start-up; it reads /etc/openfga/config.yaml instead. Derived from the token
+# above rather than stored twice: one value to rotate.
+{
+    printf 'authn:\n  method: preshared\n  preshared:\n    keys:\n'
+    printf '      - "%s"\n' "$(cat "$dir/openfga_api_token")"
+} > "$dir/openfga_config"
+chmod 0644 "$dir/openfga_config"
 
 # The scrape token is infrastructure-local. SOPS may supply one; otherwise keep
 # the first generated value, so a `make up` does not rotate it away from a

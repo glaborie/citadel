@@ -29,7 +29,7 @@ from openfga_sdk.sync import OpenFgaClient
 from citadel.env import secret
 from citadel.net import open_url
 from citadel.policy import PolicyError, load_catalog
-from citadel.policy.openfga import configuration, resolve_store_id
+from citadel.policy.openfga import auth_headers, configuration, resolve_store_id
 
 MODEL_PATH = Path(os.environ.get("CITADEL_POLICY_MODEL", "/app/policy/model.json"))
 
@@ -147,7 +147,7 @@ def existing_tuples(api_url: str, store_id: str) -> set[tuple[str, str, str]]:
         req = urllib.request.Request(
             f"{api_url}/stores/{store_id}/read",
             data=json.dumps(body).encode(),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", **auth_headers()},
             method="POST",
         )
         with open_url(req, timeout=20) as r:

@@ -1,13 +1,21 @@
-"""OpenFGA client construction and store resolution."""
+"""OpenFGA client construction and store resolution.
+
+The server runs with `authn.method: preshared` (#238), so every caller has to
+present the key. It reaches the process through `citadel.env.secret()`, which
+means a mounted file rather than `Config.Env`.
+"""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Final
 
 from openfga_sdk.client.models import ClientCheckRequest
 from openfga_sdk.sync import OpenFgaClient
 
+from citadel.env import bearer_header
 from citadel.policy import PolicyError
+
+TOKEN_ENV: Final = "CITADEL_OPENFGA_API_TOKEN"
 
 
 class OpenFgaChecker:
@@ -30,10 +38,20 @@ class OpenFgaChecker:
         return bool(response.allowed)
 
 
+def auth_headers() -> dict[str, str]:
+    """The bearer header that satisfies the server's pre-shared check.
+
+    The SDK and the two raw `/read` and `/authorization-models` calls use the
+    same header, so a caller cannot authenticate through one path and not the
+    other.
+    """
+    return bearer_header(TOKEN_ENV)
+
+
 def configuration(api_url: str, store_id: str | None = None) -> Any:
     from openfga_sdk.client.configuration import ClientConfiguration
 
-    return ClientConfiguration(api_url=api_url, store_id=store_id)
+    return ClientConfiguration(api_url=api_url, store_id=store_id, headers=auth_headers())
 
 
 def resolve_store_id(api_url: str, store_name: str) -> str:

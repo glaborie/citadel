@@ -29,3 +29,13 @@ def optional_secret(name: str) -> str:
         return secret(name)
     except KeyError:
         return ""
+
+
+def bearer_header(name: str) -> dict[str, str]:
+    """A mounted token as a bearer `Authorization` header, or no header.
+
+    The empty case belongs here with the loader: a caller that forgot it would
+    send `Bearer ` and turn a missing key into a 401 that reads like a wrong one.
+    """
+    token = optional_secret(name)
+    return {"Authorization": f"Bearer {token}"} if token else {}
