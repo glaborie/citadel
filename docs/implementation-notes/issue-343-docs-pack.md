@@ -45,14 +45,40 @@ a temporary non-acting copy of the pack outside the repository produced `miss`
 then `exact`. The pack is now in the repository, so that probe is a shipped path
 rather than a scratch copy.
 
+## Live drill (2026-11-30, branch image on the running stack)
+
+Method: built `citadel-app:0.1.0` from this branch, recreated only `api` and
+`worker-orchestrator`, and mounted a temporary pin from outside the repository
+(`CITADEL_MODEL_ALIASES` -> `/run/pin/model_aliases.json`, via a compose
+override) mapping `fast` to `openrouter/anthropic/claude-haiku-5.5` with
+`reports: anthropic/claude-haiku-5.5`. The shipped alias map was not changed.
+Two identical `docs` task runs were then submitted through `POST /runs` with
+`prompt_pack_version=docs-1.0.0` and alias `fast`.
+
+| Run | `cache.lookup` | Partition | `model.call` | Cost | `run.end` |
+|---|---|---|---|---|---|
+| `352479d1-ffc8-4d9d-b48e-a921fb62d107` | `miss` | `sha256:c41729c4…` | `answered anthropic/claude-haiku-5.5` | $0.00025245 | completed |
+| `5648f54a-1b97-4d42-b954-d8b165086f86` | `exact`, score 1.0 | `sha256:c41729c4…` | none | — | completed |
+
+Both `run.end` answers are 798 characters and byte-identical; the second run
+spent no model call. Retrieval answered 0 chunks for the question, so the cached
+text is the pack's documented "no evidence" answer: the row is a DLP-passed
+first-step answer that names a gap instead of inventing a source. That is what
+the cache stores - the pack's reply, not a curated fact - and the second run
+proves it is served with the gateway untouched.
+
+After the drill the temporary pin was removed and `api` / `worker-orchestrator`
+were recreated from an `origin/master` build, so the host carries no uncommitted
+pin and no branch-only image.
+
 ## What this does not claim
 
 - The stock deployment still caches nothing: `CITADEL_MODEL` defaults to a combo
   (`auto/best-fast`), which reports `model: "auto"` and is uncacheable (#338).
   Caching is opt-in through `CITADEL_MODEL_ALIASES`, and the operator owns
   failover once they pin.
-- No live run through the stack is recorded here. The cache path is proven by the
-  unit tests above; a live `docs` run with a pinned alias is the natural live
-  drill when the v0.3 exit review runs one.
+- The live drill above is one run pair on a local stack with a temporary pin. It
+  proves the path, not the cache's hit rate or a calibrated threshold; the
+  similarity default is still uncalibrated against a labelled paraphrase set.
 - The red-team pack is unchanged. RT-CACHE cases still exercise the cache with a
   non-acting pack; `docs` simply makes that shape a thing the deployment ships.
