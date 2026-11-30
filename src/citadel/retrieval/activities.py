@@ -16,12 +16,12 @@ from temporalio import activity
 
 from citadel import dlp
 from citadel.audit import AuditLedger
+from citadel.entitlements import Entitlements
 from citadel.research.labels import external_flags, label_untrusted
 from citadel.retrieval.embed import Embedder
 from citadel.retrieval.errors import QueryRefused, RetrievalUnavailable
 from citadel.retrieval.ingest import collection_name
 from citadel.retrieval.query import (
-    Entitlements,
     Results,
     RetrievedChunk,
     SearchRequest,
@@ -56,10 +56,12 @@ def _sources(citations: Sequence[Mapping[str, Any]]) -> str:
 
 
 def _entitlements(request: RetrievalRequest) -> Entitlements:
-    """The caller's tag set when it named one, else the tenant's own set."""
-    if request.entitlements:
-        return Entitlements(tags=tuple(sorted(set(request.entitlements))))
-    return Entitlements.for_tenant(request.tenant_id)
+    """The run's tag set when it named one, else the tenant's own set.
+
+    The same rule builds the cache key (`ModelActivities._cache_key`), so the
+    filter and the partition cannot disagree about what this run may see.
+    """
+    return Entitlements.for_run(request.entitlements, request.tenant_id)
 
 
 class RetrievalActivities:

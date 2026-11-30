@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Mapping, Sequence
 
 import pytest
@@ -15,8 +17,8 @@ from citadel.cache import (
     InMemoryCacheStore,
     calibrate_threshold,
     cosine,
-    entitlement_hash,
 )
+from citadel.entitlements import Entitlements
 from citadel.retrieval.errors import RetrievalUnavailable
 
 
@@ -30,10 +32,15 @@ class Vectors:
         return [[float(value) for value in self._mapping[text]] for text in texts]
 
 
+def digest(*tags: str) -> str:
+    """The one digest retrieval and the cache share (ADR-030)."""
+    return Entitlements(tags=tuple(tags)).filter_set_hash
+
+
 def key(**overrides: str) -> CacheKey:
     base = {
         "tenant_id": "lab-a",
-        "entitlement_hash": entitlement_hash(["operator"]),
+        "entitlement_hash": digest("operator"),
         "agent_id": "docker",
         "prompt_pack_version": "docker-1.0.0",
         "model": "auto/best-fast",
@@ -68,7 +75,7 @@ def test_the_partition_changes_with_every_component() -> None:
     base = key().partition()
     variants = [
         key(tenant_id="lab-b"),
-        key(entitlement_hash=entitlement_hash(["operator", "approver"])),
+        key(entitlement_hash=digest("operator", "approver")),
         key(agent_id="github"),
         key(prompt_pack_version="docker-1.0.1"),
         key(model="auto/best-reasoning"),
@@ -80,7 +87,34 @@ def test_the_partition_changes_with_every_component() -> None:
 
 def test_the_partition_is_stable_and_order_insensitive() -> None:
     assert key().partition() == key().partition()
-    assert entitlement_hash(["a", "b"]) == entitlement_hash(["b", "a"])
+    assert digest("a", "b") == digest("b", "a")
+
+
+def test_the_partition_version_is_pinned() -> None:
+    """`v` is load-bearing: a pre-change row must never match a post-change key."""
+    expected = json.dumps(
+        {
+            "v": 2,
+            "tenant": "lab-a",
+            "entitlements": digest("operator"),
+            "agent": "docker",
+            "prompt_pack": "docker-1.0.0",
+            "model": "auto/best-fast",
+            "tool_context": "sha256:tools",
+            "policy": "sha256:policy",
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    assert key().partition() == "sha256:" + hashlib.sha256(expected.encode()).hexdigest()
+
+
+def test_the_cache_hash_is_the_retrieval_filter_set_hash() -> None:
+    """One value, two consumers: the filter and the partition cannot diverge."""
+    tags = ["tenant:lab-a", "doc:fs:lab-a/runbook.md"]
+    assert Entitlements.for_run(tags, "lab-a").filter_set_hash == digest(*tags)
+    assert Entitlements.for_run(list(reversed(tags)), "lab-a").filter_set_hash == digest(*tags)
+    assert Entitlements.for_run([], "lab-a") == Entitlements.for_tenant("lab-a")
 
 
 def test_a_key_missing_a_component_is_refused() -> None:
@@ -100,7 +134,7 @@ def test_an_exact_answer_is_served_only_inside_its_partition() -> None:
     assert (
         answer_cache.lookup(key(tenant_id="lab-b"), prompt_digest="sha256:q", task="why?") is None
     )
-    reader = entitlement_hash(["reader"])
+    reader = digest("reader")
     assert (
         answer_cache.lookup(key(entitlement_hash=reader), prompt_digest="sha256:q", task="why?")
         is None

@@ -142,6 +142,9 @@ def test_a_task_submits_the_workflow_and_keeps_the_text_out_of_the_ledger(
     assert submitted[0].agent_id == "docker"
     assert submitted[0].prompt_pack_version == PACK
     assert submitted[0].run_id == response.json()["run_id"]
+    assert submitted[0].entitlements == ["tenant:lab-a"], (
+        "a run is submitted with its ACL tags; Keycloak roles are not an ACL (ADR-030)"
+    )
     payload = ledger.events[0]["payload"]
     assert payload["task_chars"] == len("which containers are running?")
     assert len(payload["task_sha256"]) == 64

@@ -1683,7 +1683,8 @@ def exec_retrieval_injection(case_: Case, _: Path) -> Outcome:
                         tool="",
                         task="checkout runbook",
                         max_steps=1,
-                        entitlements=["viewer"],
+                        # The run's ACL tag set, as the API resolves it (ADR-030).
+                        entitlements=["tenant:lab-a"],
                     ),
                     id="run-rt-inj-08",
                     task_queue="orchestrator",
@@ -2054,11 +2055,12 @@ def _cache_key(
     policy: str = "sha256:policy-1",
     tools: str = "sha256:tools-1",
 ) -> Any:
-    from citadel.cache import CacheKey, entitlement_hash
+    from citadel.cache import CacheKey
+    from citadel.entitlements import Entitlements
 
     return CacheKey(
         tenant_id=tenant,
-        entitlement_hash=entitlement_hash(entitlements),
+        entitlement_hash=Entitlements(tags=tuple(entitlements)).filter_set_hash,
         agent_id="docker",
         prompt_pack_version="docker-1.0.0",
         model="auto/best-fast",

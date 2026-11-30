@@ -27,6 +27,7 @@ from citadel import __version__, dlp, metrics, telemetry, tool_outputs
 from citadel.approval_requests import close_request
 from citadel.audit import AuditLedger
 from citadel.db import tenant_connection
+from citadel.entitlements import Entitlements
 from citadel.env import secret
 from citadel.hashing import arguments_hash
 from citadel.identity import (
@@ -47,6 +48,7 @@ from citadel.policy import (
 )
 from citadel.policy.openfga import build_checker
 from citadel.ratelimit import RunBudget, approvals_per_minute, runs_per_minute
+from citadel.retrieval.errors import QueryRefused
 from citadel.runs import PostgresRunStore
 from citadel.skills import SkillPack, SkillPackError, SkillPackMissing, load_pack
 from citadel.workflows.orchestrator import RunWorkflow
@@ -419,6 +421,14 @@ def create_app(
             inputs={**trace_inputs, "task": body.task or ""},
         )
         if body.task:
+            # The run's ACL tag set, resolved once at ingress (ADR-030). Roles are
+            # not an ACL: partitioning on them described a set retrieval never used.
+            try:
+                entitlements = list(Entitlements.for_tenant(principal.tenant_id).tags)
+            except QueryRefused as exc:
+                raise HTTPException(
+                    status_code=503, detail=f"entitlements could not be resolved: {exc}"
+                ) from exc
             try:
                 await start_run(
                     RunInput(
@@ -430,7 +440,7 @@ def create_app(
                         task=body.task,
                         model_alias=body.model_alias,
                         prompt_pack_version=body.prompt_pack_version,
-                        entitlements=sorted(principal.roles),
+                        entitlements=entitlements,
                         run_token=token,
                     )
                 )
