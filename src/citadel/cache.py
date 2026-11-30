@@ -59,6 +59,9 @@ class CacheKey:
     model_version: str
     tool_context_version: str
     policy_version: str
+    # The OpenFGA model the store enforces, so a schema rewrite that leaves
+    # `policy/model.json` untouched still rotates the partition (ADR-030).
+    authorization_model_id: str
     # What the run asked for and what a stored row reports beside the model.
     # Provenance, not a partition component: the resolved model decides reuse.
     model_alias: str = ""
@@ -72,6 +75,7 @@ class CacheKey:
             "model_version",
             "tool_context_version",
             "policy_version",
+            "authorization_model_id",
         )
         missing = [name for name in required if not getattr(self, name)]
         if missing:
@@ -80,9 +84,9 @@ class CacheKey:
     def partition(self) -> str:
         material = json.dumps(
             {
-                # v3: phase 2 replaced the alias with the resolved model id, so
-                # no v2 row can match a key built here (ADR-030 decision 6).
-                "v": 3,
+                # v4: phase 3 added the enforcing OpenFGA model id, so no v3
+                # row can match a key built here (ADR-030 decision 6).
+                "v": 4,
                 "tenant": self.tenant_id,
                 "entitlements": self.entitlement_hash,
                 "agent": self.agent_id,
@@ -90,6 +94,7 @@ class CacheKey:
                 "model_version": self.model_version,
                 "tool_context": self.tool_context_version,
                 "policy": self.policy_version,
+                "authz_model": self.authorization_model_id,
             },
             sort_keys=True,
             separators=(",", ":"),

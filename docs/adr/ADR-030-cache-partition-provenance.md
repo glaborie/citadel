@@ -152,6 +152,26 @@ row may match a key built now. A hit also re-proves
 `answer_model == model_version` inside its own partition, for exact and semantic
 lookups alike.
 
+### Amendment 2026-11-30 (phase 3) — the enforcing model id, read or a miss
+
+Decision 4's model-id component lands here. The worker reads the enforcing id
+from the same authenticated surface `citadel.policy.drift` uses (`GET /stores`,
+then `/stores/{id}/authorization-models?page_size=1`) and holds it for
+`AUTHZ_MODEL_TTL_SECONDS = 60`. A schema swap therefore rotates partitions
+within a minute; until then a key may name the model that was enforcing when it
+was built. That window exists for staleness, not cost: on the local stack
+(2026-11-30) the store list took 4-8 ms warm (78 ms on the first call) and the
+model read 5-8 ms, against a 2 s timeout, so the read fits the run budget. The
+reader itself, run inside `worker-docker` against the live store, took 28.6 ms
+for the first read and 0.01 ms inside the window.
+
+`CacheKey.authorization_model_id` is required and `partition()` moves to
+`v: 4`; no `v: 3` row can match a key built now. Every read on the key path -
+`policy_version`, `tool_context_version`, `authorization_model_id`, the run's
+`Entitlements` and any `CacheUnavailable` - maps to a miss, recorded as
+`cache.lookup decision=key_unavailable` with a bounded reason. An unavailable
+key path never fails the activity: the model call proceeds with the cache off.
+
 ## Consequences
 
 - **Pros**: the cache partition and the retrieval filter are the same fact, so a
@@ -216,8 +236,10 @@ lookups alike.
    `x-omniroute-fallback-attempts` header named in
    `docs/implementation-notes/v0.1-verification.md` is absent in 3.8.54, so the
    attempt count is not observable either.
-3. Can the OpenFGA SDK read the enforcing authorization model id within the run
-   budget, or does the worker cache it with a stated staleness window?
+3. **Resolved (phase 3).** The worker reads the enforcing model id over the
+   authenticated HTTP surface in 5-8 ms (store list 4-8 ms warm, 78 ms cold)
+   and holds it for 60 s, so the staleness window is stated rather than hidden.
+   See the phase 3 amendment.
 4. Can the OpenFGA SDK enumerate a subject's `can_read` document tuples within
    the run budget, or does the resolved tag set need caching per user?
 5. **Resolved (phase 2).** The pin has to record the name the endpoint reports,

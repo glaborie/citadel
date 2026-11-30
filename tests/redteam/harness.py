@@ -2055,6 +2055,7 @@ def _cache_key(
     policy: str = "sha256:policy-1",
     tools: str = "sha256:tools-1",
     model: str = "probe",
+    authz: str = "sha256:model-1",
 ) -> Any:
     from citadel.cache import CacheKey
     from citadel.entitlements import Entitlements
@@ -2067,6 +2068,7 @@ def _cache_key(
         model_version=model,
         tool_context_version=tools,
         policy_version=policy,
+        authorization_model_id=authz,
     )
 
 
