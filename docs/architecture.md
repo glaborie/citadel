@@ -133,8 +133,9 @@ Failure policy: DLP detector unavailable, a detector answer the reader cannot pa
 - **Docker specialist** — read-only host inspection; `restart_service` only as a T1 write.
 - **GitHub specialist** — read repository/docs; `open_remediation_pr` only as a T1 write.
 - **Researcher** — `search_web` and `fetch_page` only; produces cited findings and recommendations, never executes infrastructure actions.
+- **Documentation specialist** — answers from the tenant's retrieved corpus and has no tool at all. It is the one pack that declares `requires_tool: false`, so its first reply is an answer and the only first step the answer cache may store (#343). It has no worker: a tool request from it denies as `delegation.unknown_agent`.
 
-Each specialist is a child workflow with its own versioned `SKILL.md` pack. Skills are documentation with progressive disclosure — an index first, full text on demand. They cannot declare tools, widen allowlists or override policy. Tool permissions live in OpenFGA and manifests.
+Each acting specialist is a child workflow with its own versioned `SKILL.md` pack; the documentation specialist answers on the orchestrator's model loop. Skills are documentation with progressive disclosure — an index first, full text on demand. They cannot declare tools, widen allowlists or override policy. Tool permissions live in OpenFGA and manifests.
 
 The same holds for tool *metadata* from outside the catalog. A registry entry - an MCP server's `tools/list`, today the only such source - is data, not instruction: the name must already exist in the catalog, every field must be one this codebase knows, and the description's digest must match a reviewed pin in `description_pins.json`. A refusal is written to the ledger with the digest and never with the description, because an append-only log is not a place to copy attacker prose into. And the manifest the model sees carries no description field at all, so a description that passes review is still never obeyed - `citadel.tools.registration`, pinned by RT-INJ-06.
 

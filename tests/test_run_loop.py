@@ -125,6 +125,7 @@ async def run_task(
     tool_status: str = "executed",
     tool_flags: dict[str, list[str]] | None = None,
     started: list[str] | None = None,
+    agent_id: str = "docker",
 ) -> tuple[ToolResult, list[ModelStepRequest], list[ToolCall], list[RunEnd]]:
     """Model step answers are taken in order; the last one repeats."""
     seen_requests: list[ModelStepRequest] = []
@@ -191,7 +192,10 @@ async def run_task(
             ),
         ):
             handle = await env.client.start_workflow(
-                RunWorkflow.run, task_input(), id="run-loop-1", task_queue=QUEUE
+                RunWorkflow.run,
+                task_input(agent_id=agent_id),
+                id="run-loop-1",
+                task_queue=QUEUE,
             )
             result: ToolResult = await handle.result()
             if started is not None:
@@ -414,6 +418,16 @@ def test_an_unexpected_activity_failure_still_writes_run_end() -> None:
     assert len(ends) == 1
     assert ends[0].outcome == "failed"
     assert ends[0].safety_flags == ["workflow_error"]
+
+
+def test_a_tool_request_from_the_documentation_agent_denies_without_a_worker() -> None:
+    """The docs pack has no tools and no specialist worker: a request denies, not parks."""
+    result, requests, calls, ends = asyncio.run(run_task([wants()], agent_id="docs"))
+
+    assert (result.status, result.rule_id) == ("denied", "delegation.unknown_agent")
+    assert calls == [], "nothing may reach a specialist that does not exist"
+    assert len(requests) == 1
+    assert ends[0].outcome == "denied"
 
 
 def test_a_gateway_outage_fails_the_run() -> None:
