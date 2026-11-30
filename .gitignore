@@ -37,3 +37,4 @@ secrets/*
 mlflow.db
 .cybedefend/config.json
 .windsurfrules
+.cybedefend/
