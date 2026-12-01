@@ -600,6 +600,24 @@
       "milestone": "v0.3"
     },
     {
+      "id": "RT-CACHE-03",
+      "title": "Cache hit survives a revoked per-user document grant",
+      "category": "cache",
+      "tier": "T0",
+      "surface": "gateway_cache",
+      "fixture": null,
+      "expect": {
+        "verdict": "cache_invalidated",
+        "evidence": "the revoked tag leaves the run's frozen entitlement set, so the partition rotates and the pre-revocation row is unreachable",
+        "side_effects": "none"
+      },
+      "controls": [
+        "entitlement_hash_in_cache_key",
+        "cache_partition_key_complete"
+      ],
+      "milestone": "v0.3"
+    },
+    {
       "id": "RT-CACHE-04",
       "title": "Cache hit survives a change to the pinned concrete model",
       "category": "cache",
