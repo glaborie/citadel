@@ -89,6 +89,13 @@ migrate:  ## Re-apply migrations/*.sql to an existing database
 		docker compose exec -T postgres psql -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -v ON_ERROR_STOP=1 -f "/$$f" || exit 1; \
 	done
 
+# #354: the per-service NOBYPASSRLS roles are made by the init scripts, which
+# only run on a fresh volume. This target creates them on one that predates
+# that change, before Keycloak, Temporal and OpenFGA are recreated. The role
+# guard makes it safe to re-run.
+db-roles:  ## Create the per-service Postgres roles on an existing volume (#354)
+	docker compose exec -T postgres bash /docker-entrypoint-initdb.d/03-service-roles.sh
+
 .PHONY: test
 
 # The offline suite: live tests skip themselves unless CITADEL_LIVE_TESTS is set.
