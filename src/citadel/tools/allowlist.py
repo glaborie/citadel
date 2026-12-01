@@ -21,6 +21,14 @@ _FLAG_WITH_VALUE = re.compile(r"^(?P<flag>--?[A-Za-z0-9-]+)=(?P<value>.*)$")
 # permitted only as the value of --stars and only as comparator plus digits, so
 # `<` and `>` stay refused everywhere else (no redirection, no second command).
 _NUMERIC_FILTER = re.compile(r"^[<>]=?\d{1,9}$")
+# The compare endpoint names a git range, and the range separator is `...`.
+# That `..` is syntax, not a filesystem escape, so it is allowed only in a token
+# that has the fixed compare shape - one `repos/<owner>/<repo>/compare/` prefix
+# and dot-free segments around it - and only for `gh api` (issue #90). The shape
+# is parsed, not matched by one nested expression: a single regex over an
+# attacker-length token is the polynomial-ReDoS shape CodeQL flags.
+_SEGMENT = re.compile(r"^[A-Za-z0-9_.-]+$")
+_REF = re.compile(r"^[A-Za-z0-9_.:/-]+$")
 # Flags whose value is written by the operator rather than supplied by a caller:
 # a PR body travels as a file, so the argv can name an absolute path without a
 # caller ever naming one. Only the flags in this set get that allowance, and the
@@ -92,6 +100,47 @@ def _is_star_filter(tokens: Sequence[str], index: int) -> bool:
     )
 
 
+def _is_repo_segment(value: str) -> bool:
+    return bool(_SEGMENT.match(value)) and ".." not in value
+
+
+def _is_range(basehead: str) -> bool:
+    base, separator, head = basehead.partition("...")
+    if not separator or ".." in base or ".." in head:
+        return False
+    return bool(_REF.match(base) and _REF.match(head))
+
+
+def _is_compare_range(tokens: Sequence[str], index: int) -> bool:
+    """Whether this token is the one `BASE...HEAD` range git syntax needs."""
+    if tuple(tokens[:2]) != ("gh", "api"):
+        return False
+    try:
+        prefix, owner, repo, compare, basehead = tokens[index].split("/", 4)
+    except ValueError:
+        return False
+    if prefix != "repos" or compare != "compare":
+        return False
+    return _is_repo_segment(owner) and _is_repo_segment(repo) and _is_range(basehead)
+
+
+def _step(tokens: Sequence[str], index: int) -> int:
+    """Validate the token at `index`; return how many tokens it spans."""
+    token = tokens[index]
+    if not isinstance(token, str):
+        raise CommandDenied(f"non-string token at position {index}")
+    if token in _SYSTEM_PATH_FLAGS:
+        return _check_operator_path(tokens, index)
+    if _is_star_filter(tokens, index):
+        return 1
+    if _FORBIDDEN.search(token):
+        raise CommandDenied(f"shell metacharacter in argument {index}")
+    # The fixed compare shape keeps this `..` out of any path a file command reads.
+    if (token.startswith("/") or ".." in token) and not _is_compare_range(tokens, index):
+        raise CommandDenied(f"path traversal or absolute path in argument {index}")
+    return 1
+
+
 def _check_tokens(tokens: Sequence[str]) -> None:
     """Reject what cannot be a single argv token, without repeating it back.
 
@@ -103,20 +152,7 @@ def _check_tokens(tokens: Sequence[str]) -> None:
         raise CommandDenied("empty command")
     index = 0
     while index < len(tokens):
-        token = tokens[index]
-        if not isinstance(token, str):
-            raise CommandDenied(f"non-string token at position {index}")
-        if token in _SYSTEM_PATH_FLAGS:
-            index += _check_operator_path(tokens, index)
-            continue
-        if _is_star_filter(tokens, index):
-            index += 1
-            continue
-        if _FORBIDDEN.search(token):
-            raise CommandDenied(f"shell metacharacter in argument {index}")
-        if token.startswith("/") or ".." in token:
-            raise CommandDenied(f"path traversal or absolute path in argument {index}")
-        index += 1
+        index += _step(tokens, index)
 
 
 def _matches(entry: AllowedCommand, tokens: Sequence[str]) -> bool:

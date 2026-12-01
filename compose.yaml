@@ -89,6 +89,41 @@ services:
     networks:
       - internal
 
+  # `docker-entrypoint-initdb.d` runs only on an empty PGDATA, so a volume created
+  # before #354 keeps no keycloak/openfga/temporal role and the three services
+  # fail to log in (#392). This re-runs the role script on every start; it is
+  # idempotent, and it is the only non-`postgres` service that logs in as the
+  # superuser, because creating a role needs one. One-shot: it exits before
+  # anything else starts.
+  postgres-roles:
+    image: postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+    <<: *infra
+    pids_limit: 128
+    # Bypass the image entrypoint: it would try to initdb or start a server.
+    entrypoint: ["/bin/bash", "/docker-entrypoint-initdb.d/03-service-roles.sh"]
+    environment:
+      PGHOST: postgres
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_DB: ${POSTGRES_DB}
+      PGPASSWORD_FILE: /run/secrets/postgres_password
+      KEYCLOAK_DB_PASSWORD_FILE: /run/secrets/keycloak_db_password
+      TEMPORAL_DB_PASSWORD_FILE: /run/secrets/temporal_db_password
+      OPENFGA_DB_PASSWORD_FILE: /run/secrets/openfga_db_password
+    secrets:
+      - postgres_password
+      - keycloak_db_password
+      - temporal_db_password
+      - openfga_db_password
+    volumes:
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+    logging: *logging
+    networks:
+      - internal
+
   keycloak:
     image: quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
     <<: *infra
@@ -129,6 +164,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      postgres-roles:
+        condition: service_completed_successfully
     healthcheck:
       # Keycloak ships no HTTP client, so probe the management port with bash.
       test:
@@ -170,6 +207,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      postgres-roles:
+        condition: service_completed_successfully
     healthcheck:
       # Temporal binds the container IP, not loopback, so probe by hostname.
       test: ["CMD-SHELL", "temporal operator cluster health --address $$(hostname):7233"]
@@ -226,6 +265,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      postgres-roles:
+        condition: service_completed_successfully
     restart: "no"
     logging: *logging
     networks:
@@ -649,6 +690,8 @@ services:
       OPENFGA_STORE_NAME: ${OPENFGA_STORE_NAME:-citadel}
       KEYCLOAK_ADMIN_URL: http://keycloak:8080
       CITADEL_SKILLS_DIR: /app/skills
+      # The only reader (#245): the value is recorded in the run's input and in
+      # the pending row's `expires_at`, so workers and the console never read it.
       CITADEL_APPROVAL_TTL_SECONDS: ${CITADEL_APPROVAL_TTL_SECONDS:-300}
       CITADEL_RUNS_PER_MINUTE: ${CITADEL_RUNS_PER_MINUTE:-30}  # per-credential ingress budget on POST /runs (#256)
       CITADEL_APPROVALS_PER_MINUTE: ${CITADEL_APPROVALS_PER_MINUTE:-30}  # per-credential budget on POST /approvals (#304)
@@ -700,7 +743,6 @@ services:
       CITADEL_CONSOLE_COOKIE_SECURE: "${CITADEL_CONSOLE_COOKIE_SECURE:-false}"
       CITADEL_API_URL: http://api:8000
       CITADEL_DB_DSN_FILE: /run/secrets/db_dsn
-      CITADEL_APPROVAL_TTL_SECONDS: ${CITADEL_APPROVAL_TTL_SECONDS:-300}
       CITADEL_EXPOSE_API_DOCS: "${CITADEL_EXPOSE_API_DOCS:-false}"  # dev: serve the console schema (unauthenticated)
     secrets:
       - db_dsn
@@ -735,7 +777,6 @@ services:
       CITADEL_DB_DSN_FILE: /run/secrets/db_dsn
       CITADEL_RUN_TOKEN_PUBLIC_KEY: ${CITADEL_RUN_TOKEN_PUBLIC_KEY}
       OPENFGA_STORE_NAME: ${OPENFGA_STORE_NAME:-citadel}
-      CITADEL_APPROVAL_TTL_SECONDS: ${CITADEL_APPROVAL_TTL_SECONDS:-300}
       TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-default}
       MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-http://mlflow:5000}
       MLFLOW_EXPERIMENT_ID: ${MLFLOW_EXPERIMENT_ID:-1}
@@ -829,7 +870,6 @@ services:
       CITADEL_DB_DSN_FILE: /run/secrets/db_dsn
       CITADEL_RUN_TOKEN_PUBLIC_KEY: ${CITADEL_RUN_TOKEN_PUBLIC_KEY}
       OPENFGA_STORE_NAME: ${OPENFGA_STORE_NAME:-citadel}
-      CITADEL_APPROVAL_TTL_SECONDS: ${CITADEL_APPROVAL_TTL_SECONDS:-300}
       TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-default}
       MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-http://mlflow:5000}
       MLFLOW_EXPERIMENT_ID: ${MLFLOW_EXPERIMENT_ID:-1}
@@ -865,7 +905,6 @@ services:
       CITADEL_DB_DSN_FILE: /run/secrets/db_dsn
       CITADEL_RUN_TOKEN_PUBLIC_KEY: ${CITADEL_RUN_TOKEN_PUBLIC_KEY}
       OPENFGA_STORE_NAME: ${OPENFGA_STORE_NAME:-citadel}
-      CITADEL_APPROVAL_TTL_SECONDS: ${CITADEL_APPROVAL_TTL_SECONDS:-300}
       TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-default}
       MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-http://mlflow:5000}
       MLFLOW_EXPERIMENT_ID: ${MLFLOW_EXPERIMENT_ID:-1}
@@ -901,7 +940,6 @@ services:
       CITADEL_DB_DSN_FILE: /run/secrets/db_dsn
       CITADEL_RUN_TOKEN_PUBLIC_KEY: ${CITADEL_RUN_TOKEN_PUBLIC_KEY}
       OPENFGA_STORE_NAME: ${OPENFGA_STORE_NAME:-citadel}
-      CITADEL_APPROVAL_TTL_SECONDS: ${CITADEL_APPROVAL_TTL_SECONDS:-300}
       TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-default}
       MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-http://mlflow:5000}
       MLFLOW_EXPERIMENT_ID: ${MLFLOW_EXPERIMENT_ID:-1}

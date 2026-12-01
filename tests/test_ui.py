@@ -61,6 +61,9 @@ class FakeDB:
                 "pending",
                 "2026-01-01",
                 [],
+                None,
+                None,
+                "2026-01-01 00:05:00+00:00",
             )
         ]
         self.events: list[Any] = [
@@ -91,8 +94,8 @@ class FakeConn:
             return Cursor(self._db.events)
         if statement.startswith("SELECT tool, status, created_at"):
             return Cursor(self._db.calls)
-        if statement.startswith("UPDATE approval_requests SET status = 'expired'"):
-            return Cursor([])
+        # No UPDATE is answered on purpose: the console must never write here, and
+        # an unexpected statement fails the test that reached it (#245).
         raise AssertionError(f"unexpected SQL: {statement}")
 
 
@@ -195,6 +198,23 @@ def test_the_pending_list_shows_the_content_flags(
     assert "untrusted_external" in response.text
 
 
+def test_reading_the_list_decides_nothing(env: tuple[TestClient, FakeDB]) -> None:
+    """#245: expiry follows the workflow's timer, not whoever opened the page.
+
+    The console used to flip a stale row to `expired` inside the GET handler, so
+    the pending count depended on the last reader and a row could be expired by
+    a process whose TTL setting differed from the worker's.
+    """
+    client, db = env
+    _login(client)
+
+    assert client.get("/approvals").status_code == 200
+    assert client.get(f"/approvals/{REQUEST}").status_code == 200
+
+    writes = [statement for statement, _ in db.statements if not statement.startswith("SELECT")]
+    assert writes == [], writes
+
+
 def test_the_detail_view_warns_on_prompt_injection(env: tuple[TestClient, FakeDB]) -> None:
     """ADR-028: the one fact that should make the approver suspicious, where they cannot miss it."""
     client, db = env
@@ -211,6 +231,9 @@ def test_the_detail_view_warns_on_prompt_injection(env: tuple[TestClient, FakeDB
             "pending",
             "2026-01-01",
             ["untrusted_external", "prompt_injection"],
+            None,
+            None,
+            "2026-01-01 00:05:00+00:00",
         )
     ]
     _login(client)
@@ -226,6 +249,66 @@ def test_a_clean_row_shows_no_flags_and_no_warning(env: tuple[TestClient, FakeDB
     response = client.get(f"/approvals/{REQUEST}")
     assert response.status_code == 200
     assert "flagged prompt_injection" not in response.text
+
+
+def test_the_detail_view_renders_the_diff(env: tuple[TestClient, FakeDB]) -> None:
+    """ADR-009: the approver reads the change, not only the arguments naming it."""
+    client, db = env
+    db.request[0] = (
+        REQUEST,
+        RUN,
+        "open_remediation_pr",
+        "github",
+        {"repo": "acme/infra", "base": "main", "head": "fix/oom"},
+        "T1",
+        "policy.tier_requires_approval",
+        "user-alice",
+        "pending",
+        "2026-01-01",
+        [],
+        "--- a/restart-policy.yml\n+++ b/restart-policy.yml\n+restart: always\n",
+        None,
+        "2026-01-01 00:05:00+00:00",
+    )
+    _login(client)
+    response = client.get(f"/approvals/{REQUEST}")
+
+    assert response.status_code == 200
+    assert "<h2>Diff</h2>" in response.text
+    assert "+restart: always" in response.text
+
+
+def test_the_diff_is_escaped(env: tuple[TestClient, FakeDB]) -> None:
+    client, db = env
+    db.request[0] = (
+        *db.request[0][:11],
+        "+<script>alert(1)</script>",
+        None,
+        "2026-01-01 00:05:00+00:00",
+    )
+    _login(client)
+    response = client.get(f"/approvals/{REQUEST}")
+
+    assert "<script>alert(1)</script>" not in response.text
+    assert "&lt;script&gt;" in response.text
+
+
+def test_a_missing_diff_is_stated_not_silently_omitted(env: tuple[TestClient, FakeDB]) -> None:
+    """Acceptance #90: the failure has to be visible to the approver."""
+    client, db = env
+    db.request[0] = (
+        *db.request[0][:10],
+        [],
+        None,
+        "GitHub refused the comparison (gh api exited 127)",
+        "2026-01-01 00:05:00+00:00",
+    )
+    _login(client)
+    response = client.get(f"/approvals/{REQUEST}")
+
+    assert response.status_code == 200
+    assert "The diff could not be produced" in response.text
+    assert "gh api exited 127" in response.text
 
 
 def test_the_run_timeline_renders_the_answer_as_markdown(env: tuple[TestClient, FakeDB]) -> None:

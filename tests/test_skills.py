@@ -23,7 +23,7 @@ AGENTS = ("docker", "github", "researcher", "docs")
 
 # A pack version is bumped by hand when its text changes, so a test that read it from disk
 # would agree with itself. Named here, it fails until the bump is deliberate.
-PACK_VERSIONS = {"docker": "1.1.0", "github": "1.0.0", "researcher": "1.0.0", "docs": "1.0.0"}
+PACK_VERSIONS = {"docker": "1.1.0", "github": "1.1.0", "researcher": "1.1.0", "docs": "1.0.0"}
 
 # `docs` answers from retrieved context, so its first reply is an answer. Every
 # other pack acts, and a plan from one of them is not a result (#343).
@@ -225,6 +225,20 @@ def test_the_lock_never_pins_a_symlink(tmp_path: Path) -> None:
 
     manifest = json.loads((tmp_path / "docker" / "manifest.json").read_text())
     assert "references/shortcuts.md" not in manifest["files"], "the lock pinned a link's target"
+
+
+@pytest.mark.parametrize("agent", ("docker", "github", "researcher"))
+def test_every_acting_pack_leads_with_the_result(agent: str) -> None:
+    """#212: `tr-37821f59` answered correctly and every shortened view hid it.
+
+    The preamble put the container name at character 95 of a 935-character
+    answer, which reads like an agent that did nothing. The prose is advisory -
+    `model.no_tool_call` (#209) is what binds - but a pack that never states the
+    rule cannot even advise it, so each acting index carries both halves.
+    """
+    index = skills.load_pack(agent, directory=ROOT).index
+    assert "Lead with the result" in index
+    assert "is not an answer" in index
 
 
 @pytest.mark.parametrize("agent", ("docker", "github"))

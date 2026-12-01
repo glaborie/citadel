@@ -112,8 +112,15 @@ leaked.
 
 `CITADEL_DB_PASSWORD` is the `citadel_app` role password; `POSTGRES_PASSWORD` is
 the `POSTGRES_USER` superuser password. Both are applied by the Postgres init
-scripts **on a fresh volume only**. On an existing volume, change the role first,
-then the SOPS value:
+scripts **on a fresh volume only**. The one exception is the per-service role
+bootstrap (#354, #392): `docker-entrypoint-initdb.d` runs only on an empty
+`PGDATA`, so `postgres-roles` re-runs `03-service-roles.sh` on every start. That
+re-creates a missing `keycloak`/`openfga`/`temporal` role and moves the
+`public`-schema objects of its database from `POSTGRES_USER` to it, which is what
+a volume created before #354 needs to start at all. It never writes a password
+onto an existing role, so rotation is still the manual step below.
+
+On an existing volume, change the role first, then the SOPS value:
 
 ```bash
 # POSTGRES_USER and POSTGRES_DB default to `citadel`; substitute the real names.

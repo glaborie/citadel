@@ -35,6 +35,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       python: ${{ steps.diff.outputs.python }}
+      dockerfile: ${{ steps.diff.outputs.dockerfile }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,13 +54,41 @@ jobs:
              || [ "$BASE" = "0000000000000000000000000000000000000000" ] \
              || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
             python=true
-          elif git diff --name-only "$BASE"...HEAD | grep -Eq \
-               '^(src|tests|evals|scripts|skills|policy|migrations)/|^(pyproject\.toml|uv\.lock|Makefile|\.python-version)$|^\.github/workflows/ci\.yml$'; then
-            python=true
+            dockerfile=true
           else
-            python=false
+            files=$(git diff --name-only "$BASE"...HEAD)
+            printf '%s\n' "$files" | grep -Eq \
+              '^(src|tests|evals|scripts|skills|policy|migrations)/|^(pyproject\.toml|uv\.lock|Makefile|\.python-version)$|^\.github/workflows/ci\.yml$' \
+              && python=true || python=false
+            # Dockerfile-only changes touch none of the Python above, which is how
+            # the #229 findings merged without a gate. Makefile is in here because
+            # it holds the target this job runs.
+            printf '%s\n' "$files" | grep -Eq \
+              '^(Dockerfile|docker/[^/]+\.Dockerfile|Makefile)$' \
+              && dockerfile=true || dockerfile=false
           fi
           echo "python=$python" >> "$GITHUB_OUTPUT"
+          echo "dockerfile=$dockerfile" >> "$GITHUB_OUTPUT"
+  # The Dockerfile gate. It is its own job because the Python shards above skip a
+  # Dockerfile-only change, and parking the lint inside one of them would mean it
+  # never ran for the change it exists to judge.
+  dockerfile:
+    name: Dockerfile lint
+    needs: [changes]
+    if: needs.changes.outputs.dockerfile == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      # No harden-runner: `docker run` pulls the pinned hadolint image from Docker
+      # Hub, the same reason the Trivy jobs in security.yml have none. The job runs
+      # no repository code beyond the one Makefile target.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The same target `make check` runs, so the digest cannot differ between a
+      # local green and this one.
+      - name: Lint the Dockerfiles
+        run: make dockerfile-lint
+
   lint:
     needs: [changes]
     if: needs.changes.outputs.python == 'true'
@@ -249,7 +278,7 @@ jobs:
         run: uv run python -m citadel.evals --gate
 
   check:
-    needs: [changes, lint, typecheck, test, eval]
+    needs: [changes, dockerfile, lint, typecheck, test, eval]
     if: always()
     runs-on: ubuntu-24.04
     steps:

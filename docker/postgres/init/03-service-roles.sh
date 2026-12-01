@@ -1,5 +1,8 @@
 #!/bin/bash
-# Runs once, on an empty data directory.
+# Runs on an empty data directory, and again on every start from the one-shot
+# `postgres-roles` service: `docker-entrypoint-initdb.d` is only executed for an
+# empty PGDATA, so a volume created before #354 kept no role at all and the three
+# services could not log in (#392). Everything below is idempotent.
 #
 # Keycloak, Temporal and OpenFGA used to connect as POSTGRES_USER. That role is
 # a superuser, so it bypasses row-level security on every database of the
@@ -11,6 +14,11 @@ set -euo pipefail
 export KEYCLOAK_DB_PASSWORD="$(cat "${KEYCLOAK_DB_PASSWORD_FILE:?KEYCLOAK_DB_PASSWORD_FILE must be set}")"
 export TEMPORAL_DB_PASSWORD="$(cat "${TEMPORAL_DB_PASSWORD_FILE:?TEMPORAL_DB_PASSWORD_FILE must be set}")"
 export OPENFGA_DB_PASSWORD="$(cat "${OPENFGA_DB_PASSWORD_FILE:?OPENFGA_DB_PASSWORD_FILE must be set}")"
+# The server container authenticates over the local socket; the sidecar has no
+# socket of its own and gets PGHOST/PGPASSWORD_FILE instead.
+if [ -n "${PGPASSWORD_FILE:-}" ]; then
+    export PGPASSWORD="$(cat "$PGPASSWORD_FILE")"
+fi
 
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<'SQL'
 \getenv keycloak_pw KEYCLOAK_DB_PASSWORD
@@ -27,14 +35,49 @@ SELECT format('CREATE ROLE temporal LOGIN NOBYPASSRLS PASSWORD %L', :'temporal_p
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'temporal')
 \gexec
 
--- Ownership, not a grant: the owner of a database is a member of
--- pg_database_owner, which is what holds CREATE on the `public` schema since
--- Postgres 15. Keycloak and OpenFGA run their own migrations into it.
-ALTER DATABASE keycloak OWNER TO keycloak;
-ALTER DATABASE openfga OWNER TO openfga;
-
 -- Temporal's auto-setup creates `temporal` and `temporal_visibility` itself and
 -- connects to the `postgres` maintenance database to do it. CREATEDB allows
 -- that; it is not BYPASSRLS and it grants nothing on another role's tables.
 ALTER ROLE temporal CREATEDB;
 SQL
+
+# Ownership, not a grant: the owner of a database is a member of
+# pg_database_owner, which holds CREATE on the `public` schema since Postgres 15.
+# On a volume that predates #354 every object in these databases still belongs to
+# POSTGRES_USER, so the role has to take them one by one: REASSIGN OWNED refuses,
+# because POSTGRES_USER also owns pg_catalog/pg_toast there (Postgres 16+ makes
+# the database owner own them), and those are system-required objects.
+for pair in keycloak:keycloak openfga:openfga temporal:temporal temporal_visibility:temporal; do
+    db="${pair%%:*}"
+    role="${pair##*:}"
+    # Temporal's two databases exist only once auto-setup has run.
+    if ! psql -tA --username "$POSTGRES_USER" --dbname postgres \
+            -c "SELECT 1 FROM pg_database WHERE datname = '$db'" | grep -qx 1; then
+        continue
+    fi
+    psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname postgres \
+        -c "ALTER DATABASE $db OWNER TO $role" >/dev/null
+    psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$db" \
+        -v role="$role" >/dev/null <<'SQL'
+SELECT format('ALTER %s OWNER TO %I',
+              CASE c.relkind
+                  WHEN 'S' THEN 'SEQUENCE ' || c.oid::regclass
+                  WHEN 'v' THEN 'VIEW ' || c.oid::regclass
+                  WHEN 'm' THEN 'MATERIALIZED VIEW ' || c.oid::regclass
+                  WHEN 'f' THEN 'FOREIGN TABLE ' || c.oid::regclass
+                  ELSE 'TABLE ' || c.oid::regclass
+              END,
+              :'role')
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public'
+  AND c.relowner = current_user::regrole
+  AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+  -- A sequence owned by a column follows its table and cannot be moved alone.
+  AND NOT (c.relkind = 'S' AND EXISTS (
+        SELECT 1 FROM pg_depend d
+        WHERE d.objid = c.oid AND d.classid = 'pg_class'::regclass
+          AND d.refclassid = 'pg_class'::regclass AND d.refobjid <> c.oid))
+\gexec
+SQL
+done

@@ -11,6 +11,13 @@ starts from a reviewed one rather than an improvised prompt.
 | `references/citations.md` | you are about to make an operational claim |
 | `references/untrusted-content.md` | the text came from the web rather than from a tenant source |
 
+## How to answer
+
+- **Lead with the result.** The first sentence is the claim the sources support.
+  Citations, caveats and what you could not establish come after it, never before.
+- Naming what you are about to look up is not an answer. If the task needs a
+  source, fetch it: "I will search for the release notes" is not a release note.
+
 ## Boundaries
 
 - Read-only tools: `search_web`, `fetch_page`.

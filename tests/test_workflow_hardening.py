@@ -81,6 +81,79 @@ def test_the_smell_gate_installs_from_hashes() -> None:
         assert HASH.search(line), f"no sha256 hash: {line}"
 
 
+HADOLINT_IMAGE = re.compile(r"hadolint/hadolint:v[0-9.]+@sha256:[0-9a-f]{64}")
+
+
+def test_the_dockerfile_lint_is_pinned_and_shared_with_ci() -> None:
+    """#229: hadolint has no PyPI release, so the pin is the image digest.
+
+    The requirements-file pattern above does not apply here. What keeps a local
+    green and CI honest is that the workflow runs the target `make check` runs,
+    against a digest rather than a tag.
+    """
+    assert HADOLINT_IMAGE.search(_text(ROOT / "Makefile")), "the linter image is not digest-pinned"
+
+    printed = subprocess.run(
+        ["make", "-n", "check"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout
+    assert any("dockerfile-lint" in line for line in printed.splitlines()), (
+        "make check no longer lints the Dockerfiles"
+    )
+
+    ci = _text(ROOT / ".github" / "workflows" / "ci.yml")
+    assert "make dockerfile-lint" in ci, "CI does not run the target make check runs"
+
+
+def _compose_builds() -> tuple[set[str], set[str]]:
+    """Every `citadel-<name>` image and Dockerfile a Compose build declares.
+
+    The four Dockerfile targets are declared once in the `x-...` anchors and
+    inherited with `<<: *name`; the reranker's is inline in its service block.
+    Both are read, so a new anchor or a new service counts the same.
+    """
+    text = _text(ROOT / "compose.yaml")
+    blocks = re.findall(r"^x-[a-z0-9_-]+:.*\n((?:  [^\n]*\n|\n)*)", text, re.MULTILINE)
+    blocks += [
+        body
+        for _, body in re.findall(
+            r"^  ([a-z0-9_-]+):\s*\n((?:    [^\n]*\n|\n)*)", text, re.MULTILINE
+        )
+    ]
+
+    images: set[str] = set()
+    dockerfiles: set[str] = set()
+    for body in blocks:
+        if not re.search(r"^\s+build:", body, re.MULTILINE):
+            continue
+        image = re.search(r"^\s+image:\s*citadel-([a-z0-9-]+):", body, re.MULTILINE)
+        if image:
+            images.add(image.group(1))
+        dockerfile = re.search(r"^\s+dockerfile:\s*(\S+)$", body, re.MULTILINE)
+        if dockerfile:
+            dockerfiles.add(dockerfile.group(1))
+    return images, dockerfiles
+
+
+def test_every_image_compose_builds_is_trivy_scanned() -> None:
+    """#388: the image scan covered `app` only, so four images went unexamined.
+
+    Trivy on the pinned reranker base found 70 fixable HIGH/CRITICAL OS
+    vulnerabilities that no other scan could see. A new image in compose.yaml
+    is the way this regresses quietly, so the set is read from Compose rather
+    than listed here.
+    """
+    images, dockerfiles = _compose_builds()
+    assert {"app", "operator", "sandbox", "fetcher", "reranker"} <= images, images
+
+    security = _text(ROOT / ".github" / "workflows" / "security.yml")
+    for name in sorted(images):
+        assert f"-t citadel-{name}:ci" in security, f"{name} is never built"
+        assert f"image-ref: citadel-{name}:ci" in security, f"{name} is never scanned"
+        assert f"category: trivy-image-{name}" in security, f"{name} SARIF is never uploaded"
+    for dockerfile in sorted(dockerfiles):
+        assert f"-f {dockerfile}" in security, f"{dockerfile} is never built"
+
+
 def test_the_local_gate_runs_the_pinned_version() -> None:
     """`make check` judging with a newer release than CI is a green that means less.
 

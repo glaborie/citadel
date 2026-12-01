@@ -100,7 +100,7 @@ def activities_for(
         operator_url=operator_url,
         audit=audit,
     )
-    return [impl.authorize_tool, impl.execute_tool]
+    return [impl.authorize_tool, impl.execute_tool, impl.expire_approval]
 
 
 def temporal_address() -> str:
