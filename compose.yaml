@@ -66,9 +66,15 @@ services:
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
       POSTGRES_DB: ${POSTGRES_DB}
       CITADEL_DB_PASSWORD_FILE: /run/secrets/citadel_db_password
+      KEYCLOAK_DB_PASSWORD_FILE: /run/secrets/keycloak_db_password
+      TEMPORAL_DB_PASSWORD_FILE: /run/secrets/temporal_db_password
+      OPENFGA_DB_PASSWORD_FILE: /run/secrets/openfga_db_password
     secrets:
       - postgres_password
       - citadel_db_password
+      - keycloak_db_password
+      - temporal_db_password
+      - openfga_db_password
     volumes:
       # Postgres 18 keeps PGDATA under /var/lib/postgresql/<major>/docker.
       - postgres-data:/var/lib/postgresql
@@ -94,7 +100,7 @@ services:
       - -c
       - |
         set -e
-        export KC_DB_PASSWORD="$$(cat /run/secrets/postgres_password)"
+        export KC_DB_PASSWORD="$$(cat /run/secrets/keycloak_db_password)"
         export KC_BOOTSTRAP_ADMIN_PASSWORD="$$(cat /run/secrets/keycloak_admin_password)"
         exec /opt/keycloak/bin/kc.sh "$$@"
       - --
@@ -107,14 +113,14 @@ services:
     environment:
       KC_DB: postgres
       KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
-      KC_DB_USERNAME: ${POSTGRES_USER}
+      KC_DB_USERNAME: keycloak
       KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USER}
       KC_HEALTH_ENABLED: "true"
       # Fixed issuer so tokens validate the same way from the host and from
       # inside the network; the API fetches JWKS over the internal URL.
       KC_HOSTNAME: http://localhost:18081
     secrets:
-      - postgres_password
+      - keycloak_db_password
       - keycloak_admin_password
     volumes:
       - ./docker/keycloak:/opt/keycloak/data/import:ro
@@ -149,7 +155,7 @@ services:
       - -c
       - |
         set -e
-        export POSTGRES_PWD="$$(cat /run/secrets/postgres_password)"
+        export POSTGRES_PWD="$$(cat /run/secrets/temporal_db_password)"
         exec /etc/temporal/entrypoint.sh "$$@"
       - --
     command:
@@ -157,10 +163,10 @@ services:
     environment:
       DB: postgres12
       DB_PORT: "5432"
-      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_USER: temporal
       POSTGRES_SEEDS: postgres
     secrets:
-      - postgres_password
+      - temporal_db_password
     depends_on:
       postgres:
         condition: service_healthy
@@ -212,7 +218,7 @@ services:
     command:
       - migrate
       - --datastore-engine=postgres
-      - --datastore-uri=postgres://${POSTGRES_USER}@postgres:5432/openfga?sslmode=disable
+      - --datastore-uri=postgres://openfga@postgres:5432/openfga?sslmode=disable
     environment:
       PGPASSFILE: /run/secrets/openfga_pgpass
     secrets:
@@ -232,7 +238,7 @@ services:
     command:
       - run
       - --datastore-engine=postgres
-      - --datastore-uri=postgres://${POSTGRES_USER}@postgres:5432/openfga?sslmode=disable
+      - --datastore-uri=postgres://openfga@postgres:5432/openfga?sslmode=disable
       - --playground-enabled=false
     environment:
       PGPASSFILE: /run/secrets/openfga_pgpass
@@ -1219,6 +1225,14 @@ secrets:
     file: ${CITADEL_SECRETS_DIR:-./secrets}/postgres_password
   citadel_db_password:
     file: ${CITADEL_SECRETS_DIR:-./secrets}/citadel_db_password
+  # Per-service database roles (#354). The superuser is for the init scripts
+  # only; these are what Keycloak, Temporal and OpenFGA log in as.
+  keycloak_db_password:
+    file: ${CITADEL_SECRETS_DIR:-./secrets}/keycloak_db_password
+  temporal_db_password:
+    file: ${CITADEL_SECRETS_DIR:-./secrets}/temporal_db_password
+  openfga_db_password:
+    file: ${CITADEL_SECRETS_DIR:-./secrets}/openfga_db_password
   keycloak_admin_password:
     file: ${CITADEL_SECRETS_DIR:-./secrets}/keycloak_admin_password
   openfga_pgpass:

@@ -46,6 +46,13 @@ write gh_write_token GH_WRITE_TOKEN
 write gh_read_token GH_READ_TOKEN
 write postgres_password POSTGRES_PASSWORD
 write citadel_db_password CITADEL_DB_PASSWORD
+# Per-service database roles (#354): generated, not typed, and kept across
+# `make up` runs so a role password does not rotate out from under a service
+# that logged in with the old one. The roles are created from these files by
+# docker/postgres/init/03-service-roles.sh.
+keep_or_generate keycloak_db_password KEYCLOAK_DB_PASSWORD
+keep_or_generate temporal_db_password TEMPORAL_DB_PASSWORD
+keep_or_generate openfga_db_password OPENFGA_DB_PASSWORD
 write keycloak_admin_password KEYCLOAK_ADMIN_PASSWORD
 write omniroute_jwt_secret OMNIROUTE_JWT_SECRET
 write omniroute_api_key_secret OMNIROUTE_API_KEY_SECRET
@@ -89,9 +96,10 @@ chmod 0644 "$dir/grafana_admin_password"
 
 # pgx (OpenFGA) reads this instead of taking the password in argv or env.
 # Format: host:port:database:user:password (libpq escapes `\` and `:`).
-pgpass_pw=${POSTGRES_PASSWORD//\\/\\\\}
+pgpass_pw=$(cat "$dir/openfga_db_password")
+pgpass_pw=${pgpass_pw//\\/\\\\}
 pgpass_pw=${pgpass_pw//:/\\:}
-printf 'postgres:5432:openfga:%s:%s\n' "$POSTGRES_USER" "$pgpass_pw" \
+printf 'postgres:5432:openfga:openfga:%s\n' "$pgpass_pw" \
     > "$dir/openfga_pgpass"
 chmod 0644 "$dir/openfga_pgpass"
 

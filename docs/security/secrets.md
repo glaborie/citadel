@@ -21,7 +21,29 @@ readable through the socket proxy; see `issue-21-secrets.md`).
 Two values are derived rather than stored twice:
 
 - `db_dsn` comes from `CITADEL_DB_PASSWORD` and `POSTGRES_DB`.
-- `openfga_pgpass` comes from `POSTGRES_USER` and `POSTGRES_PASSWORD`.
+- `openfga_pgpass` comes from `OPENFGA_DB_PASSWORD`.
+
+## Who connects as whom
+
+`POSTGRES_USER` is a cluster **superuser**, and a superuser bypasses row-level
+security on every database of the server. It is used by the Postgres container's
+init scripts only (`docker/postgres/init/`). Every service logs in as a
+`LOGIN NOBYPASSRLS` role of its own (#354), and `tests/test_compose_db_roles.py`
+fails if that stops being true:
+
+| Role | Used by | Scope |
+|---|---|---|
+| `citadel_app` | `api`, workers, `operator` | `citadel`, RLS on, table grants from `migrations/` |
+| `keycloak` | `keycloak` | owner of `keycloak` |
+| `openfga` | `openfga`, `openfga-migrate` | owner of `openfga` |
+| `temporal` | `temporal` | `CREATEDB`, so auto-setup can create `temporal` and `temporal_visibility` |
+
+`keycloak_db_password`, `temporal_db_password` and `openfga_db_password` are
+generated once by `scripts/provision-secrets.sh` and kept, like the other
+internal keys. The roles themselves are created by the init scripts, which only
+run on a fresh volume: on a volume that predates them, run `make db-roles` once
+before recreating `keycloak`, `temporal`, `openfga` and `openfga-migrate`
+(otherwise those four start and fail to authenticate).
 
 `.env` is not part of that flow: it is the gitignored Compose variable file next
 to `compose.yaml`, unrelated to the SOPS ciphertext, and it holds non-secret
@@ -104,12 +126,20 @@ docker compose restart api approval-ui operator \
 ```
 
 For the superuser, `ALTER ROLE citadel PASSWORD '<new>'` against the `postgres`
-database, then update `POSTGRES_PASSWORD`, `make up`, and recreate `postgres`,
-`keycloak`, `temporal`, `openfga` and `omniroute`
+database, then update `POSTGRES_PASSWORD`, `make up`, and recreate `postgres`
 (`docker compose up -d --force-recreate <services>`; `make up` alone does not
 restart a container whose config did not change). Expect a brief gap between the
 database change and the restart; a service that restarts in between still
 presents the old password.
+
+The per-service roles (#354) rotate the same way, from their generated files
+rather than from SOPS: `docker exec -it citadel-postgres-1 psql -U citadel -d
+citadel -c "ALTER ROLE keycloak PASSWORD '<new>'"`, write the value to
+`secrets/keycloak_db_password`, then `docker compose up -d --force-recreate
+keycloak`. `temporal` and `openfga` are the same, and OpenFGA's new password
+also has to be re-derived into `secrets/openfga_pgpass` — simplest is
+`OPENFGA_DB_PASSWORD=<new> scripts/provision-secrets.sh` followed by
+`--force-recreate openfga openfga-migrate`.
 
 ### Run-token keypair
 
