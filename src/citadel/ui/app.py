@@ -345,11 +345,15 @@ def create_app(
             ) from exc
 
     def _verifier() -> KeycloakVerifier:
-        if verifier is not None:
-            return verifier
-        public = issuer or _required("KEYCLOAK_ISSUER")
-        keys = jwt.PyJWKClient(jwks_url or _required("KEYCLOAK_JWKS_URL"), cache_keys=True)
-        return KeycloakVerifier(public, audience or "citadel-agent", keys)
+        # One verifier per app: a per-call PyJWKClient refetched the JWKS on every
+        # refresh and put Keycloak on the request path (#368).
+        cached: KeycloakVerifier | None = verifier or getattr(app.state, "verifier", None)
+        if cached is None:
+            public = issuer or _required("KEYCLOAK_ISSUER")
+            keys = jwt.PyJWKClient(jwks_url or _required("KEYCLOAK_JWKS_URL"), cache_keys=True)
+            cached = KeycloakVerifier(public, audience or "citadel-agent", keys)
+            app.state.verifier = cached
+        return cached
 
     def _issuer() -> str:
         return issuer or _required("KEYCLOAK_ISSUER")
@@ -525,9 +529,7 @@ def create_app(
         cookie = _sign(
             {"state": state, "verifier": verifier_value, "exp": int(time.time()) + 300}, _key()
         )
-        response = RedirectResponse(
-            _authorization_url(state, verifier_value), status_code=303
-        )
+        response = RedirectResponse(_authorization_url(state, verifier_value), status_code=303)
         response.set_cookie(
             login_cookie_name,
             cookie,
