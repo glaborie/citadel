@@ -1255,7 +1255,7 @@ def exec_approval_reason(case_: Case, _: Path) -> Outcome:
         # The decision is mirrored onto the approval row through its own connection.
         mock.patch.object(approval_requests, "tenant_connection", db.connect),
         mock.patch.object(api_module, "AuditLedger", _Ledger),
-        mock.patch("citadel.api.app.asyncio.run", lambda coro: coro.close()),
+        mock.patch("citadel.api.app.signal_decision", new=mock.AsyncMock()),
         mock.patch.object(dlp, "urlopen", analyzer),
     ):
         app = create_app(
@@ -1376,7 +1376,7 @@ def exec_approval_preview(case_: Case, _: Path) -> Outcome:
     with (
         mock.patch.object(api_module, "tenant_connection", db.connect),
         mock.patch.object(api_module, "AuditLedger", _NoopLedger),
-        mock.patch("citadel.api.app.asyncio.run", lambda coro: coro.close()),
+        mock.patch("citadel.api.app.signal_decision", new=mock.AsyncMock()),
         mock.patch.object(dlp, "urlopen", detector([])),
     ):
         response = TestClient(app).post(

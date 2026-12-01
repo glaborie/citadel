@@ -25,16 +25,16 @@ from temporalio import workflow
 from temporalio.common import RetryPolicy
 from temporalio.workflow import ParentClosePolicy
 
-# Budget/Usage are pure, but the module also holds the gateway client, which
-# imports DLP and (through it) prometheus_client. Keep that chain unsandboxed.
-with workflow.unsafe.imports_passed_through():
-    from citadel.model import Budget, Usage
+# Only pure modules are imported here. The sandbox reloads this file, so an
+# import of an activity module would drag the gateway client, the detector and
+# psycopg into it; the activities are called by name instead (#248).
+from citadel.accounting import Budget, Usage
+from citadel.contracts import RUN_WORKFLOW
 from citadel.retrieval.types import RetrievalOutcome, RetrievalRequest
-from citadel.workflows import activities
 from citadel.workflows.evals import EvalSampleWorkflow
-from citadel.workflows.model_step import (
-    ModelActivities,
+from citadel.workflows.payloads import (
     ModelStepRequest,
+    ModelStepResult,
     assistant_turn,
     tool_turn,
 )
@@ -112,7 +112,7 @@ class RunAnswer:
         )
 
 
-@workflow.defn
+@workflow.defn(name=RUN_WORKFLOW)
 class RunWorkflow:
     @workflow.run
     async def run(self, item: RunInput) -> ToolResult:
@@ -142,8 +142,8 @@ class RunWorkflow:
         safety_flags: list[str],
         answer: RunAnswer | None = None,
     ) -> None:
-        await workflow.execute_activity_method(
-            activities.RunActivities.finish_run,
+        await workflow.execute_activity(
+            "finish_run",
             RunEnd(
                 run_id=item.run_id,
                 tenant_id=item.tenant_id,
@@ -216,8 +216,8 @@ class RunWorkflow:
         task = f"{item.task}\n\n{evidence}" if evidence else item.task
 
         for step_no in range(1, item.max_steps + 1):
-            step = await workflow.execute_activity_method(
-                ModelActivities.next_step,
+            step: ModelStepResult = await workflow.execute_activity(
+                "next_step",
                 ModelStepRequest(
                     run_id=item.run_id,
                     tenant_id=item.tenant_id,
@@ -229,6 +229,7 @@ class RunWorkflow:
                     entitlements=list(item.entitlements),
                     history=history,
                 ),
+                result_type=ModelStepResult,
                 start_to_close_timeout=timedelta(minutes=3),
                 retry_policy=RetryPolicy(maximum_attempts=2),
             )

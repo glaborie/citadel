@@ -75,6 +75,12 @@ execution. The task text stays out of the ledger - `run.start` records its SHA-2
 and length - and a submit that fails is answered 503 and closed with
 `workflow_not_started` rather than reported as created.
 
+The submit names the workflow, and `/approvals` signals the parked child by the
+`approve` signal name: the API imports `citadel.contracts` and no workflow
+definition, and it holds one Temporal connection per app rather than one per
+request (#248). `tests/test_import_boundary.py` fails if a worker module creeps
+back onto the edge's import path.
+
 ## In the workflow
 
 `run_agent` is the loop as a library. The workflow uses the same pieces through

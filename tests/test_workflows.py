@@ -20,7 +20,8 @@ from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
 from citadel.policy import RelationChecker, RunStore
-from citadel.workflows import activities_for, orchestrator, specialist
+from citadel.worker import ToolSeams, activities_for
+from citadel.workflows import orchestrator, specialist
 from citadel.workflows.activities import idempotency_key
 from citadel.workflows.specialist import SpecialistWorkflow
 from citadel.workflows.types import (
@@ -154,9 +155,11 @@ def test_t1_without_a_decision_expires_to_deny() -> None:
 def test_every_activity_the_specialist_calls_is_registered_by_its_worker() -> None:
     """A workflow that schedules an activity no worker registers hangs (#245).
 
-    `SpecialistWorkflow` names its activities as `ToolActivities.<method>`; the
-    worker's list is hand-written, so the two are pinned together here rather
-    than at the first T1 call that expires in a deployment.
+    `SpecialistWorkflow` names its activities as strings: the workflow cannot
+    import the activity module without dragging the detector and psycopg into the
+    Temporal sandbox (#248). The name is the only link left, and the worker's
+    list is hand-written, so the two are pinned together here rather than at the
+    first T1 call that expires in a deployment.
     """
     registered = {
         activity.__name__
@@ -164,13 +167,35 @@ def test_every_activity_the_specialist_calls_is_registered_by_its_worker() -> No
             "docker",
             dsn="postgres://fake",
             # Only the registered list is under test; neither seam is called.
-            checker=cast(RelationChecker, object()),
-            run_store=cast(RunStore, object()),
+            seams=ToolSeams(
+                checker=cast(RelationChecker, object()),
+                run_store=cast(RunStore, object()),
+            ),
         )
     }
-    called = set(re.findall(r"ToolActivities\.(\w+)", inspect.getsource(specialist)))
-    assert called, "the workflow no longer references ToolActivities; this test is asleep"
+    called = set(
+        re.findall(r'workflow\.execute_activity\(\s*"([a-z_]+)"', inspect.getsource(specialist))
+    )
+    assert called, "the workflow no longer names an activity; this test is asleep"
     assert called <= registered, called - registered
+
+
+def test_the_names_the_edge_uses_are_the_names_the_workers_register() -> None:
+    """#248: the API starts and signals by name, so the two sides must agree.
+
+    The edge no longer imports the definitions to reach `.run` or `.approve`; a
+    renamed class or signal would fail at the first run instead of at import, so
+    the registered names are compared with the contract here.
+    """
+    from citadel.contracts import APPROVE_SIGNAL, RUN_WORKFLOW, SPECIALIST_WORKFLOW
+    from citadel.workflows.orchestrator import RunWorkflow
+
+    run_definition = getattr(RunWorkflow, "__temporal_workflow_definition")
+    specialist_definition = getattr(SpecialistWorkflow, "__temporal_workflow_definition")
+
+    assert run_definition.name == RUN_WORKFLOW
+    assert specialist_definition.name == SPECIALIST_WORKFLOW
+    assert APPROVE_SIGNAL in specialist_definition.signals
 
 
 def test_the_approval_timer_is_the_calls_own_ttl() -> None:

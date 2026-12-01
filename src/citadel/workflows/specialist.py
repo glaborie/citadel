@@ -9,21 +9,22 @@ from temporalio import workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError
 
-from citadel.workflows import activities
+from citadel.contracts import APPROVE_SIGNAL, SPECIALIST_WORKFLOW
 from citadel.workflows.types import (
     MAX_ATTEMPTS,
     ApprovalDecision,
+    PolicyOutcome,
     ToolCall,
     ToolResult,
 )
 
 
-@workflow.defn
+@workflow.defn(name=SPECIALIST_WORKFLOW)
 class SpecialistWorkflow:
     def __init__(self) -> None:
         self._approval: ApprovalDecision | None = None
 
-    @workflow.signal
+    @workflow.signal(name=APPROVE_SIGNAL)
     def approve(self, decision: ApprovalDecision) -> None:
         self._approval = decision
 
@@ -32,9 +33,10 @@ class SpecialistWorkflow:
         # Its own runtime id is the one the approval row must record: the
         # orchestrator's step-scoped id never has to be reconstructed by hand.
         call = replace(call, workflow_id=workflow.info().workflow_id)
-        outcome = await workflow.execute_activity_method(
-            activities.ToolActivities.authorize_tool,
+        outcome: PolicyOutcome = await workflow.execute_activity(
+            "authorize_tool",
             call,
+            result_type=PolicyOutcome,
             start_to_close_timeout=timedelta(seconds=30),
             retry_policy=RetryPolicy(maximum_attempts=2),
         )
@@ -58,8 +60,8 @@ class SpecialistWorkflow:
             except TimeoutError:
                 # Whoever reads the console may be nobody, so the row is closed
                 # here rather than by a GET that happens to run (#245).
-                await workflow.execute_activity_method(
-                    activities.ToolActivities.expire_approval,
+                await workflow.execute_activity(
+                    "expire_approval",
                     call,
                     start_to_close_timeout=timedelta(seconds=30),
                     retry_policy=RetryPolicy(maximum_attempts=MAX_ATTEMPTS),
@@ -96,12 +98,14 @@ class SpecialistWorkflow:
         # Retries exhausted: report a structured failure rather than letting the
         # child workflow die without a result the run can record.
         try:
-            return await workflow.execute_activity_method(
-                activities.ToolActivities.execute_tool,
+            result: ToolResult = await workflow.execute_activity(
+                "execute_tool",
                 call,
+                result_type=ToolResult,
                 start_to_close_timeout=timedelta(minutes=2),
                 retry_policy=RetryPolicy(maximum_attempts=MAX_ATTEMPTS),
             )
+            return result
         except ActivityError as exc:
             return ToolResult(
                 status="failed",
