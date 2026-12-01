@@ -23,14 +23,26 @@ PROVISION = ROOT / "scripts" / "provision-secrets.sh"
 
 
 def test_no_service_but_postgres_uses_the_superuser() -> None:
-    """The acceptance gate: the superuser reaches every database on the server."""
+    """The acceptance gate: the superuser reaches every database on the server.
+
+    One exception, and it must stay an exception: `postgres-roles` has to log in
+    as the superuser, because creating a role and handing it a database is what a
+    superuser is for. It is one-shot (#392), so it holds that credential for the
+    length of one script, not for the life of the container.
+    """
     compose = COMPOSE.read_text(encoding="utf-8")
     superuser_refs = compose.count("${POSTGRES_USER}")
+    allowed = _service_block(compose, "postgres").count("${POSTGRES_USER}") + _service_block(
+        compose, "postgres-roles"
+    ).count("${POSTGRES_USER}")
 
     assert superuser_refs, "no reference to POSTGRES_USER at all; this test is asleep"
-    assert superuser_refs == _service_block(compose, "postgres").count("${POSTGRES_USER}"), (
-        "a service other than `postgres` connects as ${POSTGRES_USER}; "
-        "give it its own NOBYPASSRLS role (#354)"
+    assert 'restart: "no"' in _service_block(compose, "postgres-roles"), (
+        "postgres-roles holds the superuser credential; it must be one-shot"
+    )
+    assert superuser_refs == allowed, (
+        "a service other than `postgres` or `postgres-roles` connects as "
+        "${POSTGRES_USER}; give it its own NOBYPASSRLS role (#354)"
     )
 
 
@@ -60,11 +72,47 @@ def test_the_init_script_creates_restricted_roles() -> None:
             f"{role} is not created as a NOBYPASSRLS role"
         )
     assert "SUPERUSER" not in script
-    assert "ALTER DATABASE keycloak OWNER TO keycloak;" in script
-    assert "ALTER DATABASE openfga OWNER TO openfga;" in script
+    assert "GRANT ALL" not in script, "ownership moves objects; it does not re-grant them"
     # Temporal's auto-setup creates its own two databases; CREATEDB is what that
     # needs, and it is not BYPASSRLS.
     assert "ALTER ROLE temporal CREATEDB;" in script
+
+
+def test_the_init_script_reconciles_a_volume_created_before_the_roles() -> None:
+    """#392: on an existing volume the roles are absent and the objects belong to POSTGRES_USER.
+
+    `REASSIGN OWNED` cannot fix it — POSTGRES_USER also owns `pg_catalog` there,
+    and those are system-required objects — so every database the three services
+    use has to be walked object by object.
+    """
+    script = INIT.read_text(encoding="utf-8")
+
+    assert (
+        "keycloak:keycloak openfga:openfga temporal:temporal temporal_visibility:temporal" in script
+    ), "the ownership loop lost one of the four databases the services log in to"
+    assert "ALTER DATABASE $db OWNER TO $role" in script
+    assert "\\gexec" in script, "the per-object ALTERs are generated but never executed"
+    # A sequence owned by a column belongs to its table; PostgreSQL refuses to
+    # move it alone, and the loop would abort half-way through.
+    assert "d.refobjid <> c.oid" in script
+    # The sidecar has no socket of its own.
+    assert "PGPASSWORD_FILE" in script
+
+
+def test_the_role_bootstrap_runs_before_every_service_that_uses_a_role() -> None:
+    """`make up` on a pre-#354 volume is the acceptance case: nobody may race the roles."""
+    compose = COMPOSE.read_text(encoding="utf-8")
+    bootstrap = _service_block(compose, "postgres-roles")
+
+    assert "03-service-roles.sh" in bootstrap
+    assert re.search(r"postgres:\n        condition: service_healthy", bootstrap), (
+        "the role bootstrap must wait for the server to accept connections"
+    )
+    for service in ("keycloak", "temporal", "openfga-migrate"):
+        block = _service_block(compose, service)
+        assert "postgres-roles:\n        condition: service_completed_successfully" in block, (
+            f"{service} can start before the roles exist and fails on password auth"
+        )
 
 
 def test_the_pgpass_names_the_openfga_role() -> None:
