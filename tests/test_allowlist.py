@@ -200,7 +200,7 @@ def test_a_command_may_raise_its_own_output_cap() -> None:
     """Only the command whose output IS the answer: a diff, not a log."""
     commands = load_allowlist()
     raised = {c.id for c in commands if c.output_limit is not None}
-    assert raised == {"gh.pr.diff"}
+    assert raised == {"gh.pr.diff", "gh.api.compare"}
     diff = next(c for c in commands if c.id == "gh.pr.diff")
     assert diff.output_limit == 524_288
     # Below the store's limit, or the bytes would be capped again on the way in.
@@ -235,3 +235,26 @@ def test_the_inline_body_flag_is_gone() -> None:
             ["gh", "pr", "create", "--draft", "--body", "text"],
             agent="github",
         )
+
+
+def test_the_compare_range_is_the_only_dot_dot_gh_api_may_carry() -> None:
+    """Issue #90: `BASE...HEAD` is git syntax, fenced to one fixed command shape."""
+    tokens = [
+        "gh",
+        "api",
+        "-H",
+        "Accept: application/vnd.github.diff",
+        "repos/acme/infra/compare/main...fix/oom-restart",
+    ]
+    assert match(tokens, agent="github").id == "gh.api.compare"
+
+    for refused in (
+        # A ref carrying `..` of its own is a traversal, not a range.
+        ["gh", "api", "repos/acme/infra/compare/../../etc...main"],
+        # So is a repository segment with `..` in it.
+        ["gh", "api", "repos/acme/..evil/compare/main...head"],
+        # The allowance is scoped to `gh api`, not to every command.
+        ["docker", "logs", "repos/acme/infra/compare/main...head"],
+    ):
+        with pytest.raises(CommandDenied):
+            match(refused, agent="docker" if refused[0] == "docker" else "github")
