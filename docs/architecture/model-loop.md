@@ -121,6 +121,12 @@ first reply is the answer, which makes a documentation run the only first step t
 answer cache may store (#343). A tool request from that pack is denied as
 `delegation.unknown_agent` - the agent has no worker to delegate to.
 
+Each acting pack's index also states the answer shape - the first sentence names
+the thing that was asked for, and naming what you are about to do is not an
+answer (#212). That half is advisory: the pack text is a system message, so a
+pack that is edited without the version bump is refused, and the refusal above
+is what actually holds the line.
+
 The flag can only tighten a run; it grants nothing, so the pack stays
 documentation.
 
