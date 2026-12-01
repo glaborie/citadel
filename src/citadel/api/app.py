@@ -218,12 +218,26 @@ def create_app(
             raise HTTPException(status_code=exc.status, detail=exc.reason, headers=headers) from exc
         return Response(content=metrics.render(), media_type=metrics.CONTENT_TYPE)
 
+    def _active_verifier() -> KeycloakVerifier:
+        """The app's verifier, built on first use so its JWKS cache survives (#355).
+
+        A per-call PyJWKClient put a Keycloak fetch on every authenticated request.
+        Missing identity env still raises IdentityError rather than defaulting.
+        """
+        if verifier is not None:
+            return verifier
+        cached: KeycloakVerifier | None = getattr(app.state, "verifier", None)
+        if cached is None:
+            cached = _verifier_from_env()
+            app.state.verifier = cached
+        return cached
+
     def current_principal(
         authorization: Annotated[str | None, Header()] = None,
     ) -> Principal:
         if not authorization or not authorization.startswith("Bearer "):
             raise HTTPException(status_code=401, detail="missing bearer token")
-        active = verifier if verifier is not None else _verifier_from_env()
+        active = _active_verifier()
         try:
             return active.verify(authorization.removeprefix("Bearer ").strip())
         except IdentityError as exc:
@@ -285,7 +299,7 @@ def create_app(
         if not authorization or not authorization.startswith("Bearer "):
             raise HTTPException(status_code=401, detail="missing bearer token")
         token = authorization.removeprefix("Bearer ").strip()
-        active = verifier if verifier is not None else _verifier_from_env()
+        active = _active_verifier()
         try:
             principal = active.verify(token)
         except IdentityError:
