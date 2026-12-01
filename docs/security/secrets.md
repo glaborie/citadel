@@ -120,9 +120,11 @@ because `docker-entrypoint-initdb.d` runs only on an empty `PGDATA`:
   `public`-schema objects of its database from `POSTGRES_USER` to it, which is what
   a volume created before #354 needs to start at all. It never writes a password
   onto an existing role, so rotation is still the manual step below.
-- `postgres-migrate` re-applies `migrations/*.sql` on every start (#402), as the
-  superuser: DDL and the grants to `citadel_app` belong to the schema owner. The
-  statements are idempotent, so a current schema is a no-op.
+- `postgres-migrate` applies the migrations that `schema_migrations` does not
+  already record, on every start (#402, #404), as the superuser: DDL and the
+  grants to `citadel_app` belong to the schema owner. A recorded file is never
+  executed again, so an applied schema is a no-op without the files having to be
+  idempotent.
 
 Both hold the superuser password for the length of one script, not for the life of
 a container.
