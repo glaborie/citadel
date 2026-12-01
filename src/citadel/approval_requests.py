@@ -14,7 +14,7 @@ from citadel import metrics
 from citadel.db import tenant_connection
 
 if TYPE_CHECKING:
-    from citadel.workflows.types import ToolCall
+    from citadel.contracts import ToolCall
 
 
 # `expires_at` comes from the database clock and from this call's own TTL, so the

@@ -2759,6 +2759,27 @@
       "pattern": "SC201",
       "line": 81,
       "name": "Extract Method"
+    },
+    {
+      "fingerprint": "d5fd9b13e993",
+      "file": "src/citadel/api/app.py",
+      "pattern": "SC201",
+      "line": 630,
+      "name": "Extract Method"
+    },
+    {
+      "fingerprint": "2d281f490de7",
+      "file": "src/citadel/api/app.py",
+      "pattern": "SC210",
+      "line": 630,
+      "name": "Reduce Cyclomatic Complexity"
+    },
+    {
+      "fingerprint": "e45de910f963",
+      "file": "src/citadel/accounting.py",
+      "pattern": "SC505",
+      "line": 1,
+      "name": "Shotgun Surgery"
     }
   ]
 }

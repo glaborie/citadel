@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -10,10 +11,18 @@ from typing import Any
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from citadel.api import app as api_app
 from citadel.api.app import create_app
+from citadel.contracts import (
+    APPROVE_SIGNAL,
+    ORCHESTRATOR_QUEUE,
+    RUN_WORKFLOW,
+    ApprovalDecision,
+    RunInput,
+)
 from citadel.identity import KeycloakVerifier
 from citadel.skills import load_pack
 from tests.conftest import AUDIENCE, ISSUER, StaticKeys, user_token
@@ -159,7 +168,7 @@ def test_a_task_submits_the_workflow_and_keeps_the_text_out_of_the_ledger(
     token = user_token(rsa_key, tenant="lab-a")
     submitted: list[Any] = []
 
-    async def fake_start(item: Any) -> None:
+    async def fake_start(_app: Any, item: Any) -> None:
         submitted.append(item)
 
     monkeypatch.setattr(api_app, "start_run", fake_start)
@@ -190,7 +199,7 @@ def test_a_workflow_that_does_not_start_is_not_reported_as_started(
     http, ledger = client
     token = user_token(rsa_key, tenant="lab-a")
 
-    async def failing_start(item: Any) -> None:
+    async def failing_start(_app: Any, item: Any) -> None:
         raise RuntimeError("temporal is down")
 
     monkeypatch.setattr(api_app, "start_run", failing_start)
@@ -212,7 +221,7 @@ def test_a_run_carries_the_documents_the_subject_may_read(
     """The policy store decides the evidence set, and the cache partitions on it."""
     submitted: list[Any] = []
 
-    async def fake_start(item: Any) -> None:
+    async def fake_start(_app: Any, item: Any) -> None:
         submitted.append(item)
 
     http, _, _ = _app(monkeypatch, rsa_key, FakeChecker(documents=["fs:runbooks/x.md"]))
@@ -277,7 +286,7 @@ def test_a_run_without_a_task_is_recorded_only(
     http, _ledger = client
     token = user_token(rsa_key, tenant="lab-a")
 
-    async def unexpected(item: Any) -> None:
+    async def unexpected(_app: Any, item: Any) -> None:
         raise AssertionError("a run without a task must not submit a workflow")
 
     monkeypatch.setattr(api_app, "start_run", unexpected)
@@ -299,3 +308,56 @@ def test_unpinned_provenance_is_rejected(
 
     assert response.status_code == 422
     assert ledger.events == []
+
+
+class _FakeTemporal:
+    """Records what the API asks of Temporal; the transport is not under test."""
+
+    def __init__(self) -> None:
+        self.started: list[tuple[str, Any, str, str]] = []
+        self.signalled: list[tuple[str, str, Any]] = []
+
+    async def start_workflow(
+        self, name: str, item: Any, *, id: str, task_queue: str
+    ) -> None:
+        self.started.append((name, item, id, task_queue))
+
+    def get_workflow_handle(self, workflow_id: str) -> _FakeHandle:
+        return _FakeHandle(self, workflow_id)
+
+
+class _FakeHandle:
+    def __init__(self, client: _FakeTemporal, workflow_id: str) -> None:
+        self._client = client
+        self._workflow_id = workflow_id
+
+    async def signal(self, name: str, decision: Any) -> None:
+        self._client.signalled.append((self._workflow_id, name, decision))
+
+
+def test_the_api_holds_one_connection_and_uses_the_registered_names() -> None:
+    """#248: one client per app, named workflows and signals, no class imports.
+
+    Both routes used to connect per request and pass `RunWorkflow.run` /
+    `SpecialistWorkflow.approve`; that is what made ingress import the worker
+    stack.
+    """
+    client = _FakeTemporal()
+    app = FastAPI()
+    app.state.temporal = client
+    item = RunInput(
+        run_id="11111111-1111-1111-1111-111111111111",
+        tenant_id="lab-a",
+        user_id="alice",
+        agent_id="docker",
+        tool="",
+        task="which containers are running?",
+    )
+    decision = ApprovalDecision(approved=True, approver="carol", reason="fine")
+
+    asyncio.run(api_app.start_run(app, item))
+    asyncio.run(api_app.signal_decision(app, "run-1-0-restart_service", decision))
+
+    assert app.state.temporal is client, "a second request must reuse the connection"
+    assert client.started == [(RUN_WORKFLOW, item, f"run-{item.run_id}", ORCHESTRATOR_QUEUE)]
+    assert client.signalled == [("run-1-0-restart_service", APPROVE_SIGNAL, decision)]

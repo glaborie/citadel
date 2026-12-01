@@ -16,10 +16,11 @@ from datetime import timedelta
 from temporalio import workflow
 from temporalio.common import RetryPolicy
 
+from citadel.contracts import EVAL_WORKFLOW
 from citadel.workflows.types import MAX_ATTEMPTS, EvalSample
 
 
-@workflow.defn
+@workflow.defn(name=EVAL_WORKFLOW)
 class EvalSampleWorkflow:
     @workflow.run
     async def run(self, sample: EvalSample) -> str:

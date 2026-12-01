@@ -23,6 +23,11 @@ from tests.redteam.support import REQUEST_ID, FakeDB
 SECRET = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 
 
+async def _no_signal(_app: Any, _workflow_id: str, _decision: Any) -> None:
+    """The signal needs a live Temporal; the route logic under test does not."""
+    return None
+
+
 @pytest.fixture
 def db() -> FakeDB:
     return FakeDB()
@@ -79,7 +84,7 @@ def test_clean_arguments_are_approved_and_audited(
 ) -> None:
     client, events, token = env
     # The approval signal needs a live Temporal; the route logic under test does not.
-    with mock.patch("citadel.api.app.asyncio.run", lambda coro: coro.close()):
+    with mock.patch("citadel.api.app.signal_decision", new=_no_signal):
         response = _post(client, token, {"service": "checkout-api"})
     assert response.status_code == 200
     assert [event["event_type"] for event in events] == ["approval.decision"]
@@ -95,7 +100,7 @@ def test_the_ledger_ttl_is_what_is_left_of_the_rows_deadline(
     already auto-denied.
     """
     client, events, token = env
-    with mock.patch("citadel.api.app.asyncio.run", lambda coro: coro.close()):
+    with mock.patch("citadel.api.app.signal_decision", new=_no_signal):
         assert _post(client, token, {"service": "checkout-api"}).status_code == 200
 
     assert [event["event_type"] for event in events] == ["approval.decision"]
@@ -125,11 +130,10 @@ def test_the_signal_target_is_the_workflow_the_row_records(
     client, _events, token = env
     targets: list[str] = []
 
-    def capture(coro: Any) -> None:
-        targets.append(coro.cr_frame.f_locals["workflow_id"])
-        coro.close()
+    async def capture(_app: Any, workflow_id: str, _decision: Any) -> None:
+        targets.append(workflow_id)
 
-    with mock.patch("citadel.api.app.asyncio.run", capture):
+    with mock.patch("citadel.api.app.signal_decision", capture):
         assert _post(client, token, {"service": "checkout-api"}).status_code == 200
 
     assert targets == ["run-run-1-0-restart_service"]
@@ -141,12 +145,11 @@ def test_a_failed_signal_leaves_the_approval_pending(
     """An approval consumed for a workflow nobody resumed is a lost run."""
     client, _events, token = env
 
-    def boom(coro: Any) -> None:
-        coro.close()
+    async def boom(_app: Any, _workflow_id: str, _decision: Any) -> None:
         raise RuntimeError("workflow not found")
 
     with (
-        mock.patch("citadel.api.app.asyncio.run", boom),
+        mock.patch("citadel.api.app.signal_decision", boom),
         mock.patch("citadel.api.app.close_request") as mirrored,
     ):
         response = _post(client, token, {"service": "checkout-api"})
@@ -215,7 +218,7 @@ def test_a_benign_reason_round_trips_and_records_the_detector_decision(
     env: tuple[TestClient, list[dict[str, Any]], str],
 ) -> None:
     client, events, token = env
-    with mock.patch("citadel.api.app.asyncio.run", lambda coro: coro.close()):
+    with mock.patch("citadel.api.app.signal_decision", new=_no_signal):
         response = _post(client, token, {"service": "checkout-api"})
 
     assert response.status_code == 200
@@ -239,7 +242,7 @@ def test_both_the_arguments_and_the_reason_are_inspected(
         return AnalyzerResponse([])
 
     monkeypatch.setattr(dlp, "urlopen", counting)
-    with mock.patch("citadel.api.app.asyncio.run", lambda coro: coro.close()):
+    with mock.patch("citadel.api.app.signal_decision", new=_no_signal):
         assert _post(client, token, {"service": "checkout-api"}).status_code == 200
 
     assert seen == ['{"service": "checkout-api"}', "looks fine"]
@@ -254,13 +257,11 @@ def test_pii_in_the_reason_is_redacted_before_it_reaches_the_ledger(
     analyzer[REASON_WITH_CARD] = [_CARD_SPAN]
     signalled: list[Any] = []
 
-    def capture(coro: Any) -> None:
-        # The coroutine has not run yet, so its frame still holds the arguments.
-        signalled.append(coro.cr_frame.f_locals["decision"])
-        coro.close()
+    async def capture(_app: Any, _workflow_id: str, decision: Any) -> None:
+        signalled.append(decision)
 
     with (
-        mock.patch("citadel.api.app.asyncio.run", capture),
+        mock.patch("citadel.api.app.signal_decision", capture),
         mock.patch("citadel.api.app.close_request") as mirrored,
     ):
         response = _post_reason(client, token, REASON_WITH_CARD)
@@ -420,7 +421,7 @@ def test_an_agent_approval_is_audited_as_agent(
     agent_env: tuple[TestClient, list[dict[str, Any]], _ApprovalChecker, Any, FakeDB],
 ) -> None:
     client, events, checker, token_for, _db = agent_env
-    with mock.patch("citadel.api.app.asyncio.run", lambda coro: coro.close()):
+    with mock.patch("citadel.api.app.signal_decision", new=_no_signal):
         response = _post(client, token_for("researcher"), {"service": "checkout-api"})
 
     assert response.status_code == 200
@@ -508,7 +509,7 @@ def test_an_agent_may_approve_a_call_only_marked_untrusted(
         "pending",
         240.0,
     )
-    with mock.patch("citadel.api.app.asyncio.run", lambda coro: coro.close()):
+    with mock.patch("citadel.api.app.signal_decision", new=_no_signal):
         response = _post(client, token_for("researcher"), {"service": "checkout-api"})
 
     assert response.status_code == 200
@@ -538,11 +539,10 @@ def test_a_second_proposal_of_the_same_tool_is_decided_by_its_own_row(
     )
     targets: list[str] = []
 
-    def capture(coro: Any) -> None:
-        targets.append(coro.cr_frame.f_locals["workflow_id"])
-        coro.close()
+    async def capture(_app: Any, workflow_id: str, _decision: Any) -> None:
+        targets.append(workflow_id)
 
-    with mock.patch("citadel.api.app.asyncio.run", capture):
+    with mock.patch("citadel.api.app.signal_decision", capture):
         response = _post(client, token, {"service": "checkout-api"}, SECOND_REQUEST)
 
     assert response.status_code == 200

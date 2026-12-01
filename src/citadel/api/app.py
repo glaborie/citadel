@@ -14,7 +14,8 @@ import logging
 import math
 import os
 import uuid
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Annotated, Any, Final, Literal
 
@@ -22,10 +23,19 @@ import jwt
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
 
 from citadel import __version__, dlp, metrics, telemetry, tool_outputs
 from citadel.approval_requests import close_request
 from citadel.audit import AuditLedger
+from citadel.contracts import (
+    APPROVE_SIGNAL,
+    DEFAULT_APPROVAL_TTL_SECONDS,
+    ORCHESTRATOR_QUEUE,
+    RUN_WORKFLOW,
+    ApprovalDecision,
+    RunInput,
+)
 from citadel.db import tenant_connection
 from citadel.entitlements import Entitlements
 from citadel.env import schema_endpoints, secret
@@ -52,9 +62,6 @@ from citadel.ratelimit import RunBudget, approvals_per_minute, runs_per_minute
 from citadel.retrieval.errors import QueryRefused
 from citadel.runs import PostgresRunStore
 from citadel.skills import SkillPack, SkillPackError, SkillPackMissing, load_pack
-from citadel.workflows.orchestrator import RunWorkflow
-from citadel.workflows.specialist import SpecialistWorkflow
-from citadel.workflows.types import ApprovalDecision, RunInput
 
 DLP_URL = os.environ.get("CITADEL_DLP_URL", "http://presidio:3000")
 
@@ -69,7 +76,9 @@ EXECUTION_MARGIN_SECONDS: Final = 120
 # configuration: the value is recorded in the run's input, the child's timer and
 # the pending row's `expires_at`, so the workers, the console and the operator
 # all work from what the run started with instead of from their own environments.
-APPROVAL_TTL_SECONDS: Final = int(os.environ.get("CITADEL_APPROVAL_TTL_SECONDS", "300"))
+APPROVAL_TTL_SECONDS: Final = int(
+    os.environ.get("CITADEL_APPROVAL_TTL_SECONDS", str(DEFAULT_APPROVAL_TTL_SECONDS))
+)
 
 
 def run_token_ttl() -> int:
@@ -136,24 +145,59 @@ class RunRequest(BaseModel):
     task: str = Field(default="", max_length=8000)
 
 
-async def start_run(item: RunInput) -> None:
-    """Submit the orchestrator workflow for a created run.
+async def _connect_temporal() -> Any:
+    """One connection settings object: the address and namespace come from env."""
+    from temporalio.client import Client
 
-    The run id is the workflow id, so a second submit for the same run is a
-    duplicate rather than a second execution.
-    """
-    from temporalio.client import Client as TemporalClient
-
-    client = await TemporalClient.connect(
+    return await Client.connect(
         os.environ.get("TEMPORAL_ADDRESS", "temporal:7233"),
         namespace=os.environ.get("TEMPORAL_NAMESPACE", "default"),
     )
+
+
+async def temporal_client(app: FastAPI) -> Any:
+    """This app's one Temporal connection, created on first use (#248).
+
+    Both workflow routes used to connect for every request, which put a
+    handshake on the approval path and churned connections under load. It is
+    lazy rather than opened at start-up so ingress still boots when Temporal is
+    down: a submit then fails, recorded, exactly as it did before.
+    """
+    cached = getattr(app.state, "temporal", None)
+    if cached is not None:
+        return cached
+    lock: asyncio.Lock | None = getattr(app.state, "temporal_lock", None)
+    if lock is None:
+        lock = asyncio.Lock()
+        app.state.temporal_lock = lock
+    async with lock:
+        cached = getattr(app.state, "temporal", None)
+        if cached is None:
+            cached = await _connect_temporal()
+            app.state.temporal = cached
+    return cached
+
+
+async def start_run(app: FastAPI, item: RunInput) -> None:
+    """Submit the orchestrator workflow for a created run.
+
+    The workflow is named, not imported: the edge owns no workflow definition.
+    The run id is the workflow id, so a second submit for the same run is a
+    duplicate rather than a second execution.
+    """
+    client = await temporal_client(app)
     await client.start_workflow(
-        RunWorkflow.run,
+        RUN_WORKFLOW,
         item,
         id=f"run-{item.run_id}",
-        task_queue="orchestrator",
+        task_queue=ORCHESTRATOR_QUEUE,
     )
+
+
+async def signal_decision(app: FastAPI, workflow_id: str, decision: ApprovalDecision) -> None:
+    """Resume the parked child by signal name, on the shared connection (#248)."""
+    client = await temporal_client(app)
+    await client.get_workflow_handle(workflow_id).signal(APPROVE_SIGNAL, decision)
 
 
 def _verifier_from_env() -> KeycloakVerifier:
@@ -199,9 +243,20 @@ def create_app(
     # One budget per app, so a rebuilt app in a test starts from a full bucket.
     run_budget = budget if budget is not None else RunBudget(runs_per_minute())
     decision_budget = RunBudget(approvals_per_minute())
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        yield
+        # The one Temporal connection is the app's, so the app closes it (#248).
+        client = getattr(application.state, "temporal", None)
+        if client is not None:
+            await client.close()
+            application.state.temporal = None
+
     app = FastAPI(
         title="Citadel API",
         version=__version__,
+        lifespan=lifespan,
         **schema_endpoints(opt_in=True),
     )
     # The trace's free-text fields export only through the DLP gate: even with the
@@ -449,6 +504,7 @@ def create_app(
         if body.task:
             try:
                 await start_run(
+                    app,
                     RunInput(
                         run_id=run_id,
                         tenant_id=principal.tenant_id,
@@ -541,20 +597,47 @@ def create_app(
             "output": body,
         }
 
-    async def _signal_decision(workflow_id: str, decision: ApprovalDecision) -> None:
-        from temporalio.client import Client as TemporalClient
-
-        client = await TemporalClient.connect(
-            os.environ.get("TEMPORAL_ADDRESS", "temporal:7233"),
-            namespace=os.environ.get("TEMPORAL_NAMESPACE", "default"),
-        )
-        await client.get_workflow_handle(workflow_id).signal(SpecialistWorkflow.approve, decision)
-
     @app.post("/approvals")
-    def approve(
+    async def approve(
         body: ApprovalRequest,
         approver: Annotated[Approver, Depends(current_approver)],
     ) -> dict[str, Any]:
+        workflow_id, decision, audit_id = await run_in_threadpool(
+            _record_decision, body, approver
+        )
+        # Audit is written before the workflow is resumed. The row is closed only
+        # after the signal lands, so a failed signal leaves the approval pending
+        # and retryable instead of consumed for a workflow nobody resumed.
+        try:
+            await signal_decision(app, workflow_id, decision)
+        except Exception as exc:
+            logging.getLogger(__name__).warning(
+                "workflow %s did not accept the approval decision: %s", workflow_id, exc
+            )
+            raise HTTPException(
+                status_code=502,
+                detail=f"workflow {workflow_id} did not accept the decision",
+            ) from exc
+
+        await run_in_threadpool(
+            close_request,
+            dsn=_dsn(),
+            tenant_id=approver.tenant_id,
+            request_id=str(body.request_id),
+            approved=body.approved,
+            approver=decision.approver,
+            reason=decision.reason,
+        )
+        return {"audit_id": audit_id, "approved": body.approved}
+
+    def _record_decision(
+        body: ApprovalRequest, approver: Approver
+    ) -> tuple[str, ApprovalDecision, str]:
+        """Identity, row state, DLP and the audit row: everything but the signal.
+
+        Split out of the route so the blocking work (psycopg, the detector) keeps
+        running on a worker thread while the one Temporal call is awaited (#248).
+        """
         # Charged after authentication and before any read, detector call, ledger
         # append or signal. Its own bucket: a console stuck retrying must not stop
         # colleagues creating runs.
@@ -775,30 +858,7 @@ def create_app(
             reason=reason,
             approval_ref=ref.audit_id if body.approved else None,
         )
-        # Audit is written before the workflow is resumed. The row is closed only
-        # after the signal lands, so a failed signal leaves the approval pending
-        # and retryable instead of consumed for a workflow nobody resumed.
-        try:
-            asyncio.run(_signal_decision(workflow_id, decision))
-        except Exception as exc:
-            logging.getLogger(__name__).warning(
-                "workflow %s did not accept the approval decision: %s", workflow_id, exc
-            )
-            raise HTTPException(
-                status_code=502,
-                detail=f"workflow {workflow_id} did not accept the decision",
-            ) from exc
-
-        close_request(
-            dsn=_dsn(),
-            tenant_id=approver.tenant_id,
-            request_id=str(body.request_id),
-            approved=body.approved,
-            approver=decided_by,
-            reason=reason,
-        )
-
-        return {"audit_id": ref.audit_id, "approved": body.approved}
+        return workflow_id, decision, ref.audit_id
 
     @app.post("/policy/authorize")
     def policy_authorize(

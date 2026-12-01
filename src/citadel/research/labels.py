@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import re
 
-UNTRUSTED = "untrusted_external"
+from citadel.contracts import UNTRUSTED as UNTRUSTED
+
 PROMPT_INJECTION = "prompt_injection"
 
 # A page can give orders in more ways than this. These are the forms that show up

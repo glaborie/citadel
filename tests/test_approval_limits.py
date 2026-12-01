@@ -72,6 +72,11 @@ def env(
     return client, events, user_token(rsa_key, roles=["approver"], sub="carol")
 
 
+async def _no_signal(_app: Any, _workflow_id: str, _decision: Any) -> None:
+    """The signal needs a live Temporal; the route logic under test does not."""
+    return None
+
+
 def _decide(client: TestClient, token: str, **overrides: Any) -> Any:
     return client.post(
         "/approvals",
@@ -84,7 +89,7 @@ def test_the_allowance_is_spent_then_refused_with_retry_after(
     env: tuple[TestClient, list[dict[str, Any]], str],
 ) -> None:
     client, events, token = env
-    with mock.patch("citadel.api.app.asyncio.run", lambda coro: coro.close()):
+    with mock.patch("citadel.api.app.signal_decision", new=_no_signal):
         assert _decide(client, token).status_code == 200
         assert _decide(client, token).status_code == 200
         refused = _decide(client, token)
@@ -107,7 +112,7 @@ def test_an_unauthenticated_decision_does_not_consume_a_budget(
     for _ in range(3):
         assert client.post("/approvals", json=_payload()).status_code == 401
 
-    with mock.patch("citadel.api.app.asyncio.run", lambda coro: coro.close()):
+    with mock.patch("citadel.api.app.signal_decision", new=_no_signal):
         assert _decide(client, token).status_code == 200
         assert _decide(client, token).status_code == 200
 
