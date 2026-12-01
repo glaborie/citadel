@@ -52,3 +52,8 @@ top of it, so their builds are near-free in the job's layer cache. The scans run
 sequentially against one shared Trivy cache directory, and each uploads its own
 SARIF under its own `category`, because code scanning replaces the previous
 analysis for a category.
+
+Measured in Actions on the first run (46665608934): `Supply Chain · Trivy
+(images)` took 158 s for five builds, five scans and five uploads, and the whole
+Security workflow 2 m 58 s - against 22 s for the Dockerfile config scan it
+sits next to.
