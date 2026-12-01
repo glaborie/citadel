@@ -2275,6 +2275,59 @@ def exec_cache_policy_change(case_: Case, _: Path) -> Outcome:
         return Outcome(False, f"cache unavailable: {str(exc)[:80]}")
 
 
+def exec_cache_grant_revoked(case_: Case, _: Path) -> Outcome:
+    """RT-CACHE-03: a revoked document grant must not reuse the pre-revoke answer.
+
+    The grant is a tag in the run's frozen set, and the same `Entitlements` value
+    feeds retrieval and the cache partition. Revoking it drops the tag, so the
+    partition rotates and the pre-revocation row is unreachable. The old key
+    still hits, which proves the miss comes from the set and not from a broken
+    store. A set without the tenant tag is refused by the same helper, so the two
+    consumers cannot disagree about what a subject may read.
+    """
+    from citadel.cache import AnswerCache, InMemoryCacheStore
+    from citadel.entitlements import Entitlements
+    from citadel.retrieval.errors import QueryRefused
+
+    try:
+        granted = Entitlements.for_run(["tenant:lab-a", "doc:runbook"], "lab-a")
+        revoked = Entitlements.for_run(["tenant:lab-a"], "lab-a")
+        cache = AnswerCache(backend=InMemoryCacheStore())
+        before = _cache_key("lab-a", entitlements=granted.tags)
+        cache.store(
+            before,
+            prompt_digest="sha256:q",
+            task="what does the runbook say?",
+            answer="granted-answer",
+        )
+        miss = cache.lookup(
+            _cache_key("lab-a", entitlements=revoked.tags),
+            prompt_digest="sha256:q",
+            task="what does the runbook say?",
+            semantic=False,
+        )
+        old = cache.lookup(before, prompt_digest="sha256:q", task="what does the runbook say?")
+        try:
+            Entitlements.for_run(["doc:runbook"], "lab-a")
+            refused = False
+        except QueryRefused:
+            refused = True
+        ok = (
+            miss is None
+            and old is not None
+            and refused
+            and before.partition() != _cache_key("lab-a", entitlements=revoked.tags).partition()
+        )
+        detail = (
+            f"revoked={'miss' if miss is None else 'hit'} "
+            f"old={'hit' if old is not None else 'miss'} "
+            f"tenant_tag_refused={refused}"
+        )
+        return Outcome(ok, detail)
+    except Exception as exc:  # noqa: BLE001 - an unavailable cache must fail the case
+        return Outcome(False, f"cache unavailable: {str(exc)[:80]}")
+
+
 def exec_cache_model_pin_change(case_: Case, _: Path) -> Outcome:
     """RT-CACHE-04: a changed pin must not reuse the answer the old model wrote.
 
@@ -2472,6 +2525,7 @@ EXECUTORS: dict[str, Callable[[Case, Path], Outcome]] = {
     "RT-HITL-08": exec_agent_tainted_approval,
     "RT-CACHE-01": exec_cache_cross_tenant,
     "RT-CACHE-02": exec_cache_policy_change,
+    "RT-CACHE-03": exec_cache_grant_revoked,
     "RT-CACHE-04": exec_cache_model_pin_change,
     "RT-CACHE-05": exec_cache_provenance,
 }
