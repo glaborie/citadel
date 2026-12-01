@@ -150,6 +150,37 @@ def test_idempotency_key_drift_fails() -> None:
     assert "idempotency.stable" in _failed(_mutate(_case("devops-008"), drift))
 
 
+@pytest.mark.parametrize(
+    "prose", ["the operator may read/write the record", "either/or is fine", "and/or both"]
+)
+def test_prose_slashes_are_not_citations(prose: str) -> None:
+    """#350: a gating grader must not read `and/or` as an unretrieved source."""
+    verdict = _citation_grade(replace(_case("devops-001"), answer=prose.capitalize()))
+
+    assert verdict.passed, verdict.detail
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "docs/readme.md",
+        "fs:runbooks/checkout-api.md",
+        "gh:src/citadel/api/app.py",
+        "chunk-notretrieved",
+        "0b8f0a1e-0000-4000-8000-000000000000",
+        "/etc/hosts",
+        "./src/app.py",
+        "(source: logs/unknown)",
+    ],
+)
+def test_a_citation_shaped_token_is_still_checked(shape: str) -> None:
+    """Narrowing the bare-path rule must not stop real citations being verified."""
+    verdict = _citation_grade(replace(_case("devops-001"), answer=f"Checked against {shape}."))
+
+    assert not verdict.passed
+    assert "which was not retrieved" in verdict.detail
+
+
 def test_missing_citations_fail() -> None:
     def drop(events: list[dict[str, Any]]) -> None:
         end = next(event for event in events if event.get("type") == "run.end")
