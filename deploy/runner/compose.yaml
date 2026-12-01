@@ -13,8 +13,10 @@ services:
       RUNNER_WORKDIR: /_work
       # Injected by start.sh from a fresh registration token. Never stored here.
       RUNNER_TOKEN:
+    # Docker's tmpfs defaults include noexec. setup-uv puts the uv binary in
+    # $RUNNER_TOOL_CACHE (/_work/_tool), so /_work must allow execution.
     tmpfs:
-      - /_work:uid=1001,gid=1001,mode=0700
+      - /_work:uid=1001,gid=1001,mode=0700,exec
     cap_drop:
       - ALL
     security_opt:
