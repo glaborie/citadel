@@ -82,6 +82,8 @@ def test_unknown_tool_denied_live(live: None, tokens: Tokens) -> None:
 
 def _approve(token: str, run_id: str) -> tuple[int, str]:
     payload = {
+        # Refused on identity before any row is read, so the id is never resolved.
+        "request_id": "11111111-1111-1111-1111-111111111111",
         "run_id": run_id,
         "tool": "restart_service",
         "agent_id": "docker",

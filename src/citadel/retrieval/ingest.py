@@ -6,9 +6,10 @@ forgotten - it is a collection that does not hold the data.
 
 Every chunk carries the digest of the whole file it came from. Re-ingesting an
 unchanged file writes the same point ids, so it stores nothing new; a changed
-file adds one revision and leaves the old one retrievable. Old revisions are not
-pruned here by default: re-indexing is idempotent in content and additive in membership, so
-`--prune` is what makes the index equal the corpus. `make knowledge-sync` runs it.
+file adds one revision and keeps the old one retrievable. Old revisions are left
+alone by default: re-indexing is idempotent in content and additive in membership.
+`--prune` is what makes the index equal the corpus - it deletes documents the
+corpus lost and revisions of documents that changed. `make knowledge-sync` runs it.
 
 Two named vectors: server-side BM25 in `text`, and a dense vector in `dense`
 computed through the embedding endpoint. Without an embedder the point carries
@@ -43,7 +44,13 @@ from urllib.request import Request
 from qdrant_client import QdrantClient, models
 
 from citadel import dlp, env, net
-from citadel.retrieval.corpus import indexed_sources, prune_sources, stale_sources
+from citadel.retrieval.corpus import (
+    indexed_chunks,
+    prune_revisions,
+    prune_sources,
+    stale_revisions,
+    stale_sources,
+)
 from citadel.retrieval.embed import Embedder, OmniRouteEmbedder
 from citadel.retrieval.errors import RetrievalUnavailable
 
@@ -351,7 +358,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--prune",
         action="store_true",
-        help="delete fs: chunks whose document is no longer in the corpus",
+        help="delete fs: chunks whose document left the corpus, and superseded revisions",
     )
     return parser
 
@@ -399,30 +406,50 @@ def _redactor() -> Callable[[str], str]:
 
 
 def _run(sources: list[Iterable[Document]], args: argparse.Namespace) -> None:
-    client = QdrantClient(url=args.qdrant_url)
+    # The only writer, so the only holder of the read-write key (#238); the
+    # orchestrator reads with the read-only one.
+    client = QdrantClient(
+        url=args.qdrant_url, api_key=env.optional_secret("CITADEL_QDRANT_API_KEY") or None
+    )
     embedder = _embedder()
     redact = _redactor()
     collections: set[str] = set()
     corpus: set[str] = set()
+    current: dict[str, str] = {}
     for source in sources:
         # Materialised once: the corpus is what decides membership, and prune needs it whole.
         documents = list(source)
         corpus.update(document.source_uri for document in documents)
+        current.update({document.source_uri: revision(document.content) for document in documents})
         report = ingest(
             client, tenant=args.tenant, documents=documents, embedder=embedder, redact=redact
         )
         collections.add(report.collection)
         print(f"{report.collection}: {report.documents} documents, {report.chunks} chunks")
 
-    if not args.prune:
-        return
+    if args.prune:
+        _prune(client, collections, corpus, current)
+
+
+def _prune(
+    client: QdrantClient,
+    collections: set[str],
+    corpus: set[str],
+    current: dict[str, str],
+) -> None:
+    """Delete what the corpus lost, then what it replaced. Both are drift."""
     for collection in sorted(collections):
-        stale = stale_sources(indexed_sources(client, collection), corpus)
-        if not stale:
+        indexed = indexed_chunks(client, collection)
+        stale = stale_sources((uri for uri, _ in indexed), corpus)
+        if stale:
+            removed = prune_sources(client, collection, stale)
+            print(f"{collection}: pruned {removed} document(s) no longer in the corpus")
+        else:
             print(f"{collection}: nothing to prune")
-            continue
-        removed = prune_sources(client, collection, stale)
-        print(f"{collection}: pruned {removed} document(s) no longer in the corpus")
+        superseded = stale_revisions(indexed, current)
+        if superseded:
+            removed = prune_revisions(client, collection, superseded)
+            print(f"{collection}: pruned {removed} superseded revision(s)")
 
 
 def main(argv: list[str] | None = None) -> int:

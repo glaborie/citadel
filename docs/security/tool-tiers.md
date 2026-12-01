@@ -6,7 +6,7 @@ Every tool is classified before it can be registered. Unclassified tools are den
 
 **Default: allowed without HITL.**
 
-Registered in v0.1: `inspect_containers`, `inspect_container`, `read_logs`, `get_service_health`, `compose_config`, `search_code`, `get_pr_status`, `pr_diff`. Registered in v0.2: `search_web`, `fetch_page` (Researcher only). Design placeholders, not yet registered: `read_file` (allowlisted paths), `search_docs`.
+Registered in v0.1: `inspect_containers`, `inspect_container`, `read_logs`, `get_service_health`, `compose_config`, `search_code`, `get_pr_status`, `pr_diff`, `search_repos`. Registered in v0.2: `search_web`, `fetch_page` (Researcher only). Design placeholders, not yet registered: `read_file` (allowlisted paths), `search_docs`.
 
 Controls: tenant-scoped token, OpenFGA allow, DLP on input and output, source citation for retrieval, cache permitted with full partition key, audit event still emitted, sandbox still applies.
 
@@ -34,6 +34,28 @@ Output still passes DLP before it is served, and for credentials the action is a
 **refusal**, not a redaction: a diff or a config file with a token in it is not the
 artifact a reviewer asked for, so it is not served at all.
 
+### Content origin
+
+DLP looks for secrets, not for orders, so an origin that third parties can write
+needs a second control. Each catalog entry carries `content_origin`:
+`internal` output is the tenant's own infrastructure answering - container state,
+compose files, a write's receipt - and `external` output carries text outside
+parties chose. `read_logs`, `get_pr_status`, `search_repos`, `pr_diff`,
+`search_web` and `fetch_page` are external: a log line is written by whoever the
+service talks to, and a PR title, body or diff is written by whoever opened it
+(#240).
+
+External output is handled exactly like fetched web content, on both execution
+paths: the sandbox result labels the text `untrusted_external` in place (before
+the event cap, so truncation cannot strip the label) and scans it, adding
+`prompt_injection` when the text instructs the reader; the loop applies the same
+catalog decision. The flags reach `tool.call`, `run.end` and the approval
+request, and the orchestrator's tool turn names the taint in its frame inside
+the 2,000 characters it keeps. An instruction in a log line therefore passes DLP
+and still arrives flagged, and the write it orders stops at `requires_approval`
+(`RT-INJ-07`). `untrusted_external` alone refuses nothing: the run continues
+read-only.
+
 ### Web research
 
 `search_web` and `fetch_page` belong to the Researcher and to no other agent. They
@@ -57,6 +79,16 @@ one (ADR-020).
   flagged observation carries the taint to the approval.
 - A T1 call suggested by a page still needs a human approval, and the Researcher
   has no T1 tool to call in the first place.
+
+### Third-party text from a CLI tool
+
+`search_repos` is a GitHub-agent tool that runs `gh search repos` in the sandbox,
+but it answers with repository descriptions other people wrote. Its catalog entry
+marks `content_origin: external`, so the same labels apply: the text is prefixed
+`untrusted_external` before it enters context, a lexical hit adds
+`prompt_injection` to the trajectory, and the flags ride on `tool.call` and
+`run.end`. Its pinned `--json` fields and `--limit` fix the result shape and page
+size; the caller supplies the query and an optional numeric star filter.
 
 ## T1 — Reversible write
 

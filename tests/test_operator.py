@@ -20,6 +20,7 @@ from citadel import dlp
 from citadel.approvals import validate_approval
 from citadel.hashing import arguments_hash
 from citadel.identity import IdentityError, Principal, mint_run_token
+from citadel.limits import MAX_ARGUMENTS_BYTES
 from citadel.operator import app as operator_module
 from citadel.tools import runner
 
@@ -36,10 +37,10 @@ PR_ARGS = {
 
 
 class Done:
-    def __init__(self, returncode: int = 0) -> None:
+    def __init__(self, returncode: int = 0, stdout: str = "ok", stderr: str = "") -> None:
         self.returncode = returncode
-        self.stdout = "ok"
-        self.stderr = ""
+        self.stdout = stdout
+        self.stderr = stderr
 
 
 def record_for(tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -198,6 +199,17 @@ def test_a_body_over_the_limit_is_refused_before_a_file_is_written(
     assert "exceeds 4000 characters" in response.json()["detail"]
 
 
+def test_oversize_arguments_are_refused_before_resolution(client: TestClient) -> None:
+    """The body cap runs while parsing, so no approval is read and no DLP call made."""
+    arguments = {**PR_ARGS, "body": "x" * MAX_ARGUMENTS_BYTES}
+    response = client.post("/execute", json=body("open_remediation_pr", arguments))
+
+    assert response.status_code == 422
+    assert client.resolved == []
+    assert client.ledger == []
+    assert client.captured == {}
+
+
 def test_restart_argv_carries_the_derived_container_name(client: TestClient) -> None:
     """The approver authorised a service; the container name is derived, and the
     derived argv is the one that was validated."""
@@ -331,3 +343,48 @@ def test_a_metacharacter_without_a_secret_names_the_position(client: TestClient)
     assert "shell metacharacter in argument" in detail
     assert "rm -rf" not in response.text
     assert client.ledger == []
+
+
+def test_a_credential_past_the_output_cap_is_scanned_before_it_is_bounded(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Red team: the secret sat past the old 4000-byte cut (issue #305)."""
+    secret = "ghp_" + "A1b2" * 9
+    monkeypatch.setattr(runner, "run", lambda _: Done(stdout="x" * 5000 + " " + secret))
+
+    response = client.post("/execute", json=body("restart_service", {"service": "checkout-api"}))
+
+    assert response.status_code == 403
+    assert response.json()["detail"]["reason"] == "dlp_blocked"
+    assert secret not in response.text
+
+
+def test_a_credential_straddling_the_output_cap_is_refused(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The old `[:4000]` split the prefix from the rest and served it unchanged."""
+    secret = "ghp_" + "A1b2" * 9
+    # The space keeps the `\b` the rule needs; the token starts at 3997, so the
+    # old `[:4000]` cut through `ghp_` and left a fragment the rule cannot match.
+    monkeypatch.setattr(runner, "run", lambda _: Done(stdout="x" * 3996 + " " + secret))
+
+    response = client.post("/execute", json=body("restart_service", {"service": "checkout-api"}))
+
+    assert response.status_code == 403
+    assert response.json()["detail"]["reason"] == "dlp_blocked"
+    assert secret[:10] not in response.text
+
+
+def test_harmless_output_longer_than_the_cap_is_bounded_not_dropped(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Scan-then-bound still returns the head and tail, with proof of the cut."""
+    monkeypatch.setattr(runner, "run", lambda _: Done(stdout="line\n" * 2000))
+
+    response = client.post("/execute", json=body("restart_service", {"service": "checkout-api"}))
+
+    assert response.status_code == 200
+    served = response.json()["stdout"]
+    assert "bytes omitted" in served
+    assert len(served.encode()) <= 4000
+    assert served.startswith("line\n")

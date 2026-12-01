@@ -11,6 +11,7 @@ import pytest
 from qdrant_client import QdrantClient, models
 
 from citadel import dlp
+from citadel.entitlements import Entitlements
 from citadel.evals.graders import grade
 from citadel.evals.recorder import rows_to_events
 from citadel.evals.schema import Case, check_events
@@ -116,25 +117,65 @@ def test_the_acl_filter_is_in_the_request_and_fusion_is_rrf() -> None:
     assert seen["limit"] == types.CANDIDATES
 
 
+class ScoredReranker:
+    """Give one chunk a relevant score and everything else an irrelevant one."""
+
+    def __init__(self, scores: Sequence[float]) -> None:
+        self._scores = scores
+
+    def rerank(self, query: str, texts: Sequence[str], *, top_n: int) -> list[tuple[int, float]]:
+        return [(index, score) for index, score in enumerate(self._scores)][:top_n]
+
+
+def test_a_chunk_below_the_reranker_floor_is_not_evidence() -> None:
+    """An unrelated corpus is the failure #322 was: eight chunks at ~1e-5."""
+    client = QdrantClient(location=":memory:")
+    _ingest(client, "lab-a", "relevant", "alpha checkout runbook")
+    _ingest(client, "lab-a", "unrelated", "alpha host inventory")
+    reranker = ScoredReranker([0.00001, 0.95])
+
+    results = query.search(client, _request("lab-a", "alpha", top_k=8), FakeEmbedder(), reranker)
+
+    assert [chunk.citation.source_uri for chunk in results.chunks] == ["fs:relevant"]
+    assert results.citations[0]["score"] == 0.95
+
+
+def test_no_chunk_above_the_floor_returns_no_evidence() -> None:
+    client = QdrantClient(location=":memory:")
+    _ingest(client, "lab-a", "unrelated", "alpha host inventory")
+    reranker = ScoredReranker([0.00001])
+
+    results = query.search(client, _request("lab-a", "alpha", top_k=8), FakeEmbedder(), reranker)
+
+    assert results.chunks == ()
+
+
 def test_the_filter_set_hash_is_tenant_scoped_and_never_the_query_text() -> None:
-    a = query.Entitlements.for_tenant("lab-a")
-    b = query.Entitlements.for_tenant("lab-b")
+    a = Entitlements.for_tenant("lab-a")
+    b = Entitlements.for_tenant("lab-b")
 
     assert a.filter_set_hash.startswith("sha256:")
     assert a.filter_set_hash != b.filter_set_hash
-    assert a.filter_set_hash == query.Entitlements.for_tenant("lab-a").filter_set_hash
+    assert a.filter_set_hash == Entitlements.for_tenant("lab-a").filter_set_hash
 
 
 def test_entitlements_for_another_tenant_are_refused() -> None:
     with pytest.raises(QueryRefused, match="does not belong"):
         query.search(
             QdrantClient(location=":memory:"),
-            _request("lab-a", entitlements=query.Entitlements.for_tenant("lab-b")),
+            _request("lab-a", entitlements=Entitlements.for_tenant("lab-b")),
             FakeEmbedder(),
             FakeReranker(),
         )
     with pytest.raises(QueryRefused, match="no entitlements"):
         query.acl_filter([])
+
+
+def test_a_roles_shaped_set_is_refused_rather_than_searched() -> None:
+    """Keycloak roles are not an ACL: the run's set has to be its tenant's tags."""
+    with pytest.raises(QueryRefused, match="does not belong"):
+        Entitlements.for_run(["viewer", "operator"], "lab-a")
+    assert Entitlements.for_run([], "lab-a") == Entitlements.for_tenant("lab-a")
 
 
 def test_redaction_happens_before_the_reranker_and_in_the_result() -> None:
@@ -339,7 +380,9 @@ def test_a_retrieval_run_exports_schema_valid_events_and_grades_citations(
     audit = FakeAudit()
     outcome = _retrieved_run(client, audit)
     assert outcome.status == "answered"
-    assert outcome.chunks[0]["text"] == "alpha checkout runbook"
+    assert "alpha checkout runbook" in outcome.chunks[0]["text"]
+    assert outcome.chunks[0]["text"].startswith("[untrusted_external]")
+    assert outcome.flags == ["untrusted_external"]
 
     events = _trajectory(audit, outcome)
     _assert_exports(events)

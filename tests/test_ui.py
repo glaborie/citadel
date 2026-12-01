@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 
 from citadel import net
 from citadel.identity import IdentityError, KeycloakVerifier, Principal
+from citadel.limits import MAX_REASON_CHARS
 from citadel.ui import app as ui_app
 
 KEY = "test-session-key-0123456789abcdef"
@@ -296,6 +297,9 @@ def _assert_refuses_framing(response: Any) -> None:
     csp = response.headers["content-security-policy"]
     assert "frame-ancestors 'none'" in csp
     assert "form-action 'self'" in csp
+    # A deny-by-default source list, not a handful of refusals (#305).
+    assert "default-src 'none'" in csp
+    assert "style-src 'unsafe-inline'" in csp
 
 
 @pytest.mark.parametrize(
@@ -422,6 +426,29 @@ def test_decide_forwarded_to_the_api_with_the_user_token(
     assert seen["url"] == "http://api.test/approvals"
     assert seen["headers"]["Authorization"] == "Bearer user-access-token"
     assert b'"approved": true' in seen["body"]
+
+
+def test_an_oversize_reason_is_refused_before_the_api(
+    env: tuple[TestClient, FakeDB], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _ = env
+    _login(client)
+    called: list[str] = []
+    monkeypatch.setattr(
+        net, "urlopen", lambda request, timeout=None: called.append(request.full_url)
+    )
+
+    response = client.post(
+        f"/approvals/{REQUEST}/decide",
+        data={
+            "csrf": "csrf-value",
+            "decision": "approve",
+            "reason": "x" * (MAX_REASON_CHARS + 1),
+        },
+    )
+
+    assert response.status_code == 400
+    assert called == [], "the oversize text must not be forwarded"
 
 
 def test_audit_search_passes_the_filters_through(env: tuple[TestClient, FakeDB]) -> None:

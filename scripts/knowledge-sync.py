@@ -12,9 +12,12 @@ Three faults are possible and this script is about the third:
 hand-written one goes stale silently; everything curated (`knowledge/runbooks/*`, ownership,
 escalation) stays a human document.
 
-    scripts/knowledge-sync.py                  # regenerate, ingest, prune
-    scripts/knowledge-sync.py --dry-run        # show the document, change nothing
-    scripts/knowledge-sync.py --tenant lab-a --skip-ingest
+    uv run python scripts/knowledge-sync.py                  # regenerate, ingest, prune
+    uv run python scripts/knowledge-sync.py --dry-run        # show the document, nothing else
+    uv run python scripts/knowledge-sync.py --tenant lab-a --skip-ingest
+
+Run it under the project interpreter (`make knowledge-sync` does): this file uses 3.11+
+stdlib, and a host whose `python3` is older dies inside `main` after the daemon read.
 """
 
 from __future__ import annotations

@@ -113,8 +113,14 @@ check:  ## Run the CI gates locally before a push
 doctor:  ## Report whether each dependency answers (same as `citadel doctor`)
 	@uv run --quiet citadel doctor
 
+RUN_AGENT ?= docker
+
 run:  ## Start a run: make run TASK="call inspect_containers, then name one container"
-	@set -a; . ./.env; set +a; scripts/start-run.py --task "$(TASK)" --wait
+	@set -a; . ./.env; set +a; scripts/start-run.py --agent "$(RUN_AGENT)" --task "$(TASK)" --wait
+
+run-github:  ## Start a run on the GitHub agent: make run-github TASK="..."
+run-github: RUN_AGENT = github
+run-github: run
 
 token:  ## Print a bearer token for the API (curl / HTTP clients)
 	@set -a; . ./.env; set +a; scripts/start-run.py --token-only
@@ -252,6 +258,30 @@ worktree-prune:  ## Remove worktrees whose branch is already merged
 
 audit-verify:  ## Verify a tenant's audit chain and report unaudited tool calls
 	uv run python scripts/audit-verify.py $(or $(TENANT),lab-a)
+
+# Two stores answer "what happened" and "what was it asked". The task text is
+# only in the Temporal workflow input - which also carries a signed run token,
+# so the script removes every credential before printing and the output is safe
+# to paste into an issue.
+.PHONY: debug-run
+
+debug-run:  ## Print one run's ledger timeline and the task it was given (RUN=<run-id> [JSON=1])
+	@test -n "$(RUN)" || { echo "usage: make debug-run RUN=<run-id> [JSON=1]" >&2; exit 2; }
+	@uv run --quiet python scripts/debug-run.py --run $(RUN) $(if $(JSON),--json)
+
+.PHONY: debug-report
+
+debug-report:  ## Print one run as a Markdown report (RUN=<run-id>)
+	@test -n "$(RUN)" || { echo "usage: make debug-report RUN=<run-id>" >&2; exit 2; }
+	@uv run --quiet python scripts/debug-run.py --run $(RUN) --markdown
+
+.PHONY: debug-issue
+
+# Posts a comment through the operator's gh. It writes to an external system and
+# a second run adds a second comment, so DRY_RUN=1 prints the body first.
+debug-issue:  ## Post a run's Markdown report on an issue (RUN=<run-id> ISSUE=<number> [DRY_RUN=1])
+	@test -n "$(RUN)" && test -n "$(ISSUE)" || { echo "usage: make debug-issue RUN=<run-id> ISSUE=<number> [DRY_RUN=1]" >&2; exit 2; }
+	@uv run --quiet python scripts/debug-run.py --run $(RUN) --issue $(ISSUE) $(if $(DRY_RUN),--dry-run)
 # Retention for the offloaded tool output. Only the body expires: `tool.call` keeps
 # the digest, the byte count and the stream, so the record still says bytes existed.
 # Needs a DSN that can see every tenant - the app role cannot, by design.
@@ -260,13 +290,22 @@ audit-verify:  ## Verify a tenant's audit chain and report unaudited tool calls
 outputs-purge:  ## Delete stored tool output past its retention period (DAYS=90)
 	uv run python scripts/tool-outputs-purge.py $(DAYS)
 
+# The cache invalidates by key rotation (tenant, entitlements, model, policy), so
+# this is the explicit purge rotation cannot reach. The delete runs under the
+# tenant's RLS context: an operator who names one tenant cannot touch another.
+.PHONY: cache-invalidate
+
+cache-invalidate:  ## Delete one tenant's cached answers (TENANT=lab-a)
+	@test -n "$(TENANT)" || { echo "usage: make cache-invalidate TENANT=<tenant>" >&2; exit 2; }
+	uv run python scripts/cache-invalidate.py $(TENANT)
+
 # Ingestion is a one-shot container: it needs the knowledge mount and the
 # GitHub read token, and neither belongs to a long-running service.
 .PHONY: ingest
 
 .PHONY: knowledge-sync
-knowledge-sync:  ## Regenerate the host inventory, ingest, and prune what the corpus no longer has
-	@set -a; . ./.env; set +a; scripts/knowledge-sync.py --tenant $(or $(TENANT),lab-a) $(ARGS)
+knowledge-sync:  ## Regenerate the host inventory, ingest, and prune what the corpus lost or replaced
+	@set -a; . ./.env; set +a; uv run --quiet python scripts/knowledge-sync.py --tenant $(or $(TENANT),lab-a) $(ARGS)
 
 ingest:  ## Ingest knowledge/ and CITADEL_INGEST_REPOS into a tenant's collection (TENANT=lab-a)
 	docker compose --profile tools run --rm ingest --tenant $(or $(TENANT),lab-a) $(ARGS)

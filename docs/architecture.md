@@ -70,7 +70,7 @@ flowchart TB
 
 ### Service responsibilities
 
-- **Citadel API** — authenticated ingress, token validation, tenant extraction, run creation, approval console backend. FastAPI's schema endpoints (`/docs`, `/openapi.json`) are served only when the API's environment sets `CITADEL_EXPOSE_API_DOCS` (truthy value); they answer without authentication, so the default is off and `/redoc` is never served.
+- **Citadel API** — authenticated ingress, token validation, tenant extraction, run creation, approval console backend. FastAPI's schema endpoints (`/docs`, `/openapi.json`) are served only when the API's environment sets `CITADEL_EXPOSE_API_DOCS` (truthy value); they answer without authentication, so the default is off and `/redoc` is never served. The approval console follows the same flag, and the fetcher, operator and tool runner never serve their schema at all, whatever the environment says (#233).
 - **Temporal Server / UI** — durable state, retries, signals, child workflows, run history. UI is operator debugging only.
 - **Workers** — one orchestrator plus specialist child workflows. Each specialist has its own tool manifest, OpenFGA relations, prompt/skill pack and model tier.
 - **OpenFGA** — the single authorisation store. Answers tool-permission questions and supplies the filter set for retrieval.
@@ -133,8 +133,9 @@ Failure policy: DLP detector unavailable, a detector answer the reader cannot pa
 - **Docker specialist** — read-only host inspection; `restart_service` only as a T1 write.
 - **GitHub specialist** — read repository/docs; `open_remediation_pr` only as a T1 write.
 - **Researcher** — `search_web` and `fetch_page` only; produces cited findings and recommendations, never executes infrastructure actions.
+- **Documentation specialist** — answers from the tenant's retrieved corpus and has no tool at all. It is the one pack that declares `requires_tool: false`, so its first reply is an answer and the only first step the answer cache may store (#343). It has no worker: a tool request from it denies as `delegation.unknown_agent`.
 
-Each specialist is a child workflow with its own versioned `SKILL.md` pack. Skills are documentation with progressive disclosure — an index first, full text on demand. They cannot declare tools, widen allowlists or override policy. Tool permissions live in OpenFGA and manifests.
+Each acting specialist is a child workflow with its own versioned `SKILL.md` pack; the documentation specialist answers on the orchestrator's model loop. Skills are documentation with progressive disclosure — an index first, full text on demand. They cannot declare tools, widen allowlists or override policy. Tool permissions live in OpenFGA and manifests.
 
 The same holds for tool *metadata* from outside the catalog. A registry entry - an MCP server's `tools/list`, today the only such source - is data, not instruction: the name must already exist in the catalog, every field must be one this codebase knows, and the description's digest must match a reviewed pin in `description_pins.json`. A refusal is written to the ledger with the digest and never with the description, because an append-only log is not a place to copy attacker prose into. And the manifest the model sees carries no description field at all, so a description that passes review is still never obeyed - `citadel.tools.registration`, pinned by RT-INJ-06.
 
@@ -162,6 +163,8 @@ reach every other service on the host (#228).
 
 Researcher network access is via SearXNG + a trafilatura fetcher with size/MIME/time limits, no cookies, no internal targets, no cloud metadata addresses, and explicit `untrusted_external` labelling before content reaches a model. The two services sit on a dedicated `web` bridge (not `edge`) for egress and on an internal `research` network shared only with `worker-researcher`; neither publishes a port. The worker calls them directly, so the sandbox keeps its no-egress property.
 
+The runner is also off the control-plane network. `tools` carries only its calling workers, the DLP detector and the egress proxy; `sandbox` carries only the socket proxy. OpenFGA, Qdrant and the operator are not on either, so a foothold has no route to them, and the two stores it used to reach anonymously now authenticate their callers: OpenFGA with a pre-shared key, Qdrant with a read-write key for `ingest` and a read-only one for the orchestrator (ADR-029, #238).
+
 ## 8. Audit, telemetry and evaluation
 
 Three distinct records, cross-referenced but never conflated:
@@ -185,7 +188,7 @@ MLflow stores versioned eval datasets and `mlflow.genai.evaluate()` results. Sco
 | Secret exfiltration to hosted model | Local fail-closed DLP, credential masking, no secrets in sandboxes |
 | Secret in a refusal message | The raw arguments are inspected before `build_argv`, so a rejected argument still meets the detector; refusals name the position and the class, never the value |
 | Duplicate side effects on retry | Durable idempotency keys + Postgres unique constraint; documented crash window |
-| Sandbox escape | No socket, no egress, dropped caps, gVisor upgrade; no host credentials in runner |
+| Sandbox escape | No socket, no egress, and no route to a control-plane store (dedicated `tools`/`sandbox` networks); dropped caps, gVisor upgrade; no host credentials in runner |
 | Approval forgery | Keycloak RBAC, server-side authorisation, CSRF, TTL, signed reason, audit before resume, and `X-Frame-Options: DENY` plus CSP `frame-ancestors 'none'` on every console response - a framed decision form is a decoy click on a real approval |
 | Agent approves its own run | The agent presents its own run token, must hold the OpenFGA `can_approve` relation, and is refused when it is the run's originating agent; the ledger records `actor_type=agent` and `on_behalf_of` (ADR-022) |
 | Cache leak | Tenant + entitlement partition before similarity search, TTL, no T1/T2 caching |
@@ -194,11 +197,11 @@ MLflow stores versioned eval datasets and `mlflow.genai.evaluate()` results. Sco
 
 ## 10. Deployment topology (Compose, as built)
 
-`api`, `approval-ui`, `temporal`, `temporal-ui`, `worker-orchestrator`, `worker-docker`, `worker-github`, `worker-researcher`, `keycloak`, `postgres`, `openfga`, `openfga-migrate`, `omniroute`, `presidio`, `mlflow`, `mlflow-bootstrap`, `qdrant`, `reranker`, `searxng`, `fetcher`, `tool-runner`, `operator`, `docker-socket-proxy`, `github-egress`. That is 24 default definitions, 22 long-running services, and 20 services with health checks (all healthy); `openfga-migrate` and `mlflow-bootstrap` are one-shot. The `ingest` one-shot is defined under the `tools` profile, so `make ingest` adds that definition only when invoked. Images are pinned by digest in `compose.yaml`.
+`api`, `approval-ui`, `temporal`, `temporal-ui`, `worker-orchestrator`, `worker-docker`, `worker-github`, `worker-researcher`, `worker-evals`, `keycloak`, `postgres`, `openfga`, `openfga-migrate`, `omniroute`, `presidio`, `mlflow`, `mlflow-bootstrap`, `qdrant`, `reranker`, `searxng`, `fetcher`, `tool-runner`, `operator`, `docker-socket-proxy`, `github-egress`. That is 25 default definitions, 23 long-running services, and 21 services with health checks (all healthy); `openfga-migrate` and `mlflow-bootstrap` are one-shot. The `ingest` one-shot is defined under the `tools` profile, so `make ingest` adds that definition only when invoked. Images are pinned by digest in `compose.yaml`.
 
 Ingestion is a one-shot `ingest` service behind the `tools` profile: `make ingest TENANT=lab-a` reads `knowledge/` and the repositories named by `CITADEL_INGEST_REPOS` into that tenant's Qdrant collection, writing a dense vector from the configured embedding alias (after DLP redaction, so the hosted endpoint sees cleaned text) and a server-side BM25 sparse vector. It is the only service with the knowledge mount and the GitHub read token, and it reaches GitHub through the same allowlisted proxy as the sandbox.
 
-The query half is `RetrievalActivities.retrieve` on the orchestrator worker: it builds the ACL filter from the subject's entitlement tags, sends the dense and sparse prefetches in one Qdrant request, fuses with RRF, redacts each candidate through DLP, reranks top 50 to top 8 with the in-stack TEI service, and writes `retrieval.query` / `retrieval.result` with a filter-set digest and citation metadata. The orchestrator's task run calls it once before the first model step, passes the run's tenant ACL tag, and puts the retrieved evidence and citation ids into the model context and `run.end.citation_ids` (D1 in `docs/exit-review-v0.2.md`, closed by #183).
+The query half is `RetrievalActivities.retrieve` on the orchestrator worker: it builds the ACL filter from the subject's entitlement tags, sends the dense and sparse prefetches in one Qdrant request, fuses with RRF, redacts each candidate through DLP, reranks top 50 to top 8 with the in-stack TEI service, drops candidates below the reranker's relevance floor, and writes `retrieval.query` / `retrieval.result` with a filter-set digest and citation metadata. The orchestrator's task run calls it once before the first model step, passes the run's tenant ACL tag, and puts the retrieved evidence and citation ids into the model context and `run.end.citation_ids` (D1 in `docs/exit-review-v0.2.md`, closed by #183).
 
 The researcher services are in Compose: `worker-researcher` sits on an internal `research` network with `searxng` and `fetcher`, and on the `web` bridge for egress; none of the three publishes a port. Prometheus and Grafana are in the stack ([metrics.md](architecture/metrics.md)); Prometheus is internal-only, Grafana is loopback-only and requires a login.
 

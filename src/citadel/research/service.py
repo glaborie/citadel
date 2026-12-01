@@ -2,8 +2,12 @@
 
 Policy decides whether the Researcher may call `fetch_page`; this service
 decides whether the URL is a public page. It holds no secret and reaches only
-the public web, so an internal caller that bypasses the worker still cannot use
-it to read the compose network.
+the public web.
+
+It joins `research` (the worker, SearXNG and itself) and `web` (the internet),
+never `internal` or `edge`, so no general internal container can reach it as a
+proxy - only the worker, which is supposed to, and SearXNG, which already
+fetches the web (issue #305).
 """
 
 from __future__ import annotations
@@ -15,10 +19,13 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from citadel import __version__
+from citadel.env import schema_endpoints
 from citadel.research.fetch import FetchFailed, fetch_page
 from citadel.research.urlguard import UrlRefused
 
-app = FastAPI(title="Citadel Fetcher", version=__version__)
+# No opt-in: a service whose only callers are containers has no reader for its
+# schema, and the schema is a map of what a compromised peer could try (#233).
+app = FastAPI(title="Citadel Fetcher", version=__version__, **schema_endpoints(opt_in=False))
 
 
 class FetchRequest(BaseModel):

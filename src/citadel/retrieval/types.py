@@ -14,6 +14,10 @@ from typing import Any
 # import the request defaults without importing the Qdrant query module.
 CANDIDATES: int = 50
 TOP_K: int = 8
+# The reranker's floor. The pinned cross-encoder scores an unrelated chunk at
+# about 1e-5 and a relevant one above 0.9, so a chunk under this line is not
+# evidence; without it an unrelated corpus still fills top_k (#322).
+MIN_SCORE: float = 0.1
 
 
 @dataclass(frozen=True)
@@ -39,3 +43,6 @@ class RetrievalOutcome:
     filter_set_hash: str = ""
     citations: list[dict[str, Any]] = field(default_factory=list)
     chunks: list[dict[str, Any]] = field(default_factory=list)
+    # Labels the retrieved text earned (`untrusted_external`, `prompt_injection`).
+    # The workflow copies them onto the run so run.end can show a steered run (#239).
+    flags: list[str] = field(default_factory=list)

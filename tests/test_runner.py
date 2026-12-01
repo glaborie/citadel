@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 
 from citadel import dlp
 from citadel.identity import Principal, mint_run_token
+from citadel.limits import MAX_ARGUMENTS_BYTES
 from citadel.tools import runner
 from citadel.tools.bounds import bound
 from tests.conftest import AnalyzerResponse
@@ -191,6 +192,16 @@ def test_a_runner_without_a_verification_key_fails_closed(
     monkeypatch.delenv("CITADEL_RUN_TOKEN_PUBLIC_KEY")
     response = client.post("/execute", json=LOGS)
     assert response.status_code == 503
+    assert "argv" not in client.captured
+
+
+def test_oversize_arguments_are_refused_before_anything_runs(client: TestClient) -> None:
+    arguments = {"query": "x" * MAX_ARGUMENTS_BYTES}
+    response = client.post(
+        "/execute", json=body("docker", "inspect_containers", arguments)
+    )
+
+    assert response.status_code == 422
     assert "argv" not in client.captured
 
 

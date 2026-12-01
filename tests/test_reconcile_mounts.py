@@ -34,12 +34,22 @@ esac
 
 
 def _container(
-    name: str, service: str, working_dir: str | None, *, running: bool
+    name: str,
+    service: str,
+    working_dir: str | None,
+    *,
+    running: bool,
+    mounts: list[dict[str, str]] | None = None,
 ) -> dict[str, object]:
     labels = {"com.docker.compose.service": service}
     if working_dir is not None:
         labels["com.docker.compose.project.working_dir"] = working_dir
-    return {"Name": f"/{name}", "State": {"Running": running}, "Config": {"Labels": labels}}
+    return {
+        "Name": f"/{name}",
+        "State": {"Running": running},
+        "Config": {"Labels": labels},
+        "Mounts": mounts or [],
+    }
 
 
 def _run(tmp_path: pathlib.Path, containers: list[dict[str, object]], *args: str) -> str:
@@ -82,9 +92,7 @@ def test_a_container_from_a_pruned_worktree_is_retired(tmp_path: pathlib.Path) -
 
 
 def test_a_container_from_this_checkout_is_left_alone(tmp_path: pathlib.Path) -> None:
-    output = _run(
-        tmp_path, [_container("citadel-api-1", "api", str(tmp_path), running=False)]
-    )
+    output = _run(tmp_path, [_container("citadel-api-1", "api", str(tmp_path), running=False)])
     assert output.strip() == "", output
 
 
@@ -93,6 +101,52 @@ def test_a_running_container_from_another_checkout_is_left_alone(tmp_path: pathl
     output = _run(
         tmp_path,
         [_container("citadel-api-1", "api", str(tmp_path / "gone"), running=True)],
+    )
+    assert output.strip() == "", output
+
+
+def test_a_running_container_holding_another_checkouts_secret_is_retired(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Issue #332: the mounted file is live, so this container enforces a stale token."""
+    other = tmp_path / "other"
+    output = _run(
+        tmp_path,
+        [
+            _container(
+                "citadel-openfga-1",
+                "openfga",
+                str(other),
+                running=True,
+                mounts=[
+                    {
+                        "Type": "bind",
+                        "Source": str(other / "secrets" / "openfga_config"),
+                    }
+                ],
+            )
+        ],
+    )
+    assert "removed" in output, output
+    assert "openfga" in output, output
+
+
+def test_a_running_container_sharing_a_secrets_dir_is_left_alone(
+    tmp_path: pathlib.Path,
+) -> None:
+    """CITADEL_SECRETS_DIR may point every checkout at one set of files."""
+    shared = tmp_path / "shared"
+    output = _run(
+        tmp_path,
+        [
+            _container(
+                "citadel-openfga-1",
+                "openfga",
+                str(tmp_path / "other"),
+                running=True,
+                mounts=[{"Type": "bind", "Source": str(shared / "openfga_config")}],
+            )
+        ],
     )
     assert output.strip() == "", output
 

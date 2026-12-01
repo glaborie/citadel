@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import logging
 import os
 import time
 import urllib.error
@@ -24,12 +23,10 @@ from citadel import dlp, metrics, tool_outputs
 from citadel.approval_requests import record_request
 from citadel.audit import AuditLedger
 from citadel.db import tenant_connection
-from citadel.evals import baseline
-from citadel.evals import online as eval_online
-from citadel.evals.recorder import export_run
 from citadel.hashing import arguments_hash
 from citadel.identity import IdentityError
 from citadel.identity.run_token import (
+    WORKER_AUDIENCE,
     bind_identity,
     public_key_from_env,
     verify_run_token,
@@ -103,7 +100,7 @@ def _identity_refusal(call: ToolCall) -> tuple[str, str]:
         # a bad caller: refuse rather than trust the payload.
         return "identity.token_unverifiable", "the worker cannot verify run tokens"
     try:
-        context = verify_run_token(call.run_token, key)
+        context = verify_run_token(call.run_token, key, audience=WORKER_AUDIENCE)
     except IdentityError as exc:
         return "identity.token_invalid", f"the run token was rejected: {exc}"
     try:
@@ -205,6 +202,19 @@ def _stored_flags(stored: dict[str, Any]) -> list[str]:
     if not isinstance(flags, list):
         return []
     return [str(flag) for flag in flags if isinstance(flag, str)]
+
+
+def _third_party(tool: str, payload: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Label output that someone outside the tenant wrote, before it enters context.
+
+    The catalog decides which tools answer with third-party text. The label and the
+    flags travel with the payload so a replay of the stored row keeps both. The
+    label goes into the text before the event cap, so truncation cannot strip it.
+    """
+    spec = load_catalog().get(tool)
+    if spec is None or spec.content_origin != "external":
+        return payload, []
+    return payload, _label_streams(payload, source=tool)
 
 
 def _replayed(call: ToolCall, key: str, stored: dict[str, Any]) -> ToolResult:
@@ -756,6 +766,7 @@ class ToolActivities:
         reports = _dlp_reports(payload)
         if reports is not None:
             self._audit_dlp(call, reports)
+        payload, flags = _third_party(call.tool, payload)
         capped, output_ref, stored = cap_and_offload(self._dsn, call, payload)
         return ToolResult(
             status="executed",
@@ -768,6 +779,7 @@ class ToolActivities:
             output_truncated=bool(capped.get("truncated", False)),
             output_ref=output_ref,
             output_stored=stored,
+            content_flags=flags,
         )
 
     def _audit_dlp(self, call: ToolCall, reports: list[Any]) -> None:
@@ -796,6 +808,27 @@ class ToolActivities:
                 if isinstance(categories, list)
                 else "",
             )
+
+
+def _label_streams(payload: dict[str, Any], *, source: str) -> list[str]:
+    """Label each non-empty stream in place, and return the flags the text earned.
+
+    The flags come from the raw text, before any label is added, so the label
+    itself can never earn them; both streams are scanned because the
+    orchestrator falls back to stderr when stdout is empty.
+    """
+    streams = [
+        ("stdout", str(payload.get("stdout") or "")),
+        ("stderr", str(payload.get("stderr") or "")),
+    ]
+    scanned = "\n".join(text for _stream, text in streams if text)
+    flags = external_flags(scanned) if scanned else []
+    for stream, text in streams:
+        if text:
+            payload[stream] = label_untrusted(text, source=source)
+    if flags:
+        payload["content_flags"] = flags
+    return flags
 
 
 def _run_outputs(end: RunEnd) -> dict[str, Any]:
@@ -888,164 +921,6 @@ class RunActivities:
             inputs={**self._trace_inputs(end), "task": end.task},
             outputs=_run_outputs(end),
         )
-        try:
-            _offer_online_sample(end=end, dsn=self._dsn, audit=self._audit)
-        except Exception as exc:  # noqa: BLE001 - the run is over; a sampler cannot fail it
-            logging.getLogger(__name__).warning(
-                "online eval sample skipped for %s: %s", end.run_id, exc
-            )
-
-
-def _record_gate(text: str) -> tuple[str, dict[str, Any]]:
-    """The `record` DLP surface, as the eval export uses it."""
-    return dlp.gate(text, surface="record", analyzer_url=DLP_URL)
-
-
-def _sample_counts(*, dsn: str, tenant_id: str, day: str) -> tuple[int, list[tuple[Any, ...]]]:
-    """How many rows this tenant already has today, and enough history to compare.
-
-    The dataset id and the accepted row both live on `eval.sample` events. A bounded
-    history is enough: the comparison only reads rows with this dataset, pack and judge.
-    """
-    with tenant_connection(dsn, tenant_id) as conn:
-        taken = conn.execute(
-            "SELECT count(*) FROM audit_events WHERE tenant_id = %s"
-            " AND event_type = 'eval.sample' AND payload->>'day' = %s",
-            (tenant_id, day),
-        ).fetchone()
-        rows = conn.execute(
-            "SELECT seq, payload FROM audit_events WHERE tenant_id = %s"
-            " AND event_type = 'eval.sample' ORDER BY seq DESC LIMIT 100",
-            (tenant_id,),
-        ).fetchall()
-    return (int(taken[0]) if taken else 0), list(rows)
-
-
-def _previous_rows(rows: list[tuple[Any, ...]]) -> list[baseline.Row]:
-    """The sampled runs this tenant already has, as rows the same gate can compare."""
-    bodies = [
-        payload if isinstance(payload, dict) else json.loads(str(payload)) for _, payload in rows
-    ]
-    return [
-        baseline.row_from(body["key"], body["scores"], recorded=str(body.get("day", "unknown")))
-        for body in bodies
-        if isinstance(body, dict)
-        and isinstance(body.get("key"), dict)
-        and isinstance(body.get("scores"), dict)
-    ]
-
-
-def _score_payload(current: baseline.Row) -> dict[str, dict[str, object]]:
-    return {
-        name: {"passed": score.passed, "total": score.total, "gating": score.gating}
-        for name, score in current.scores.items()
-    }
-
-
-def _sample_payload(
-    *,
-    end: RunEnd,
-    policy: eval_online.Policy,
-    outcome: tuple[dict[str, Any], eval_online.Endpoint],
-    grades: list[Any],
-    rows: list[tuple[Any, ...]],
-) -> dict[str, Any]:
-    """What was exported, what it scored, and the diff the next sample reads back."""
-    record, endpoint = outcome
-    current = eval_online.row_for(record, grades=grades)
-    previous = _previous_rows(rows)
-    accepted = baseline.comparable(current.key, previous)
-    return {
-        "run_id": end.run_id,
-        "day": policy.day,
-        "dataset_id": endpoint.dataset_id,
-        "events": len(record["outputs"]["trajectory"]),
-        "failed_graders": [item.grader for item in grades if not item.passed],
-        "key": current.key.as_dict(),
-        "scores": _score_payload(current),
-        "compared_with": accepted.key.as_dict() if accepted is not None else None,
-        "regressions": baseline.compare(current.scores, accepted) if accepted is not None else [],
-        "report": eval_online.report(current, previous),
-    }
-
-
-def _sample_meta(events: list[dict[str, Any]]) -> eval_online.Meta:
-    """The run's own metadata, plus the schema version and judge this export claims."""
-    start = next((event for event in events if event.get("type") == "run.start"), {})
-    judge = [item.strip() for item in os.environ.get("CITADEL_EVAL_JUDGE", "").split(",")]
-    return eval_online.Meta(
-        model_alias=str(start.get("model_alias", "")),
-        prompt_pack_version=str(start.get("prompt_pack_version", "")),
-        dataset_version=int(os.environ.get("CITADEL_EVAL_DATASET_VERSION", "1")),
-        judge=tuple(item for item in judge if item),
-    )
-
-
-def _ledger_sample(
-    *, end: RunEnd, dsn: str, policy: eval_online.Policy, taken: int
-) -> eval_online.Sample:
-    """The run as the exporter sees it: the ledger's trajectory, and its metadata."""
-    events = export_run(dsn=dsn, tenant_id=end.tenant_id, run_id=end.run_id)
-    return eval_online.Sample(
-        events=events,
-        tenant_id=end.tenant_id,
-        run_id=end.run_id,
-        meta=_sample_meta(events),
-        policy=policy,
-        taken=taken,
-    )
-
-
-def _sample_endpoint(*, rows: list[tuple[Any, ...]], tracking: str) -> eval_online.Endpoint:
-    """Where the row goes: the id the last sample recorded, or a fresh dataset."""
-    return eval_online.Endpoint(
-        tracking_uri=tracking,
-        experiment_id=os.environ.get("MLFLOW_EXPERIMENT_ID", "1"),
-        dataset_id=eval_online.dataset_id_from(rows),
-    )
-
-
-def _audit_sample(
-    *,
-    end: RunEnd,
-    outcome: tuple[dict[str, Any], eval_online.Endpoint],
-    policy: eval_online.Policy,
-    rows: list[tuple[Any, ...]],
-    audit: AuditLedger,
-) -> None:
-    """The sampler's own ledger row: what was exported, what it scored, and the diff.
-
-    The scores and the row they were compared with are kept here so the next sample can
-    compare against them. That is the online counterpart of `evals/baseline.json`: same
-    key, same comparison, and the diff a reviewer reads is in the audit trail.
-    """
-    record = outcome[0]
-    grades = eval_online.replay(record)
-    audit.append(
-        tenant_id=end.tenant_id,
-        event_type="eval.sample",
-        actor_type="agent",
-        actor_id="orchestrator",
-        payload=_sample_payload(end=end, policy=policy, outcome=outcome, grades=grades, rows=rows),
-    )
-
-
-def _offer_online_sample(*, end: RunEnd, dsn: str, audit: AuditLedger) -> None:
-    """ADR-017 decision 3: a deterministic, bounded sample of real runs into the dataset.
-
-    Best-effort: the run has finished, so a failure here is a log line, not a failed
-    activity. A refusal (a secret in the trajectory) is the sampler working.
-    """
-    policy = eval_online.policy_from_env()
-    tracking = os.environ.get("MLFLOW_TRACKING_URI", "").rstrip("/")
-    if policy.rate <= 0 or not tracking:
-        return
-    taken, rows = _sample_counts(dsn=dsn, tenant_id=end.tenant_id, day=policy.day)
-    sample = _ledger_sample(end=end, dsn=dsn, policy=policy, taken=taken)
-    endpoint = _sample_endpoint(rows=rows, tracking=tracking)
-    outcome = eval_online.offer(sample, endpoint=endpoint, gate=_record_gate)
-    if outcome is not None:
-        _audit_sample(end=end, outcome=outcome, policy=policy, rows=rows, audit=audit)
 
 
 def _json_or_none(text: str) -> Any:

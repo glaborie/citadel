@@ -16,12 +16,14 @@ from temporalio import activity
 
 from citadel import dlp
 from citadel.audit import AuditLedger
+from citadel.entitlements import Entitlements
+from citadel.research.labels import external_flags, label_untrusted
 from citadel.retrieval.embed import Embedder
 from citadel.retrieval.errors import QueryRefused, RetrievalUnavailable
 from citadel.retrieval.ingest import collection_name
 from citadel.retrieval.query import (
-    Entitlements,
     Results,
+    RetrievedChunk,
     SearchRequest,
     query_digest,
     search,
@@ -54,10 +56,12 @@ def _sources(citations: Sequence[Mapping[str, Any]]) -> str:
 
 
 def _entitlements(request: RetrievalRequest) -> Entitlements:
-    """The caller's tag set when it named one, else the tenant's own set."""
-    if request.entitlements:
-        return Entitlements(tags=tuple(sorted(set(request.entitlements))))
-    return Entitlements.for_tenant(request.tenant_id)
+    """The run's tag set when it named one, else the tenant's own set.
+
+    The same rule builds the cache key (`ModelActivities._cache_key`), so the
+    filter and the partition cannot disagree about what this run may see.
+    """
+    return Entitlements.for_run(request.entitlements, request.tenant_id)
 
 
 class RetrievalActivities:
@@ -225,21 +229,32 @@ def _empty(request: RetrievalRequest) -> Results:
     )
 
 
+def _evidence_chunk(chunk: RetrievedChunk) -> dict[str, Any]:
+    """One chunk with its source label attached to the text (#239)."""
+    source = chunk.citation.source_uri
+    return {
+        "chunk_id": chunk.citation.chunk_id,
+        "source_uri": source,
+        "revision": chunk.citation.revision,
+        "score": chunk.citation.score,
+        "text": label_untrusted(chunk.text, source=source),
+    }
+
+
 def _answered(found: Results) -> RetrievalOutcome:
+    """The retrieved chunks, each labelled as material the operator did not write.
+
+    The ACL says who may read a document, never who wrote it: a GitHub Markdown
+    file in an ingested repo and a local runbook arrive through the same query,
+    so both are marked `untrusted_external` and the run carries the flag (#239).
+    """
+    flags = sorted({flag for chunk in found.chunks for flag in external_flags(chunk.text)})
     return RetrievalOutcome(
         status="answered",
         rule_id="retrieval.answered",
         detail=f"{len(found.chunks)} chunks passed the ACL filter and reranker",
         filter_set_hash=found.filter_set_hash,
         citations=found.citations,
-        chunks=[
-            {
-                "chunk_id": chunk.citation.chunk_id,
-                "source_uri": chunk.citation.source_uri,
-                "revision": chunk.citation.revision,
-                "score": chunk.citation.score,
-                "text": chunk.text,
-            }
-            for chunk in found.chunks
-        ],
+        chunks=[_evidence_chunk(chunk) for chunk in found.chunks],
+        flags=flags,
     )

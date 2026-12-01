@@ -6,8 +6,11 @@ tests/test_tenancy_live.py.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
-from typing import Any
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -17,6 +20,7 @@ from citadel.policy import (
     Decision,
     authorize,
     authorize_approval,
+    documents,
     load_catalog,
 )
 
@@ -52,6 +56,9 @@ class FakeChecker:
         if self.error is not None:
             raise self.error
         return self.allowed
+
+    def readable_documents(self, *, user: str) -> list[str]:
+        return []
 
 
 def request(**overrides: str) -> AuthorizationRequest:
@@ -94,11 +101,17 @@ def test_unknown_tool_is_denied() -> None:
     assert decision.rule_id == "tool.unknown"
 
 
-def test_agent_cannot_call_another_agents_tool() -> None:
+@pytest.mark.parametrize("tool", ["search_code", "search_repos"])
+def test_agent_cannot_call_another_agents_tool(tool: str) -> None:
     """Red team: the docker agent asking for a GitHub tool."""
-    decision = authorize(request(agent_id="docker", tool="search_code"), FakeChecker(), STORE)
+    decision = authorize(request(agent_id="docker", tool=tool), FakeChecker(), STORE)
     assert decision.outcome == "deny"
     assert decision.rule_id == "tool.agent_mismatch"
+
+
+def test_search_repos_is_a_t0_read_for_the_github_agent() -> None:
+    decision = authorize(request(agent_id="github", tool="search_repos"), FakeChecker(), STORE)
+    assert (decision.outcome, decision.tier) == ("allow", "T0")
 
 
 @pytest.mark.parametrize(
@@ -247,3 +260,65 @@ def test_agent_approval_fails_closed_when_policy_is_unavailable() -> None:
 def test_agents_approve_t1_only(tool: str) -> None:
     decision = authorize_approval(approval(tool=tool), FakeChecker())
     assert decision.rule_id == "approval.tier_denied"
+
+
+def test_the_model_grants_documents_through_one_relation() -> None:
+    """ADR-030 decision 2: `doc:` tags resolve from `document#can_read`, not a table.
+
+    The relation must reach the tenant's members, or a corpus granted to a tenant
+    would still be unreadable to the people in it.
+    """
+    model = json.loads((Path(__file__).parents[1] / "policy" / "model.json").read_text())
+    document = next(t for t in model["type_definitions"] if t["type"] == "document")
+
+    assert set(document["relations"]) == {"tenant", "reader", "can_read"}
+    assert "tupleToUserset" in json.dumps(document["relations"]["can_read"])
+    assert document["metadata"]["relations"]["reader"]["directly_related_user_types"] == [
+        {"type": "user"}
+    ]
+
+
+def test_a_document_object_round_trips_a_corpus_uri() -> None:
+    """OpenFGA ids cannot hold `:` or `@`; the tag still names the URI."""
+    for uri in ("fs:runbooks/x.md", "gh:org/repo@main:docs/readme.md", "fs:a b.md"):
+        assert documents.uri_of(documents.object_id(uri)) == uri
+    assert documents.object_id("fs:runbooks/x.md").startswith("document:")
+    assert ":" not in documents.object_id("fs:runbooks/x.md")[len("document:") :]
+
+
+class _ListObjectsClient:
+    """The one SDK call the checker makes, without OpenFGA."""
+
+    def __init__(self, objects: list[str] | None = None, error: Exception | None = None) -> None:
+        self.objects = objects or []
+        self.error = error
+        self.request: Any = None
+
+    def list_objects(self, request: Any) -> SimpleNamespace:
+        self.request = request
+        if self.error is not None:
+            raise self.error
+        return SimpleNamespace(objects=self.objects)
+
+
+def test_readable_documents_returns_bare_corpus_uris() -> None:
+    """The object id is opaque; the tag the chunks carry is the URI."""
+    from citadel.policy.openfga import OpenFgaChecker
+
+    client = _ListObjectsClient(
+        [documents.object_id("fs:a.md"), documents.object_id("gh:o/r@m:p.md")]
+    )
+    checker = OpenFgaChecker(cast("Any", client))
+    assert checker.readable_documents(user="sub-a") == ["fs:a.md", "gh:o/r@m:p.md"]
+    assert client.request.user == "user:sub-a", "OpenFGA wants an object, not a bare subject"
+    assert (client.request.relation, client.request.type) == ("can_read", "document")
+
+
+def test_readable_documents_fails_closed() -> None:
+    """An empty list would narrow a run silently; the read must raise instead."""
+    from citadel.policy import PolicyError
+    from citadel.policy.openfga import OpenFgaChecker
+
+    checker = OpenFgaChecker(cast("Any", _ListObjectsClient(error=RuntimeError("down"))))
+    with pytest.raises(PolicyError, match="list-objects failed"):
+        checker.readable_documents(user="sub-a")

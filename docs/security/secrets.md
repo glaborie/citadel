@@ -40,7 +40,10 @@ worktree's paths. Once the worktree is pruned, a stopped container cannot start
 at all: the daemon fails the bind mount before the process exists and
 `docker compose up` aborts, taking the rest of the stack with it. `make up` and
 `make rebuild` retire those containers first (`scripts/reconcile-mounts.py`,
-issue #271) so compose recreates them from the checkout you invoked from.
+issue #271) so compose recreates them from the checkout you invoked from. That
+includes a *running* container still reading another checkout's file secret: the
+mounted file is live, so the other checkout's token stays in effect after this
+one rotates its own (#332), and OpenFGA answers the drift check with 401.
 
 Check the invariant:
 
@@ -169,6 +172,23 @@ worker. It is optional in SOPS: if unset, `scripts/provision-secrets.sh` generat
 Prometheus so it reloads the file. The API and workers read it per request. An
 unset or unreadable file makes the endpoint answer `503`; it never falls back to
 an open scrape.
+
+### Control-plane store keys
+
+`OPENFGA_API_TOKEN`, `QDRANT_API_KEY` and `QDRANT_READ_ONLY_API_KEY` are optional
+in SOPS, like the metrics token: unset, `scripts/provision-secrets.sh` generates
+`secrets/openfga_api_token`, `secrets/qdrant_api_key` and
+`secrets/qdrant_read_only_key` once and keeps them. OpenFGA runs with
+`authn.method: preshared` and its image is distroless, so `secrets/openfga_config`
+is derived from the token file and mounted at `/etc/openfga/config.yaml`; do not
+edit it by hand. Qdrant reads both keys at start-up from mounted files that its
+entrypoint exports, never from `Config.Env` (#221). See ADR-029.
+
+To rotate the policy key: `sops edit secrets/citadel.env` (or delete
+`secrets/openfga_api_token` to regenerate), `make up`, then recreate every
+reader: `api`, all four workers and `policy-bootstrap`. Qdrant reads its keys
+once, so rotate `QDRANT_API_KEY` and `QDRANT_READ_ONLY_API_KEY` in the same edit
+and recreate `qdrant` with its readers (`worker-orchestrator`, `ingest`).
 
 ### Grafana admin password
 

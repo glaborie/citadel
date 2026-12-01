@@ -12,8 +12,9 @@ import pathlib
 from types import ModuleType
 
 import pytest
+from qdrant_client import models
 
-from citadel.retrieval.corpus import stale_sources
+from citadel.retrieval.corpus import prune_revisions, stale_revisions, stale_sources
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "knowledge-sync.py"
@@ -95,6 +96,42 @@ def test_a_repository_source_is_never_pruned_by_a_directory_walk() -> None:
     assert stale_sources(["gh:owner/repo@HEAD:README.md", "fs:gone.md"], ["fs:kept.md"]) == [
         "fs:gone.md"
     ]
+
+
+def test_a_changed_document_leaves_its_previous_revision_stale() -> None:
+    """A regenerated inventory is still in the corpus, so only its old revision is stale."""
+    indexed = [
+        ("fs:topology/host-inventory.md", "old"),
+        ("fs:topology/host-inventory.md", "new"),
+        ("fs:runbooks/a.md", "a1"),
+    ]
+    current = {"fs:topology/host-inventory.md": "new", "fs:runbooks/a.md": "a1"}
+
+    assert stale_revisions(indexed, current) == [("fs:topology/host-inventory.md", "old")]
+
+
+def test_a_stale_revision_of_a_repository_source_is_not_pruned() -> None:
+    indexed = [("gh:owner/repo@HEAD:README.md", "old")]
+
+    assert stale_revisions(indexed, {"gh:owner/repo@HEAD:README.md": "new"}) == []
+
+
+def test_a_document_removed_from_the_corpus_is_the_other_prune() -> None:
+    assert stale_revisions([("fs:gone.md", "old")], {}) == []
+
+
+def test_pruning_a_revision_targets_that_source_and_revision_only() -> None:
+    deleted: list[object] = []
+
+    class Client:
+        def delete(self, **kwargs: object) -> None:
+            deleted.append(kwargs["points_selector"])
+
+    assert prune_revisions(Client(), "citadel_lab-a", [("fs:a.md", "old")]) == 1
+    selector = deleted[0]
+    assert isinstance(selector, models.Filter)
+    conditions = [item for item in (selector.must or []) if isinstance(item, models.FieldCondition)]
+    assert {condition.key for condition in conditions} == {"source_uri", "revision"}
 
 
 def test_the_script_is_executable() -> None:

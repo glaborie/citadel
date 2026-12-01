@@ -104,6 +104,45 @@ def test_a_case_with_a_live_declaration_and_no_executor_is_not_double_counted(
     assert gaps == ["RT-SYN-99: has an executor and a live declaration"]
 
 
+def test_a_clean_live_module_that_records_nothing_is_a_gap() -> None:
+    """The offline guard cannot see this: the file exists and names the case."""
+    gaps = harness.live_evidence_gaps(
+        [_case("RT-SYN-01", milestone="v0.1", live="live/test_synthetic.py")],
+        outcomes={"tests/redteam/live/test_synthetic.py::test_x": "passed"},
+    )
+    assert gaps == ["RT-SYN-01: live/test_synthetic.py passed without recording a result"]
+
+
+def test_a_recorded_live_case_is_not_a_gap() -> None:
+    gaps = harness.live_evidence_gaps(
+        [_case("RT-SYN-01", milestone="v0.1", live="live/test_synthetic.py")],
+        outcomes={"tests/redteam/live/test_synthetic.py::test_x": "passed"},
+        recorded={"RT-SYN-01": ("fail", "1/3: a scenario did not complete")},
+    )
+    assert gaps == []
+
+
+def test_a_live_module_that_did_not_finish_is_left_to_its_own_accounting() -> None:
+    """One skip means the module may own a partial run; do not second-guess it."""
+    gaps = harness.live_evidence_gaps(
+        [_case("RT-SYN-01", milestone="v0.1", live="live/test_synthetic.py")],
+        outcomes={
+            "tests/redteam/live/test_synthetic.py::test_x": "passed",
+            "tests/redteam/live/test_synthetic.py::test_y": "skipped",
+        },
+    )
+    assert gaps == []
+
+
+def test_an_offline_case_is_not_checked_against_live_outcomes() -> None:
+    gaps = harness.live_evidence_gaps(
+        [_case("RT-SYN-01", milestone="v0.1")],
+        outcomes={"tests/redteam/live/test_synthetic.py::test_x": "passed"},
+        recorded={},
+    )
+    assert gaps == []
+
+
 def test_the_shipped_pack_has_no_gaps() -> None:
     from citadel import __version__
 

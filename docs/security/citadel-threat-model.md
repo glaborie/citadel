@@ -97,7 +97,7 @@ flowchart TD
 |---|---|---|---|---|
 | B1 host to stack | published port to a service | per-service (Keycloak, bearer token, or none) | plain HTTP on the host | `compose.yaml` publishes five ports; four on all interfaces |
 | B2 user to API | browser to `/runs` | Keycloak JWT, `tenant` claim required | inside the stack | `src/citadel/api/app.py` module docstring, `current_principal` |
-| B3 API to workers | Temporal workflow input | signed Ed25519 run token | Temporal | `src/citadel/identity/run_token.py` (`mint_run_token`, `verify_run_token`) |
+| B3 API to workers | Temporal workflow input | signed Ed25519 run token, `aud` names the presenting component | Temporal | `src/citadel/identity/run_token.py` (`mint_run_token`, `verify_run_token`) |
 | B4 worker to policy | `authorize()` | service call, no caller identity beyond the request | internal network | `src/citadel/policy/authorize.py` |
 | B5 worker to sandbox | `/execute` | run token, verified with the public key only | internal network | `compose.yaml` `tool-runner` env |
 | B6 sandbox to Docker | socket | proxy allowlist, `POST=0` | loopback within stack | `compose.yaml` `docker-socket-proxy` |
@@ -160,6 +160,7 @@ Explicitly not assumed:
 | AP10 | Local user escalates to root and reads the secret files | Medium | High | Medium | file custody only; `secrets/` is mode 0644 by design | #223; `docs/security/secrets.md` | #223 stays open as a host defect (passwordless `sudo`, `INPUT ACCEPT`); trusting the LAN lowers the likelihood, not the impact |
 | AP11 | Cost exhaustion through repeated runs | Medium | Low | Low | `max_steps` 6, `max_tokens` 8000, workflow timeouts, approval TTL | `src/citadel/model/types.py:68-69`, `src/citadel/workflows/orchestrator.py:177`, `src/citadel/ratelimit.py` | closed by #256: a per-credential token bucket charged before the request reaches the database. What remains is in-process state, so a second `api` replica would need a shared store |
 | AP12 | Compromised reranker process | Low | Medium | Low | internal-only, no published port | `compose.yaml` `reranker` | runs as root with default caps and no pid/memory limit; the owner confirmed this is an oversight to fix, not an accepted constraint (#227) |
+| AP13 | A peer on the `research` network uses the fetcher as a public-web proxy | Low | Medium | Low | fetcher joins `research` and `web` only, never `internal` or `edge`; URL guard refuses private targets | `compose.yaml` `fetcher` networks; `src/citadel/research/urlguard.py` | the only other members are the worker (which is meant to call it) and SearXNG (which already fetches the web), so a run token on `/fetch` would add nothing today (#305) |
 
 ## 6. Mitigations, in order
 
@@ -174,8 +175,10 @@ first two items are the ones that survive that decision unchanged.
    regress: add a case where a pinned description is edited.
 3. **AP11 — the ingress limiter is in place (#256).** `RunBudget` charges one
    run per `(tenant, user)` before the request reaches the database and refuses
-   with 429 plus `Retry-After`. The one thing to keep true: the bucket is
-   in-process, so it needs a shared store the day a second `api` replica exists.
+   with 429 plus `Retry-After`. Approval decisions have their own bucket, so a
+   console retry loop cannot grow the ledger without limit (#304). The one thing
+   to keep true: the buckets are in-process, so they need a shared store the day
+   a second `api` replica exists.
 4. **AP12 — apply the ADR-012 flag set to the reranker image.** Non-root user,
    `cap_drop: ALL`, `no-new-privileges`, pid and memory limits. Confirmed as a
    fix rather than an accepted upstream constraint; filed as #227.

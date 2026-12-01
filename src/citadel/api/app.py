@@ -10,11 +10,13 @@ provider all fail closed.
 import asyncio
 import hashlib
 import json
+import logging
 import math
 import os
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Annotated, Any, Final
+from typing import Annotated, Any, Final, Literal
 
 import jwt
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -25,7 +27,8 @@ from citadel import __version__, dlp, metrics, telemetry, tool_outputs
 from citadel.approval_requests import close_request
 from citadel.audit import AuditLedger
 from citadel.db import tenant_connection
-from citadel.env import secret
+from citadel.entitlements import Entitlements
+from citadel.env import schema_endpoints, secret
 from citadel.hashing import arguments_hash
 from citadel.identity import (
     IdentityError,
@@ -34,16 +37,19 @@ from citadel.identity import (
     mint_run_token,
     verify_run_token,
 )
-from citadel.identity.run_token import DEFAULT_TTL_SECONDS, private_key_from_env
+from citadel.identity.run_token import API_AUDIENCE, DEFAULT_TTL_SECONDS, private_key_from_env
+from citadel.limits import MAX_REASON_CHARS, BoundedArguments
 from citadel.policy import (
     ApprovalAuthorization,
     AuthorizationRequest,
+    PolicyError,
     RelationChecker,
     authorize,
     authorize_approval,
 )
 from citadel.policy.openfga import build_checker
-from citadel.ratelimit import RunBudget, runs_per_minute
+from citadel.ratelimit import RunBudget, approvals_per_minute, runs_per_minute
+from citadel.retrieval.errors import QueryRefused
 from citadel.runs import PostgresRunStore
 from citadel.skills import SkillPack, SkillPackError, SkillPackMissing, load_pack
 from citadel.workflows.orchestrator import RunWorkflow
@@ -63,15 +69,6 @@ EXECUTION_MARGIN_SECONDS: Final = 120
 def run_token_ttl() -> int:
     return max(DEFAULT_TTL_SECONDS, APPROVAL_TTL + EXECUTION_MARGIN_SECONDS)
 
-# Values that turn CITADEL_EXPOSE_API_DOCS on. Unset, empty or anything else is
-# off: a typo must not publish the schema, and these paths are served before
-# any auth exists to answer for them.
-_EXPOSE_DOCS_TRUTHY = frozenset({"1", "true", "yes", "on"})
-
-
-def _expose_api_docs() -> bool:
-    return os.environ.get("CITADEL_EXPOSE_API_DOCS", "").strip().lower() in _EXPOSE_DOCS_TRUTHY
-
 
 class AuthorizeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -84,12 +81,17 @@ class AuthorizeRequest(BaseModel):
 class ApprovalRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    # The pending row's id, not (run, tool): a run can propose the same tool
+    # twice, and only the row names the child that actually parked (#244).
+    request_id: uuid.UUID
     run_id: str
     tool: str
     agent_id: str
-    arguments: dict[str, Any] = {}
+    # Bounded at parse time: an oversize payload is refused before it reaches
+    # the ledger, the detector or a workflow signal (see `citadel.limits`).
+    arguments: BoundedArguments = {}
     approved: bool
-    reason: str
+    reason: str = Field(max_length=MAX_REASON_CHARS)
 
 
 @dataclass(frozen=True)
@@ -113,8 +115,11 @@ class RunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     agent_id: str = Field(min_length=1)
-    scopes: list[str] = []
-    risk_tier: str = "T0"
+    # No scopes field: the run carries the caller's verified Keycloak roles, so
+    # a body cannot widen its own authority, and accepting the key only invited
+    # the belief that it could (#305). The tier is written to the ledger and the
+    # trace, so an unranked value would mislabel the audit record.
+    risk_tier: Literal["T0", "T1", "T2"] = "T0"
     # Provenance the trajectory needs; an unspecified pack or alias is not
     # reproducible, so the caller has to name them.
     prompt_pack_version: str = Field(min_length=1)
@@ -159,6 +164,21 @@ def _verifier_from_env() -> KeycloakVerifier:
     return KeycloakVerifier(issuer=issuer, audience=audience, keys=keys)
 
 
+def _entitlements(checker: RelationChecker, principal: Principal) -> list[str]:
+    """The run's frozen ACL tags: the tenant plus every document it may read.
+
+    One value, two consumers (ADR-030): the retrieval filter and the cache
+    partition. A failed read refuses the run rather than narrowing it silently.
+    """
+    try:
+        documents = checker.readable_documents(user=principal.user_id)
+        return list(Entitlements.for_tenant(principal.tenant_id, documents=documents).tags)
+    except (PolicyError, QueryRefused) as exc:
+        raise HTTPException(
+            status_code=503, detail=f"entitlements could not be resolved: {exc}"
+        ) from exc
+
+
 def create_app(
     *,
     verifier: KeycloakVerifier | None = None,
@@ -168,18 +188,15 @@ def create_app(
     budget: RunBudget | None = None,
 ) -> FastAPI:
     # The schema is a complete map of the attack surface, so it is served only
-    # when an environment opts in (#220). Redoc is never served; /docs and
-    # /openapi.json ride the same flag. Read per app, not at import, so tests
-    # can toggle it by rebuilding the app.
-    expose_docs = _expose_api_docs()
+    # when an environment opts in (#220, #233). Read per app, not at import, so
+    # tests can toggle it by rebuilding the app.
     # One budget per app, so a rebuilt app in a test starts from a full bucket.
     run_budget = budget if budget is not None else RunBudget(runs_per_minute())
+    decision_budget = RunBudget(approvals_per_minute())
     app = FastAPI(
         title="Citadel API",
         version=__version__,
-        docs_url="/docs" if expose_docs else None,
-        redoc_url=None,
-        openapi_url="/openapi.json" if expose_docs else None,
+        **schema_endpoints(opt_in=True),
     )
     # The trace's free-text fields export only through the DLP gate: even with the
     # explicit CITADEL_TRACE_CONTENT=full opt-in, a refused field ships as its hash.
@@ -210,8 +227,34 @@ def create_app(
         try:
             return active.verify(authorization.removeprefix("Bearer ").strip())
         except IdentityError as exc:
-            # Never fall back to a default tenant or an anonymous principal.
-            raise HTTPException(status_code=401, detail=str(exc)) from exc
+            # Never fall back to a default tenant or an anonymous principal. The
+            # provider's text can quote the token or the key it failed against,
+            # so it is logged and the caller gets a constant (#305).
+            logging.getLogger(__name__).warning("bearer verification failed: %s", exc)
+            raise HTTPException(status_code=401, detail="invalid bearer token") from exc
+
+    def _charge(
+        budget: RunBudget,
+        principal: tuple[str, str],
+        *,
+        counter: Callable[[], None],
+        detail: str,
+    ) -> None:
+        """Take one token, or refuse with 429 and the wait the bucket reports.
+
+        A refusal is counted, never written to the ledger: the limiter exists to
+        stop a loop becoming work, and an append per refused request would be
+        that work (and a 500 whenever the database is the thing that is down).
+        """
+        wait = budget.take(*principal)
+        if wait is None:
+            return
+        counter()
+        raise HTTPException(
+            status_code=429,
+            detail=detail,
+            headers={"Retry-After": str(max(1, math.ceil(wait)))},
+        )
 
     def budgeted_principal(
         principal: Annotated[Principal, Depends(current_principal)],
@@ -222,18 +265,13 @@ def create_app(
         database, and before the body is inspected, so an exhausted credential
         cannot use 4xx detail to probe which agents exist.
         """
-        wait = run_budget.take(principal.tenant_id, principal.user_id)
-        if wait is None:
-            return principal
-        # A refusal is counted, not written to the ledger: the limiter exists to
-        # stop a loop becoming work, and an append per refused request would be
-        # that work (and a 500 whenever the database is the thing that is down).
-        metrics.run_refused()
-        raise HTTPException(
-            status_code=429,
+        _charge(
+            run_budget,
+            (principal.tenant_id, principal.user_id),
+            counter=metrics.run_refused,
             detail="run budget exhausted; retry after the given delay",
-            headers={"Retry-After": str(max(1, math.ceil(wait)))},
         )
+        return principal
 
     def current_approver(
         authorization: Annotated[str | None, Header()] = None,
@@ -250,8 +288,8 @@ def create_app(
         active = verifier if verifier is not None else _verifier_from_env()
         try:
             principal = active.verify(token)
-        except IdentityError as user_error:
-            return _agent_approver(token, user_error)
+        except IdentityError:
+            return _agent_approver(token)
         return Approver(
             tenant_id=principal.tenant_id,
             actor_type="user",
@@ -259,7 +297,7 @@ def create_app(
             roles=principal.roles,
         )
 
-    def _agent_approver(token: str, user_error: IdentityError) -> Approver:
+    def _agent_approver(token: str) -> Approver:
         """The second credential: a run token, whose agent identity is verified.
 
         Reached only after the user token was refused, and it refuses in turn rather
@@ -270,9 +308,12 @@ def create_app(
         except (KeyError, IdentityError, ValueError) as exc:
             raise HTTPException(status_code=503, detail="api cannot verify run tokens") from exc
         try:
-            context = verify_run_token(token, key.public_key())
+            context = verify_run_token(token, key.public_key(), audience=API_AUDIENCE)
         except IdentityError as exc:
-            raise HTTPException(status_code=401, detail=str(user_error)) from exc
+            # Same constant as the user path: which credential was tried, and
+            # why it failed, is not the caller's to learn (#305).
+            logging.getLogger(__name__).warning("approval verification failed: %s", exc)
+            raise HTTPException(status_code=401, detail="invalid bearer token") from exc
         return Approver(
             tenant_id=context.tenant_id,
             actor_type="agent",
@@ -321,6 +362,9 @@ def create_app(
                     f" agent {body.agent_id!r} runs {pack.name!r}"
                 ),
             )
+        # Resolved before anything is claimed: a policy read that fails refuses
+        # the run with no row behind it.
+        entitlements = _entitlements(_checker(), principal) if body.task else []
         run_id = str(uuid.uuid4())
         token, context = mint_run_token(
             principal,
@@ -394,7 +438,7 @@ def create_app(
                         task=body.task,
                         model_alias=body.model_alias,
                         prompt_pack_version=body.prompt_pack_version,
-                        entitlements=sorted(principal.roles),
+                        entitlements=entitlements,
                         run_token=token,
                     )
                 )
@@ -415,12 +459,14 @@ def create_app(
                         "safety_flags": ["workflow_not_started"],
                     },
                 )
+                # The transport error can name a host, a namespace or a token:
+                # it goes to the log, and the caller is told only what happened.
+                logging.getLogger(__name__).warning(
+                    "run %s recorded but its workflow did not start: %s", run_id, exc
+                )
                 raise HTTPException(
                     status_code=503,
-                    detail=(
-                        f"run {run_id} was recorded but its workflow did not start:"
-                        f" {str(exc)[:200]}"
-                    ),
+                    detail=f"run {run_id} was recorded but its workflow did not start",
                 ) from exc
 
         return {"run_id": context.run_id, "tenant_id": context.tenant_id}
@@ -488,6 +534,15 @@ def create_app(
         body: ApprovalRequest,
         approver: Annotated[Approver, Depends(current_approver)],
     ) -> dict[str, Any]:
+        # Charged after authentication and before any read, detector call, ledger
+        # append or signal. Its own bucket: a console stuck retrying must not stop
+        # colleagues creating runs.
+        _charge(
+            decision_budget,
+            (approver.tenant_id, approver.actor_id),
+            counter=metrics.approval_refused,
+            detail="approval budget exhausted; retry after the given delay",
+        )
         with tenant_connection(_dsn(), approver.tenant_id) as conn:
             run = conn.execute(
                 "SELECT user_id, agent_id FROM runs WHERE id = %s", (body.run_id,)
@@ -496,6 +551,8 @@ def create_app(
             raise HTTPException(status_code=404, detail="run not found in this tenant")
         run_user, run_agent = str(run[0]), str(run[1])
 
+        # Identity before row state: a caller who may not decide at all is
+        # refused without learning whether anything is pending.
         if approver.actor_type == "user":
             if "approver" not in approver.roles:
                 raise HTTPException(status_code=403, detail="approver role required")
@@ -513,14 +570,35 @@ def create_app(
                         "rule_id": "approval.run_mismatch",
                     },
                 )
-            # The taint is what the pending row records (ADR-028), read back
-            # here: the caller's body never gets to claim the call is clean.
-            with tenant_connection(_dsn(), approver.tenant_id) as conn:
-                pending = conn.execute(
-                    "SELECT content_flags FROM approval_requests"
-                    " WHERE run_id = %s AND tool = %s AND status = 'pending'",
-                    (body.run_id, body.tool),
-                ).fetchone()
+            relation = "can_approve"
+            decided_by = f"agent:{approver.tenant_id}/{approver.actor_id}"
+
+        # The decision names the row, not (run, tool): the same run can ask for
+        # the same tool twice, from two parked children, and each call needs its
+        # own answer. The run and tool in the body stay as a consistency check,
+        # because they name the call in the ledger, the DLP surfaces and the
+        # signal.
+        with tenant_connection(_dsn(), approver.tenant_id) as conn:
+            row = conn.execute(
+                "SELECT run_id, tool, content_flags, workflow_id, status"
+                " FROM approval_requests WHERE id = %s::uuid",
+                (str(body.request_id),),
+            ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="approval not found in this tenant")
+        row_run, row_tool, flags, parked, state = row
+        if (str(row_run), str(row_tool)) != (body.run_id, body.tool):
+            raise HTTPException(
+                status_code=409, detail="request_id does not name this run and tool"
+            )
+        # The taint is what the pending row records (ADR-028), read back here:
+        # the caller's body never gets to claim the call is clean.
+        content_flags = list(flags)
+        # The row is the only durable record of which child workflow parked: its
+        # id carries the task-run step, so run and tool cannot rebuild it.
+        workflow_id = str(parked)
+
+        if approver.actor_type != "user":
             verdict = authorize_approval(
                 ApprovalAuthorization(
                     tenant_id=approver.tenant_id,
@@ -529,7 +607,7 @@ def create_app(
                     approving_user=approver.on_behalf_of or "",
                     origin_user=run_user,
                     tool=body.tool,
-                    content_flags=list(pending[0]) if pending else [],
+                    content_flags=content_flags,
                 ),
                 _checker(),
             )
@@ -538,20 +616,11 @@ def create_app(
                     status_code=403,
                     detail={"reason": verdict.reason, "rule_id": verdict.rule_id},
                 )
-            relation = "can_approve"
-            decided_by = f"agent:{approver.tenant_id}/{approver.actor_id}"
 
-        # The row is the only durable record of which child workflow parked: its
-        # id carries the task-run step, so run and tool cannot rebuild it.
-        with tenant_connection(_dsn(), approver.tenant_id) as conn:
-            parked = conn.execute(
-                "SELECT workflow_id FROM approval_requests"
-                " WHERE run_id = %s AND tool = %s AND status = 'pending'",
-                (body.run_id, body.tool),
-            ).fetchone()
-        if parked is None:
-            raise HTTPException(status_code=409, detail="no pending approval for this run and tool")
-        workflow_id = str(parked[0])
+        if str(state) != "pending":
+            # A second click on a decided row, or a race with the TTL sweep:
+            # deciding it again would double-count the answer.
+            raise HTTPException(status_code=409, detail=f"approval is already {state}")
         if not workflow_id:
             raise HTTPException(status_code=409, detail="approval recorded no workflow to resume")
 
@@ -674,16 +743,18 @@ def create_app(
         try:
             asyncio.run(_signal_decision(workflow_id, decision))
         except Exception as exc:
+            logging.getLogger(__name__).warning(
+                "workflow %s did not accept the approval decision: %s", workflow_id, exc
+            )
             raise HTTPException(
                 status_code=502,
-                detail=f"workflow {workflow_id} did not accept the decision: {str(exc)[:200]}",
+                detail=f"workflow {workflow_id} did not accept the decision",
             ) from exc
 
         close_request(
             dsn=_dsn(),
             tenant_id=approver.tenant_id,
-            run_id=body.run_id,
-            tool=body.tool,
+            request_id=str(body.request_id),
             approved=body.approved,
             approver=decided_by,
             reason=reason,

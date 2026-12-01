@@ -74,6 +74,7 @@ class RelationChecker(Protocol):
 
     def can_call(self, *, user: str, obj: str) -> bool: ...
     def can_approve(self, *, agent: str, obj: str) -> bool: ...
+    def readable_documents(self, *, user: str) -> list[str]: ...
 
 
 class RunStore(Protocol):
@@ -240,9 +241,7 @@ def _four_eyes_denial(
     return None
 
 
-def _taint_denial(
-    request: ApprovalAuthorization, tools: dict[str, ToolSpec]
-) -> Decision | None:
+def _taint_denial(request: ApprovalAuthorization, tools: dict[str, ToolSpec]) -> Decision | None:
     """Rule: a call flagged prompt_injection is never an agent's decision (ADR-028).
 
     The agent approver is exactly the component injected content is trying to

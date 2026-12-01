@@ -29,6 +29,37 @@ def test_flag_parameters_are_rendered_in_flag_value_form() -> None:
     assert argv == ["gh", "pr", "list", "--repo", "acme/infra"]
 
 
+def test_search_repos_pins_the_result_shape_and_accepts_a_star_filter() -> None:
+    """The caller chooses the query; the catalog chooses the JSON and the page."""
+    argv, command = build_argv("search_repos", {"query": "trending", "stars": ">1000"})
+    assert argv == [
+        "gh",
+        "search",
+        "repos",
+        "--json",
+        "fullName,stargazersCount,url,description",
+        "--limit",
+        "10",
+        "trending",
+        "--stars",
+        ">1000",
+    ]
+    assert command.id == "gh.search.repos"
+    assert command.tier == "T0"
+    assert command.content_risk == "possible"
+
+
+def test_search_repos_accepts_a_multi_word_query() -> None:
+    argv, _ = build_argv("search_repos", {"query": "trending repos"})
+    assert argv[-1] == "trending repos"
+
+
+@pytest.mark.parametrize("stars", ["lots", ">1e9", "stars:>1000", ">", "1 0"])
+def test_search_repos_refuses_an_unbounded_star_filter(stars: str) -> None:
+    with pytest.raises(CommandDenied, match="numeric filter"):
+        build_argv("search_repos", {"query": "trending", "stars": stars})
+
+
 def test_tools_without_a_command_cannot_execute() -> None:
     for tool in ("search_code",):
         with pytest.raises(CommandDenied, match="no allowlisted command"):

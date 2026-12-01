@@ -42,6 +42,20 @@ def test_allowed_docker_commands(tokens: list[str]) -> None:
         ["gh", "repo", "view", "--json", "defaultBranchRef"],
         ["gh", "run", "list", "--limit", "5"],
         ["gh", "issue", "list", "--label", "bug"],
+        ["gh", "search", "repos", "trending"],
+        ["gh", "search", "repos", "--stars", ">1000", "trending"],
+        [
+            "gh",
+            "search",
+            "repos",
+            "--json",
+            "fullName,stargazersCount",
+            "--limit",
+            "10",
+            "trending",
+            "--stars",
+            ">1000",
+        ],
     ],
 )
 def test_allowed_github_commands(tokens: list[str]) -> None:
@@ -122,6 +136,11 @@ def test_dangerous_or_unlisted_docker_commands_are_denied(tokens: list[str]) -> 
         ["gh", "auth", "token"],
         ["gh", "repo", "delete", "acme/infra"],
         ["gh", "secret", "set", "TOKEN"],
+        ["gh", "search", "repos", "one", "two"],
+        ["gh", "search", "repos", "trending", "--web"],
+        # `<` and `>` are only a comparator immediately after --stars.
+        ["gh", "search", "repos", ">1000"],
+        ["gh", "pr", "list", "--search", ">1000"],
     ],
 )
 def test_github_escape_hatches_are_denied(tokens: list[str]) -> None:

@@ -20,29 +20,12 @@ from typing import Any
 
 from qdrant_client import QdrantClient, models
 
+from citadel.entitlements import Entitlements
 from citadel.retrieval.embed import Embedder
 from citadel.retrieval.errors import QueryRefused, RetrievalUnavailable
 from citadel.retrieval.ingest import DENSE, SPARSE, collection_name, sparse
 from citadel.retrieval.rerank import Reranker
-from citadel.retrieval.types import CANDIDATES, TOP_K
-
-
-@dataclass(frozen=True)
-class Entitlements:
-    """The ACL tags a subject holds, and the digest the audit event records."""
-
-    tags: tuple[str, ...]
-
-    @classmethod
-    def for_tenant(cls, tenant_id: str, *, documents: Sequence[str] = ()) -> Entitlements:
-        collection_name(tenant_id)  # refuse a tenant that cannot name a collection
-        tags = {f"tenant:{tenant_id}", *(f"doc:{uri}" for uri in documents)}
-        return cls(tags=tuple(sorted(tags)))
-
-    @property
-    def filter_set_hash(self) -> str:
-        material = "\n".join(self.tags).encode()
-        return "sha256:" + hashlib.sha256(material).hexdigest()
+from citadel.retrieval.types import CANDIDATES, MIN_SCORE, TOP_K
 
 
 @dataclass(frozen=True)
@@ -201,6 +184,7 @@ def _ranked(
             text=texts[index],
         )
         for index, score in ranked
+        if score >= MIN_SCORE
     )
 
 

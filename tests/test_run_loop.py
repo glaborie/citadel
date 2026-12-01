@@ -28,7 +28,15 @@ from citadel.workflows.model_step import (
 )
 from citadel.workflows.orchestrator import RunWorkflow, child_workflow_id
 from citadel.workflows.specialist import SpecialistWorkflow
-from citadel.workflows.types import PolicyOutcome, RunEnd, RunInput, ToolCall, ToolResult
+from citadel.workflows.types import (
+    EVAL_QUEUE,
+    PolicyOutcome,
+    RunEnd,
+    RunInput,
+    ToolCall,
+    ToolResult,
+)
+from tests.eval_sample_stub import StubEvalSampleWorkflow
 
 QUEUE = "orchestrator"
 SPECIALIST_QUEUE = "docker"
@@ -116,6 +124,8 @@ async def run_task(
     policy: PolicyOutcome | None = None,
     tool_status: str = "executed",
     tool_flags: dict[str, list[str]] | None = None,
+    started: list[str] | None = None,
+    agent_id: str = "docker",
 ) -> tuple[ToolResult, list[ModelStepRequest], list[ToolCall], list[RunEnd]]:
     """Model step answers are taken in order; the last one repeats."""
     seen_requests: list[ModelStepRequest] = []
@@ -174,11 +184,26 @@ async def run_task(
                 activities=[stub_authorize, stub_execute],
                 activity_executor=executor,
             ),
+            Worker(
+                env.client,
+                task_queue=EVAL_QUEUE,
+                workflows=[StubEvalSampleWorkflow],
+                activity_executor=executor,
+            ),
         ):
             handle = await env.client.start_workflow(
-                RunWorkflow.run, task_input(), id="run-loop-1", task_queue=QUEUE
+                RunWorkflow.run,
+                task_input(agent_id=agent_id),
+                id="run-loop-1",
+                task_queue=QUEUE,
             )
             result: ToolResult = await handle.result()
+            if started is not None:
+                child = env.client.get_workflow_handle(
+                    f"run-{task_input().run_id}-eval-sample"
+                )
+                status = (await child.describe()).status
+                started.append(status.name if status is not None else "UNKNOWN")
             return result, seen_requests, seen_calls, ends
     finally:
         executor.shutdown(wait=False)
@@ -222,7 +247,7 @@ def test_a_flagged_observation_taints_every_later_tool_call() -> None:
     The fetch is the observation; the restart the model asks for next is the
     call a human must judge, so the taint has to ride on the ToolCall itself.
     """
-    result, _requests, calls, ends = asyncio.run(
+    result, requests, calls, ends = asyncio.run(
         run_task(
             [wants("fetch_page"), wants("restart_service"), answered("restarted it")],
             tool_flags={"fetch_page": ["untrusted_external", "prompt_injection"]},
@@ -234,6 +259,10 @@ def test_a_flagged_observation_taints_every_later_tool_call() -> None:
     assert calls[1].content_flags == ["prompt_injection", "untrusted_external"]
     assert result.content_flags == ["prompt_injection", "untrusted_external"]
     assert ends[0].safety_flags == ["prompt_injection", "untrusted_external"]
+    tool_turn = requests[1].history[1]
+    assert tool_turn["content"].startswith("[tool result untrusted_external"), (
+        "the turn frame names the taint inside the text the model keeps (#240)"
+    )
 
 
 def test_a_denied_tool_is_fed_back_not_hidden() -> None:
@@ -328,6 +357,13 @@ def test_a_plan_from_an_acting_pack_denies_the_run_and_flags_it() -> None:
     )
 
 
+def test_finish_starts_the_eval_sample_child() -> None:
+    started: list[str] = []
+    asyncio.run(run_task(steps=[answered()], started=started))
+
+    assert started and started[0] in {"RUNNING", "COMPLETED"}
+
+
 async def run_failing_task(error: Exception) -> list[RunEnd]:
     ends: list[RunEnd] = []
 
@@ -346,12 +382,20 @@ async def run_failing_task(error: Exception) -> list[RunEnd]:
     env = await WorkflowEnvironment.start_time_skipping()
     executor = ThreadPoolExecutor(max_workers=4)
     try:
-        async with Worker(
-            env.client,
-            task_queue=QUEUE,
-            workflows=[RunWorkflow],
-            activities=[stub_retrieve, failing_next_step, stub_finish_run],
-            activity_executor=executor,
+        async with (
+            Worker(
+                env.client,
+                task_queue=QUEUE,
+                workflows=[RunWorkflow],
+                activities=[stub_retrieve, failing_next_step, stub_finish_run],
+                activity_executor=executor,
+            ),
+            Worker(
+                env.client,
+                task_queue=EVAL_QUEUE,
+                workflows=[StubEvalSampleWorkflow],
+                activity_executor=executor,
+            ),
         ):
             handle = await env.client.start_workflow(
                 RunWorkflow.run, task_input(), id="run-failing-1", task_queue=QUEUE
@@ -374,6 +418,16 @@ def test_an_unexpected_activity_failure_still_writes_run_end() -> None:
     assert len(ends) == 1
     assert ends[0].outcome == "failed"
     assert ends[0].safety_flags == ["workflow_error"]
+
+
+def test_a_tool_request_from_the_documentation_agent_denies_without_a_worker() -> None:
+    """The docs pack has no tools and no specialist worker: a request denies, not parks."""
+    result, requests, calls, ends = asyncio.run(run_task([wants()], agent_id="docs"))
+
+    assert (result.status, result.rule_id) == ("denied", "delegation.unknown_agent")
+    assert calls == [], "nothing may reach a specialist that does not exist"
+    assert len(requests) == 1
+    assert ends[0].outcome == "denied"
 
 
 def test_a_gateway_outage_fails_the_run() -> None:

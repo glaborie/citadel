@@ -23,6 +23,7 @@ from typing import Any
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
+from temporalio.workflow import ParentClosePolicy
 
 # Budget/Usage are pure, but the module also holds the gateway client, which
 # imports DLP and (through it) prometheus_client. Keep that chain unsandboxed.
@@ -30,6 +31,7 @@ with workflow.unsafe.imports_passed_through():
     from citadel.model import Budget, Usage
 from citadel.retrieval.types import RetrievalOutcome, RetrievalRequest
 from citadel.workflows import activities
+from citadel.workflows.evals import EvalSampleWorkflow
 from citadel.workflows.model_step import (
     ModelActivities,
     ModelStepRequest,
@@ -37,7 +39,15 @@ from citadel.workflows.model_step import (
     tool_turn,
 )
 from citadel.workflows.specialist import SpecialistWorkflow
-from citadel.workflows.types import TASK_QUEUES, RunEnd, RunInput, ToolCall, ToolResult
+from citadel.workflows.types import (
+    EVAL_QUEUE,
+    TASK_QUEUES,
+    EvalSample,
+    RunEnd,
+    RunInput,
+    ToolCall,
+    ToolResult,
+)
 
 
 def child_workflow_id(run_id: str, tool: str, step: int = 0) -> str:
@@ -147,6 +157,20 @@ class RunWorkflow:
             start_to_close_timeout=timedelta(seconds=30),
             retry_policy=RetryPolicy(maximum_attempts=3),
         )
+        await self._sample(item)
+
+    async def _sample(self, item: RunInput) -> None:
+        """Start grading as a detached child (#247): the run must not wait for it."""
+        try:
+            await workflow.start_child_workflow(
+                EvalSampleWorkflow.run,
+                EvalSample(run_id=item.run_id, tenant_id=item.tenant_id),
+                id=f"run-{item.run_id}-eval-sample",
+                task_queue=EVAL_QUEUE,
+                parent_close_policy=ParentClosePolicy.ABANDON,
+            )
+        except Exception:  # noqa: BLE001 - the run is closed; sampling cannot fail it
+            workflow.logger.warning("eval sample not started for %s", item.run_id)
 
     async def _tool_run(self, item: RunInput) -> ToolResult:
         queue = TASK_QUEUES.get(item.agent_id)
@@ -184,7 +208,10 @@ class RunWorkflow:
         tool_name = item.tool or "model"
         # One search before the first step: the evidence joins the task, so every
         # step of the run sees the same retrieved context.
-        evidence, citations = await _retrieve(item)
+        evidence, citations, retrieved_flags = await _retrieve(item)
+        # A retrieved chunk is written by whoever owns the source, not by the
+        # operator, so its label rides on the run like a fetched page's does (#239).
+        flags.update(retrieved_flags)
         task = f"{item.task}\n\n{evidence}" if evidence else item.task
 
         for step_no in range(1, item.max_steps + 1):
@@ -294,6 +321,10 @@ class RunWorkflow:
                         {
                             "detail": f"{tool_result.rule_id}: {observation}",
                             "status": tool_result.status,
+                            # The turn frame names the taint, so the 2,000
+                            # characters the model keeps carry the marker even
+                            # when the observation was truncated down to it.
+                            "content_flags": sorted(flags),
                         }
                     ),
                 )
@@ -329,8 +360,8 @@ class RunWorkflow:
         )
 
 
-async def _retrieve(item: RunInput) -> tuple[str, list[str]]:
-    """The evidence block and citation ids for this run, or nothing on refusal.
+async def _retrieve(item: RunInput) -> tuple[str, list[str], list[str]]:
+    """The evidence block, citation ids and flags for this run, or nothing on refusal.
 
     Retrieval is not a security gate: a refusal leaves the run without evidence,
     exactly the trajectory a run had before it had a caller.
@@ -343,8 +374,9 @@ async def _retrieve(item: RunInput) -> tuple[str, list[str]]:
         retry_policy=RetryPolicy(maximum_attempts=2),
     )
     if outcome.status != "answered" or not outcome.chunks:
-        return "", []
-    return _evidence(outcome), [str(chunk["chunk_id"]) for chunk in outcome.chunks]
+        return "", [], []
+    citations = [str(chunk["chunk_id"]) for chunk in outcome.chunks]
+    return _evidence(outcome), citations, list(outcome.flags)
 
 
 def _retrieval_request(item: RunInput) -> RetrievalRequest:
@@ -354,15 +386,16 @@ def _retrieval_request(item: RunInput) -> RetrievalRequest:
         user_id=item.user_id,
         agent_id=item.agent_id,
         query=item.task,
-        # The run's ACL tag set. Roles partition the answer cache; the corpus
-        # entitlement a run holds is its tenant, and the activity refuses a set
-        # that does not carry this tenant's tag.
-        entitlements=[f"tenant:{item.tenant_id}"],
+        # The run's ACL tag set, frozen at submit (ADR-030). An empty set means
+        # the tenant's own tags; the activity applies the same rule the cache key
+        # does, so the retrieval filter cannot describe a different set than the
+        # partition it is cached under.
+        entitlements=list(item.entitlements),
     )
 
 
 def _evidence(outcome: RetrievalOutcome) -> str:
-    """Retrieved chunks as one message the model can cite; text is DLP-cleaned."""
+    """Retrieved chunks as one message the model can cite; text is DLP-cleaned and labelled."""
     blocks = [
         f"chunk_id={chunk['chunk_id']} source_uri={chunk['source_uri']}"
         f" revision={chunk['revision']} score={float(chunk['score']):.3f}\n{chunk['text']}"

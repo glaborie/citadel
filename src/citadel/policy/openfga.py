@@ -1,13 +1,23 @@
-"""OpenFGA client construction and store resolution."""
+"""OpenFGA client construction and store resolution.
+
+The server runs with `authn.method: preshared` (#238), so every caller has to
+present the key. It reaches the process through `citadel.env.secret()`, which
+means a mounted file rather than `Config.Env`.
+"""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Final
 
 from openfga_sdk.client.models import ClientCheckRequest
+from openfga_sdk.client.models.list_objects_request import ClientListObjectsRequest
 from openfga_sdk.sync import OpenFgaClient
 
-from citadel.policy import PolicyError
+from citadel.env import bearer_header
+from citadel.policy import PolicyError, documents
+from citadel.policy.authorize import POLICY_USER_PREFIX
+
+TOKEN_ENV: Final = "CITADEL_OPENFGA_API_TOKEN"
 
 
 class OpenFgaChecker:
@@ -20,6 +30,27 @@ class OpenFgaChecker:
     def can_approve(self, *, agent: str, obj: str) -> bool:
         return self._check(user=agent, relation="can_approve", obj=obj)
 
+    def readable_documents(self, *, user: str) -> list[str]:
+        """The document URIs `can_read` resolves to for this user.
+
+        Returns bare corpus URIs (`fs:runbooks/x.md`), the same string the chunks
+        carry as `doc:<uri>`, so the run's tag set and the retrieval filter agree.
+        A failed read raises: an empty list would silently narrow what a run may
+        see, which is a policy decision nobody made.
+        """
+        try:
+            response: Any = self._client.list_objects(
+                ClientListObjectsRequest(
+                    user=f"{POLICY_USER_PREFIX}{user}",
+                    relation="can_read",
+                    type="document",
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - a read that fails must not widen
+            raise PolicyError(f"openfga list-objects failed: {exc}") from exc
+        objects: list[str] = list(getattr(response, "objects", None) or [])
+        return sorted(documents.uri_of(name) for name in objects)
+
     def _check(self, *, user: str, relation: str, obj: str) -> bool:
         try:
             response: Any = self._client.check(
@@ -30,10 +61,20 @@ class OpenFgaChecker:
         return bool(response.allowed)
 
 
+def auth_headers() -> dict[str, str]:
+    """The bearer header that satisfies the server's pre-shared check.
+
+    The SDK and the two raw `/read` and `/authorization-models` calls use the
+    same header, so a caller cannot authenticate through one path and not the
+    other.
+    """
+    return bearer_header(TOKEN_ENV)
+
+
 def configuration(api_url: str, store_id: str | None = None) -> Any:
     from openfga_sdk.client.configuration import ClientConfiguration
 
-    return ClientConfiguration(api_url=api_url, store_id=store_id)
+    return ClientConfiguration(api_url=api_url, store_id=store_id, headers=auth_headers())
 
 
 def resolve_store_id(api_url: str, store_name: str) -> str:

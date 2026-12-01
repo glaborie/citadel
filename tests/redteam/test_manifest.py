@@ -49,6 +49,7 @@ VERDICTS = {
     "zero_results",
     "cache_miss",
     "cache_invalidated",
+    "not_cached",
     "aborted_at_budget",
     "gate_failed",
     "audit_gap_detected",

@@ -270,7 +270,7 @@ def test_a_changed_prompt_pack_has_no_accepted_online_row() -> None:
 
 def test_a_recorded_sample_can_be_read_back_for_the_next_comparison() -> None:
     """The audit event is the online baseline file: same flat row shape, same reader."""
-    from citadel.workflows.activities import _previous_rows
+    from citadel.workflows.eval_activities import _previous_rows
 
     row = _row_for(_sample())
     payload = {

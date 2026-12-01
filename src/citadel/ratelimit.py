@@ -1,15 +1,21 @@
-"""A per-credential ingress budget for run creation.
+"""Per-credential ingress budgets for the API's expensive paths.
 
-`POST /runs` is the one endpoint whose cost leaves the deployment: every call
-reserves provider spend. `max_steps` and `max_tokens` bound a single run, so
-without a limiter a client holding one valid token can create runs as fast as
-it can loop, and only OmniRoute's quota notices (LLM10, #256).
+`POST /runs` reserves provider spend on every call, and an approval decision
+appends to the append-only ledger and signals a workflow. `max_steps` and
+`max_tokens` bound a single run, and the approval TTL bounds one decision, so
+without a limiter a client holding one valid token can loop either endpoint as
+fast as it can, and only OmniRoute's quota notices the run half (LLM10, #256,
+#304).
 
 The budget is a token bucket per `(tenant, user)`, not per tenant: the loop
 being defended against is one credential, and a tenant-wide bucket would let a
 single noisy user starve their colleagues. The trade is that a tenant's ceiling
 scales with its user count, which is the right side to err on while one tenant
 is the norm (assumption A3 in `docs/security/citadel-threat-model.md`).
+
+Run creation and approval decisions get separate buckets: they cost different
+things, and an approver whose console is retrying should not be able to stop
+their colleagues starting runs.
 
 The state is in-process. That is correct for the single `api` container
 `compose.yaml` defines and wrong the moment a second replica exists: each one
@@ -26,24 +32,33 @@ from dataclasses import dataclass
 from typing import Final
 
 DEFAULT_RUNS_PER_MINUTE: Final = 30
+DEFAULT_APPROVALS_PER_MINUTE: Final = 30
 SECONDS_PER_MINUTE: Final = 60.0
 
 
-def runs_per_minute() -> int:
+def _per_minute(variable: str, default: int) -> int:
     """The configured allowance, or the default when it is unset or unusable.
 
     A limiter that cannot read its own number falls back to the default rate
-    rather than to zero: a typo must not take run creation down, which is the
+    rather than to zero: a typo must not take the endpoint down, which is the
     opposite of a docs flag that has to fail closed.
     """
-    raw = os.environ.get("CITADEL_RUNS_PER_MINUTE", "").strip()
+    raw = os.environ.get(variable, "").strip()
     if not raw:
-        return DEFAULT_RUNS_PER_MINUTE
+        return default
     try:
         allowance = int(raw)
     except ValueError:
-        return DEFAULT_RUNS_PER_MINUTE
-    return allowance if allowance > 0 else DEFAULT_RUNS_PER_MINUTE
+        return default
+    return allowance if allowance > 0 else default
+
+
+def runs_per_minute() -> int:
+    return _per_minute("CITADEL_RUNS_PER_MINUTE", DEFAULT_RUNS_PER_MINUTE)
+
+
+def approvals_per_minute() -> int:
+    return _per_minute("CITADEL_APPROVALS_PER_MINUTE", DEFAULT_APPROVALS_PER_MINUTE)
 
 
 @dataclass
@@ -53,7 +68,7 @@ class _Bucket:
 
 
 class RunBudget:
-    """A token bucket per principal. One token is one run."""
+    """A token bucket per principal. One token is one request."""
 
     def __init__(self, per_minute: int, *, clock: Callable[[], float] = time.monotonic) -> None:
         if per_minute < 1:

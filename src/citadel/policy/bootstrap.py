@@ -19,7 +19,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from openfga_sdk.client.models import ClientTuple
 from openfga_sdk.models.create_store_request import CreateStoreRequest
@@ -28,10 +28,15 @@ from openfga_sdk.sync import OpenFgaClient
 
 from citadel.env import secret
 from citadel.net import open_url
-from citadel.policy import PolicyError, load_catalog
-from citadel.policy.openfga import configuration, resolve_store_id
+from citadel.policy import PolicyError, documents, load_catalog
+from citadel.policy.catalog import ToolSpec
+from citadel.policy.openfga import auth_headers, configuration, resolve_store_id
 
 MODEL_PATH = Path(os.environ.get("CITADEL_POLICY_MODEL", "/app/policy/model.json"))
+# The corpus the document tuples are derived from. Absent by default, so a
+# deployment that never mounts it grants no document and runs keep the tenant
+# tag alone.
+KNOWLEDGE_DIR: Final = Path(os.environ.get("CITADEL_KNOWLEDGE_DIR", "/knowledge"))
 
 # Dev tenants and their members. Usernames are resolved to Keycloak subs.
 TENANTS: dict[str, list[str]] = {"lab-a": ["alice", "carol"], "lab-b": ["bob"]}
@@ -92,6 +97,26 @@ def sub_ids() -> dict[str, str]:
     return {user: user_id(user, token) for members in TENANTS.values() for user in members}
 
 
+def tool_tuples(tenant: str, tools: dict[str, ToolSpec]) -> list[ClientTuple]:
+    """The agent and tool objects one tenant owns, as the catalog declares them."""
+    out: list[ClientTuple] = []
+    for agent in sorted({spec.agent for spec in tools.values()}):
+        out.append(
+            ClientTuple(
+                user=f"tenant:{tenant}", relation="tenant", object=f"agent:{tenant}/{agent}"
+            )
+        )
+    for name, spec in tools.items():
+        tool_object = f"tool:{tenant}/{name}"
+        out.append(
+            ClientTuple(user=f"tenant:{tenant}", relation="tenant", object=tool_object)
+        )
+        out.append(
+            ClientTuple(user=f"agent:{tenant}/{spec.agent}", relation="agent", object=tool_object)
+        )
+    return out
+
+
 def tuples_for(sub_ids: dict[str, str]) -> list[ClientTuple]:
     tools = load_catalog()
     out: list[ClientTuple] = []
@@ -102,19 +127,43 @@ def tuples_for(sub_ids: dict[str, str]) -> list[ClientTuple]:
                     user=f"user:{sub_ids[username]}", relation="member", object=f"tenant:{tenant}"
                 )
             )
-        for agent in sorted({spec.agent for spec in tools.values()}):
-            out.append(
-                ClientTuple(
-                    user=f"tenant:{tenant}", relation="tenant", object=f"agent:{tenant}/{agent}"
-                )
-            )
-        for name, spec in tools.items():
-            obj = f"tool:{tenant}/{name}"
-            out.append(ClientTuple(user=f"tenant:{tenant}", relation="tenant", object=obj))
-            out.append(
-                ClientTuple(user=f"agent:{tenant}/{spec.agent}", relation="agent", object=obj)
-            )
+        out.extend(tool_tuples(tenant, tools))
+    # Documents are corpus-derived, not catalog-derived: an ingested file is one
+    # object, and the tenant that ingests it may read it (ADR-030 decision 2).
+    out.extend(document_tuples())
     return out
+
+
+def document_tuples(root: Path = KNOWLEDGE_DIR) -> list[ClientTuple]:
+    """One `document` object per corpus file, readable by the dev tenants.
+
+    The walk is the ingest's own, so a URI here is byte-identical to the
+    `doc:<uri>` tag `retrieval/ingest.py` writes on every chunk. Granting to the
+    tenant keeps today's retrieval semantics; a `reader` tuple for one user is
+    what separates two people with equal roles and different documents, and that
+    difference is the cache partition.
+
+    No corpus mounted means no tuple: the set stays the tenant tag, exactly as
+    before the relation existed. Fail-closed, not fail-open.
+    """
+    if not root.exists():
+        return []
+    return [
+        ClientTuple(user=f"tenant:{tenant}", relation="tenant", object=documents.object_id(uri))
+        for uri in _document_uris(root)
+        for tenant in TENANTS
+    ]
+
+
+def _document_uris(root: Path) -> list[str]:
+    """The corpus URIs, minus dotfiles: repository furniture is not a document."""
+    from citadel.retrieval.ingest import filesystem
+
+    return [
+        document.source_uri
+        for document in filesystem(root)
+        if not Path(document.source_uri.removeprefix("fs:")).name.startswith(".")
+    ]
 
 
 def tuple_keys(page: dict[str, Any]) -> set[tuple[str, str, str]]:
@@ -147,7 +196,7 @@ def existing_tuples(api_url: str, store_id: str) -> set[tuple[str, str, str]]:
         req = urllib.request.Request(
             f"{api_url}/stores/{store_id}/read",
             data=json.dumps(body).encode(),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", **auth_headers()},
             method="POST",
         )
         with open_url(req, timeout=20) as r:

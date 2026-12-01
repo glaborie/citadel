@@ -49,8 +49,9 @@ from starlette.middleware.base import RequestResponseEndpoint
 
 from citadel import __version__
 from citadel.db import tenant_connection
-from citadel.env import secret
+from citadel.env import schema_endpoints, secret
 from citadel.identity import IdentityError, KeycloakVerifier, Principal
+from citadel.limits import MAX_REASON_CHARS
 from citadel.net import open_url
 from citadel.workflows.types import APPROVAL_TTL
 
@@ -271,7 +272,13 @@ def create_app(
     session_key: str | None = None,
     cookie_secure: bool | None = None,
 ) -> FastAPI:
-    app = FastAPI(title="Citadel Approval Console", version=__version__)
+    # Same gate as the API (#220, #233): the console's schema names the approval
+    # and session routes, and it answers before the Keycloak login runs.
+    app = FastAPI(
+        title="Citadel Approval Console",
+        version=__version__,
+        **schema_endpoints(opt_in=True),
+    )
     secure_cookies = _cookie_secure(cookie_secure)
     session_cookie_name = f"{SECURE_PREFIX}{COOKIE}" if secure_cookies else COOKIE
     login_cookie_name = f"{SECURE_PREFIX}{LOGIN_COOKIE}" if secure_cookies else LOGIN_COOKIE
@@ -305,8 +312,14 @@ def create_app(
                 secure=secure_cookies,
             )
         response.headers["X-Frame-Options"] = "DENY"
+        # `default-src 'none'` is what makes the rest a policy rather than a
+        # list of refusals: no script, image, font, frame or connection has a
+        # source unless a directive grants one, so a field that ever escapes
+        # `_esc` still cannot load anything. The console serves one inline
+        # stylesheet and no script at all (#305).
         response.headers["Content-Security-Policy"] = (
-            "frame-ancestors 'none'; form-action 'self'; base-uri 'self'; object-src 'none'"
+            "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none';"
+            " form-action 'self'; base-uri 'self'; object-src 'none'"
         )
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -771,7 +784,8 @@ def create_app(
             body += (
                 f'<form class="decide" method="post" action="/approvals/{_esc(request_id)}/decide">'
                 f'<input type="hidden" name="csrf" value="{csrf}">'
-                '<label>Reason (required)<textarea name="reason" required></textarea></label>'
+                '<label>Reason (required)<textarea name="reason"'
+                f' maxlength="{MAX_REASON_CHARS}" required></textarea></label>'
                 '<button name="decision" value="approve">Approve</button>'
                 '<button name="decision" value="deny">Deny</button>'
                 "</form>"
@@ -794,6 +808,13 @@ def create_app(
         reason = form.get("reason", "").strip()
         if not reason:
             raise HTTPException(status_code=400, detail="a reason is required")
+        if len(reason) > MAX_REASON_CHARS:
+            # The API caps it too, but refusing here keeps the oversize text from
+            # being forwarded at all; `maxlength` is only a browser hint.
+            raise HTTPException(
+                status_code=400,
+                detail=f"reason exceeds {MAX_REASON_CHARS} characters",
+            )
         row = _pending_row(request_id, principal.tenant_id)
         if row is None:
             raise HTTPException(status_code=404, detail="approval not found")
@@ -804,6 +825,9 @@ def create_app(
         status, detail = _decide_api(
             str(session.get("access_token", "")),
             {
+                # The row, not (run, tool): a run may have asked for this tool
+                # twice and only the id names the call the approver read (#244).
+                "request_id": request_id,
                 "run_id": str(row[1]),
                 "tool": str(row[2]),
                 "agent_id": str(row[3]),

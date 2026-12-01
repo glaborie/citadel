@@ -12,16 +12,18 @@ import json
 import os
 import subprocess
 import tempfile
+from functools import partial
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict
 
 from citadel import __version__, dlp
-from citadel.env import secret
+from citadel.env import schema_endpoints, secret
 from citadel.identity import IdentityError
 from citadel.identity.bearer import require_run_token
-from citadel.identity.run_token import RunContext, bind_identity
+from citadel.identity.run_token import RUNNER_AUDIENCE, RunContext, bind_identity
+from citadel.limits import BoundedArguments
 from citadel.policy.catalog import load_catalog
 from citadel.tools import CommandDenied, build_argv
 from citadel.tools.bounds import DEFAULT_OUTPUT_LIMIT, bound
@@ -35,7 +37,9 @@ DLP_URL = os.environ.get("CITADEL_DLP_URL", "http://presidio:3000")
 SAFE_ENV_KEYS = ("PATH", "DOCKER_HOST", "HOME", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY")
 BINARY_ENV_KEYS = {"gh": ("GH_TOKEN",)}
 
-app = FastAPI(title="Citadel Tool Runner", version=__version__)
+# No opt-in: the sidecar is reachable from `tools` and `sandbox`, so a reader
+# of its schema is a workload, not a developer (#233).
+app = FastAPI(title="Citadel Tool Runner", version=__version__, **schema_endpoints(opt_in=False))
 
 
 class ExecuteRequest(BaseModel):
@@ -47,7 +51,8 @@ class ExecuteRequest(BaseModel):
     tenant_id: str
     run_id: str
     tool: str
-    arguments: dict[str, Any] = {}
+    # Refused at parse time, before the detector or the argv builder sees it.
+    arguments: BoundedArguments = {}
 
 
 class ExecuteResponse(BaseModel):
@@ -139,7 +144,7 @@ def _output_limit(command: Any) -> int:  # noqa: ANN401 - an allowlist entry
 @app.post("/execute")
 def execute(
     request: ExecuteRequest,
-    ctx: Annotated[RunContext, Depends(require_run_token)],
+    ctx: Annotated[RunContext, Depends(partial(require_run_token, audience=RUNNER_AUDIENCE))],
 ) -> ExecuteResponse:
     # Identity comes from the verified token; the body only has to agree with it.
     try:

@@ -2,9 +2,9 @@
 
 **A zero-trust agentic runtime for homelab DevOps — built as a reference architecture, not a demo toy.**
 
-Citadel is a clean-slate Python + Docker Compose stack that runs a small fleet of specialised agents (Docker, GitHub, Researcher) against a real homelab. It treats identity, tenancy, authorisation, sandboxing, DLP, audit and evaluation as first-class runtime properties rather than middleware added at the end. It is a portfolio piece aimed at senior AI-engineering roles and is deliberately usable outside the demo.
+Citadel is a clean-slate Python + Docker Compose stack that runs a small fleet of specialised agents (Docker, GitHub, Researcher, Documentation) against a real homelab. It treats identity, tenancy, authorisation, sandboxing, DLP, audit and evaluation as first-class runtime properties rather than middleware added at the end. It is a portfolio piece aimed at senior AI-engineering roles and is deliberately usable outside the demo.
 
-**Status: v0.2 complete, with exit reviews in `docs/exit-review-v0.1.md` and `docs/exit-review-v0.2.md`.** Identity, policy, orchestration, sandboxing, the write path, DLP, the approval console, hash-pinned skill packs, the model loop and the API are built and verified on a live host. v0.2 adds permission-aware Qdrant retrieval, the Researcher specialist and SOPS+age secrets. Retrieval is built and tested but not yet called by a workflow (D1 in the v0.2 exit review). A task posted to `POST /runs` runs the whole v0.1 chain: pack plus tool manifest as the system prompt, a model call, the requested tool through the policy chokepoint and DLP gates, and the answer on `run.end`. See the [open issues](https://github.com/glaborie/citadel/issues) for known work, `docs/implementation-notes/v0.1-verification.md` for the v0.1 drills and `docs/exit-review-v0.2.md` for what v0.2 proved.
+**Status: v0.2 complete, with exit reviews in `docs/exit-review-v0.1.md` and `docs/exit-review-v0.2.md`.** Identity, policy, orchestration, sandboxing, the write path, DLP, the approval console, hash-pinned skill packs, the model loop and the API are built and verified on a live host. v0.2 adds permission-aware Qdrant retrieval, the Researcher specialist and SOPS+age secrets. Retrieval is built, tested and called by the orchestrator's task run (v0.2 D1, closed by #183). A task posted to `POST /runs` runs the whole v0.1 chain: pack plus tool manifest as the system prompt, a model call, the requested tool through the policy chokepoint and DLP gates, and the answer on `run.end`. See the [open issues](https://github.com/glaborie/citadel/issues) for known work, `docs/implementation-notes/v0.1-verification.md` for the v0.1 drills and `docs/exit-review-v0.2.md` for what v0.2 proved.
 
 ## What demonstrates what
 
@@ -18,7 +18,7 @@ The table is the architecture; the **Status** column says which rows exist as co
 | 4 | Sandboxing | Hardened ephemeral sidecar; gVisor `runsc` as a one-line upgrade | built, without gVisor (`runsc` unavailable on this host) |
 | 5 | DLP | Local Presidio + custom CH/EU recognizers; fail-closed; redact before egress | built |
 | 6 | Guardrails | Inline policy checks on prompts, retrieval, tool args and model output | tool args, results, model input/output and retrieval chunks gated; policy done |
-| 6a | Skills | Three hash-pinned packs with a lazy index; a run's `prompt_pack_version` must match the deployed pack | built: content, verified loader, checked provenance; the model loop assembles the pack |
+| 6a | Skills | Four hash-pinned packs with a lazy index; a run's `prompt_pack_version` must match the deployed pack | built: content, verified loader, checked provenance; the model loop assembles the pack |
 | 7 | Human in the loop | Keycloak-authenticated approval console resuming Temporal workflows | built: five views, PKCE SSO, CSRF, server-side authorisation |
 | 8 | Idempotency | Durable hashed tool keys + Postgres unique constraint; effectively-once semantics | built |
 | 9 | Telemetry | OTel spans to MLflow; hash-chained security audit log in Postgres | built: spans carry the audit event id; audit chain built |
@@ -78,6 +78,7 @@ comment in `.env.example`.
 | `inspect_containers`, `get_service_health` | T0 | sandbox, read-only Docker proxy |
 | `read_logs` | T0 | sandbox, `docker logs` on the container derived from the service name |
 | `get_pr_status` | T0 | sandbox, `gh` over the egress proxy |
+| `search_repos` | T0 | sandbox, `gh search repos` over the egress proxy |
 | `search_web` | T0 | researcher worker, SearXNG |
 | `fetch_page` | T0 | researcher worker, trafilatura fetcher |
 | `restart_service` | T1 | operator, approval-gated |
@@ -111,7 +112,7 @@ flowchart LR
 ## Milestones
 
 - **v0.1** — one full turn: auth → tenant → policy → guarded read → HITL-gated write → audit + trace. *Complete: exit review in `docs/exit-review-v0.1.md`; all ten implementation steps delivered, four of five exit criteria met as written and the fifth recorded as a deviation.*
-- **v0.2** — permission-aware RAG, Researcher, SOPS+age secrets. *Complete: exit review in `docs/exit-review-v0.2.md`; retrieval is built and tested but not yet called by a workflow (D1).*
+- **v0.2** — permission-aware RAG, Researcher, SOPS+age secrets. *Complete: exit review in `docs/exit-review-v0.2.md`; retrieval is built, tested and called by the orchestrator's task run (D1 closed by #183).*
 - **v0.3** — full evaluation suite, online grading, tenant-scoped cache.
 - **v0.4** — MCP consume adapter, A2A seam, code mode, semantic routing.
 
