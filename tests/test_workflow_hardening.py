@@ -81,6 +81,29 @@ def test_the_smell_gate_installs_from_hashes() -> None:
         assert HASH.search(line), f"no sha256 hash: {line}"
 
 
+HADOLINT_IMAGE = re.compile(r"hadolint/hadolint:v[0-9.]+@sha256:[0-9a-f]{64}")
+
+
+def test_the_dockerfile_lint_is_pinned_and_shared_with_ci() -> None:
+    """#229: hadolint has no PyPI release, so the pin is the image digest.
+
+    The requirements-file pattern above does not apply here. What keeps a local
+    green and CI honest is that the workflow runs the target `make check` runs,
+    against a digest rather than a tag.
+    """
+    assert HADOLINT_IMAGE.search(_text(ROOT / "Makefile")), "the linter image is not digest-pinned"
+
+    printed = subprocess.run(
+        ["make", "-n", "check"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout
+    assert any("dockerfile-lint" in line for line in printed.splitlines()), (
+        "make check no longer lints the Dockerfiles"
+    )
+
+    ci = _text(ROOT / ".github" / "workflows" / "ci.yml")
+    assert "make dockerfile-lint" in ci, "CI does not run the target make check runs"
+
+
 def test_the_local_gate_runs_the_pinned_version() -> None:
     """`make check` judging with a newer release than CI is a green that means less.
 

@@ -42,8 +42,23 @@ rebuild:  ## Rebuild images, restart the stack, then verify the drift verdict pa
 SMELCHECK_VERSION := $(shell sed -n 's/^smellcheck==\([0-9][0-9.]*\).*/\1/p' \
 	.github/requirements-smellcheck.txt)
 
+# hadolint ships no PyPI distribution, so its pin is an image digest rather than a
+# requirements file like the smell gate's. The digest is the whole point: a `latest`
+# tag would judge the build with whatever was published that morning. This is the one
+# gate that needs docker, because the Dockerfiles are the thing under test.
+HADOLINT_IMAGE = hadolint/hadolint:v2.15.1@sha256:32dac94127fd60b7b7e3fbfc65e1383b9b5e25c9bfd7b8536de7a539fe68a12d
+DOCKERFILES = Dockerfile docker/reranker.Dockerfile
+
 # OpenFGA CLI pinned by digest; only needed to regenerate the model JSON.
 POLICY_CLI = openfga/cli:latest@sha256:7a7f9fb0a27a788a0fa7907eb5fc751c3134ca0776245578308e011606b61091
+
+# Dockerfile hygiene (#229): unpinned apt, a pipe without pipefail, a named
+# runtime user, `cd` in a RUN. `hadolint Dockerfile docker/reranker.Dockerfile`
+# exits 0 today; with the inline `# hadolint ignore=` reasons, a new finding of
+# the suppressed rules fails this target instead of passing silently.
+.PHONY: dockerfile-lint
+dockerfile-lint:  ## Lint the Dockerfiles with the pinned hadolint image
+	docker run --rm -v "$(PWD)":/w -w /w $(HADOLINT_IMAGE) hadolint $(DOCKERFILES)
 
 .PHONY: skills-lock
 skills-lock:  ## Re-hash the skill packs after editing (bump their version too)
@@ -107,12 +122,17 @@ test:  ## Run the test suite (live tests skip themselves)
 # What CI runs, in the same order, plus the smell gate at info severity. The
 # smell-check job only fails on warnings, so a warning-only local run lets new
 # info-level findings merge; this target is the stricter local gate.
+#
+# `dockerfile-lint` is the one gate that needs docker. A Dockerfile-only change
+# does not touch the Python suite, so before #229 these findings had no gate at
+# all: hadolint was run by hand and its output merged as one issue.
 check:  ## Run the CI gates locally before a push
 	uv run ruff check .
 	uv run mypy
 	uv run pytest
 	uvx smellcheck==$(SMELCHECK_VERSION) src/ --min-severity info \
 		--baseline .smellcheck-baseline.json --fail-on info
+	$(MAKE) --no-print-directory dockerfile-lint
 
 .PHONY: ci
 
