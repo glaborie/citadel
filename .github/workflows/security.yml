@@ -325,6 +325,10 @@ jobs:
           scan-ref: .
           severity: HIGH,CRITICAL
           exit-code: "1"          # a HIGH finding fails the run, like Grype
+          # Without this the SARIF pass runs with every severity and the
+          # exit-code above trips on the two LOW "add a HEALTHCHECK" findings
+          # while the gate itself only reads HIGH and CRITICAL.
+          limit-severities-for-sarif: true
           format: sarif
           output: trivy-dockerfile.sarif
       - name: Upload Trivy config SARIF
@@ -363,6 +367,7 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: "1"
+          limit-severities-for-sarif: true
           format: sarif
           output: trivy-image.sarif
       - name: Upload Trivy image SARIF
