@@ -6,7 +6,6 @@ dataclasses with JSON-friendly fields.
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, field
 from typing import Any, Final
 
@@ -22,8 +21,12 @@ TASK_QUEUES = {
 EVAL_QUEUE: Final = "evals"
 WORKER_QUEUES: Final = {**TASK_QUEUES, "evals": EVAL_QUEUE}
 
-# Seconds. Deployment-wide: the console, the API and the workflow must agree.
-APPROVAL_TTL = int(os.environ.get("CITADEL_APPROVAL_TTL_SECONDS", "300"))
+# Seconds. The API reads CITADEL_APPROVAL_TTL_SECONDS once, at submit, and
+# records the value in the workflow input; the workers never read the environment
+# for it (#245). That is what makes the approval timer a recorded decision rather
+# than a global a restarted worker can silently change under a replay. This is
+# the value used when nothing supplies one, matching ADR-009's five minutes.
+DEFAULT_APPROVAL_TTL_SECONDS: Final = 300
 MAX_ATTEMPTS = 3
 
 
@@ -49,6 +52,9 @@ class ToolCall:
     # info. The approval row stores it, so the API signals the workflow that
     # actually parked instead of rebuilding an id from run and tool.
     workflow_id: str = ""
+    # Seconds this call may wait for a decision. Part of the child's input, so
+    # the timer it arms is in the history and a replay cannot change it (#245).
+    approval_ttl_seconds: int = DEFAULT_APPROVAL_TTL_SECONDS
 
 
 @dataclass(frozen=True)
@@ -124,6 +130,9 @@ class RunInput:
     # Minted by the API at POST /runs. Every sandbox call re-presents it, so a
     # workload on the internal network cannot act as an agent it has no token for.
     run_token: str = ""
+    # Set once by the API from CITADEL_APPROVAL_TTL_SECONDS, then carried to every
+    # `ToolCall` this run proposes (#245).
+    approval_ttl_seconds: int = DEFAULT_APPROVAL_TTL_SECONDS
 
 
 @dataclass

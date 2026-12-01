@@ -723,6 +723,7 @@ def test_a_t1_request_is_recorded_for_the_console(monkeypatch: pytest.MonkeyPatc
         rule_id,
         requested_by,
         workflow_id,
+        approval_ttl,
     ) = db.approvals[0]
     assert (tenant, run_id, tool, agent, tier, rule_id, requested_by) == (
         "lab-a",
@@ -734,9 +735,30 @@ def test_a_t1_request_is_recorded_for_the_console(monkeypatch: pytest.MonkeyPatc
         "user-alice",
     )
     assert workflow_id == item.workflow_id, "the row must carry the child's own id"
+    assert approval_ttl == 300, "no TTL supplied means ADR-009's five minutes"
     assert json.loads(arguments) == {"service": "checkout-api"}
     assert json.loads(content_flags) == []
     assert db.reviews == [], "a call with no change has no diff to attach"
+
+
+def test_the_rows_deadline_comes_from_the_calls_own_ttl(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#245: `expires_at` is written from the input, not from a module global."""
+    db = FakeDB()
+    impl = build(monkeypatch, db, recorder([]), FakeAudit())
+    decision = Decision("requires_approval", "policy.tier_requires_approval", "approve it", "T1")
+    monkeypatch.setattr(activities, "authorize", lambda *args, **kwargs: decision)
+    _detector(monkeypatch)
+
+    item = replace(
+        call("restart_service"),
+        workflow_id="run-1-1-restart_service",
+        approval_ttl_seconds=45,
+    )
+    assert impl.authorize_tool(item).outcome == "requires_approval"
+
+    assert db.approvals[0][-1] == 45
 
 
 class _Reply:

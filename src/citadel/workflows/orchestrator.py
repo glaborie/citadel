@@ -189,6 +189,7 @@ class RunWorkflow:
             tool=item.tool,
             arguments=item.arguments,
             run_token=item.run_token,
+            approval_ttl_seconds=item.approval_ttl_seconds,
         )
         return await workflow.execute_child_workflow(
             SpecialistWorkflow.run,
@@ -297,6 +298,7 @@ class RunWorkflow:
                 arguments=step.arguments,
                 content_flags=sorted(flags),
                 run_token=item.run_token,
+                approval_ttl_seconds=item.approval_ttl_seconds,
             )
             tool_result = await workflow.execute_child_workflow(
                 SpecialistWorkflow.run,

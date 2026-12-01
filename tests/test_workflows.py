@@ -8,15 +8,19 @@ needed.
 from __future__ import annotations
 
 import asyncio
+import inspect
+import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from typing import Any
+from datetime import timedelta
+from typing import Any, cast
 
 from temporalio import activity
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
-from citadel.workflows import orchestrator
+from citadel.policy import RelationChecker, RunStore
+from citadel.workflows import activities_for, orchestrator, specialist
 from citadel.workflows.activities import idempotency_key
 from citadel.workflows.specialist import SpecialistWorkflow
 from citadel.workflows.types import (
@@ -51,13 +55,17 @@ async def run_workflow(
     approve: ApprovalDecision | None = None,
     execute_failures: int = 0,
     start: ToolCall | None = None,
-) -> tuple[ToolResult, list[ToolCall]]:
+) -> tuple[ToolResult, list[ToolCall], Any]:
     executed: list[ToolCall] = []
     remaining = {"failures": execute_failures}
 
     @activity.defn(name="authorize_tool")
     def stub_authorize(_call: ToolCall) -> PolicyOutcome:
         return policy
+
+    @activity.defn(name="expire_approval")
+    def stub_expire(_call: ToolCall) -> None:
+        return None
 
     @activity.defn(name="execute_tool")
     def stub_execute(item: ToolCall) -> ToolResult:
@@ -77,7 +85,7 @@ async def run_workflow(
             env.client,
             task_queue=QUEUE,
             workflows=[SpecialistWorkflow],
-            activities=[stub_authorize, stub_execute],
+            activities=[stub_authorize, stub_execute, stub_expire],
             activity_executor=executor,
         ):
             handle = await env.client.start_workflow(
@@ -86,27 +94,27 @@ async def run_workflow(
             if approve is not None:
                 await handle.signal(SpecialistWorkflow.approve, approve)
             result: ToolResult = await handle.result()
-            return result, executed
+            return result, executed, await handle.fetch_history()
     finally:
         executor.shutdown(wait=False)
         await env.shutdown()
 
 
 def test_denied_by_policy_never_executes() -> None:
-    result, executed = asyncio.run(run_workflow(policy=outcome("deny")))
+    result, executed, _ = asyncio.run(run_workflow(policy=outcome("deny")))
     assert result.status == "denied"
     assert executed == []
 
 
 def test_t0_executes_immediately() -> None:
-    result, executed = asyncio.run(run_workflow(policy=outcome("allow")))
+    result, executed, _ = asyncio.run(run_workflow(policy=outcome("allow")))
     assert result.status == "executed"
     assert len(executed) == 1
 
 
 def test_t1_waits_for_approval_then_executes() -> None:
     approved = ApprovalDecision(approved=True, approver="user-carol", reason="looks fine")
-    result, executed = asyncio.run(
+    result, executed, _ = asyncio.run(
         run_workflow(policy=outcome("requires_approval", "T1"), approve=approved)
     )
     assert result.status == "executed"
@@ -115,7 +123,7 @@ def test_t1_waits_for_approval_then_executes() -> None:
 
 def test_t1_denied_by_approver_does_not_execute() -> None:
     refused = ApprovalDecision(approved=False, approver="user-carol", reason="not now")
-    result, executed = asyncio.run(
+    result, executed, _ = asyncio.run(
         run_workflow(policy=outcome("requires_approval", "T1"), approve=refused)
     )
     assert result.status == "denied"
@@ -127,7 +135,7 @@ def test_an_approved_call_keeps_its_content_flags() -> None:
     """The approved rebuild must not launder the taint out of the call (ADR-028)."""
     tainted = replace(call(), content_flags=["untrusted_external", "prompt_injection"])
     approved = ApprovalDecision(approved=True, approver="user-carol", reason="seen the flags")
-    result, executed = asyncio.run(
+    result, executed, _ = asyncio.run(
         run_workflow(policy=outcome("requires_approval", "T1"), approve=approved, start=tainted)
     )
     assert result.status == "executed"
@@ -137,14 +145,66 @@ def test_an_approved_call_keeps_its_content_flags() -> None:
 
 def test_t1_without_a_decision_expires_to_deny() -> None:
     """TTL expiry must auto-deny, never auto-approve."""
-    result, executed = asyncio.run(run_workflow(policy=outcome("requires_approval", "T1")))
+    result, executed, _ = asyncio.run(run_workflow(policy=outcome("requires_approval", "T1")))
     assert result.status == "denied"
     assert result.rule_id == "approval.expired"
     assert executed == []
 
 
+def test_every_activity_the_specialist_calls_is_registered_by_its_worker() -> None:
+    """A workflow that schedules an activity no worker registers hangs (#245).
+
+    `SpecialistWorkflow` names its activities as `ToolActivities.<method>`; the
+    worker's list is hand-written, so the two are pinned together here rather
+    than at the first T1 call that expires in a deployment.
+    """
+    registered = {
+        activity.__name__
+        for activity in activities_for(
+            "docker",
+            dsn="postgres://fake",
+            # Only the registered list is under test; neither seam is called.
+            checker=cast(RelationChecker, object()),
+            run_store=cast(RunStore, object()),
+        )
+    }
+    called = set(re.findall(r"ToolActivities\.(\w+)", inspect.getsource(specialist)))
+    assert called, "the workflow no longer references ToolActivities; this test is asleep"
+    assert called <= registered, called - registered
+
+
+def test_the_approval_timer_is_the_calls_own_ttl() -> None:
+    """#245: the deadline is workflow input, not a worker environment global.
+
+    Temporal records the timer the workflow armed, so this reads the real
+    duration rather than trusting the source. A worker restarted with another
+    `CITADEL_APPROVAL_TTL_SECONDS` replays the recorded 42 s, and the row is
+    closed by the expiry activity instead of by a console read.
+    """
+    start = replace(call(), approval_ttl_seconds=42)
+    result, executed, history = asyncio.run(
+        run_workflow(policy=outcome("requires_approval", "T1"), start=start)
+    )
+
+    assert result.status == "denied"
+    assert result.rule_id == "approval.expired"
+    assert executed == []
+    timers = [
+        event.timer_started_event_attributes.start_to_fire_timeout.ToTimedelta()
+        for event in history.events
+        if event.HasField("timer_started_event_attributes")
+    ]
+    assert timers == [timedelta(seconds=42)]
+    scheduled = [
+        event.activity_task_scheduled_event_attributes.activity_type.name
+        for event in history.events
+        if event.HasField("activity_task_scheduled_event_attributes")
+    ]
+    assert "expire_approval" in scheduled
+
+
 def test_transient_tool_failure_is_retried() -> None:
-    result, executed = asyncio.run(run_workflow(policy=outcome("allow"), execute_failures=2))
+    result, executed, _ = asyncio.run(run_workflow(policy=outcome("allow"), execute_failures=2))
     assert result.status == "executed"
     assert len(executed) == 1, "the side effect must happen once despite two retries"
 

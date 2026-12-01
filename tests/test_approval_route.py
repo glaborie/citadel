@@ -85,6 +85,39 @@ def test_clean_arguments_are_approved_and_audited(
     assert [event["event_type"] for event in events] == ["approval.decision"]
 
 
+def test_the_ledger_ttl_is_what_is_left_of_the_rows_deadline(
+    env: tuple[TestClient, list[dict[str, Any]], str],
+) -> None:
+    """#245: the operator checks `created_at + ttl`, so the ledger carries the rest.
+
+    A fresh 300 s written at decision time would outlive the workflow's own timer
+    whenever the approver clicked late: the ledger said "valid" after the run had
+    already auto-denied.
+    """
+    client, events, token = env
+    with mock.patch("citadel.api.app.asyncio.run", lambda coro: coro.close()):
+        assert _post(client, token, {"service": "checkout-api"}).status_code == 200
+
+    assert [event["event_type"] for event in events] == ["approval.decision"]
+    assert events[0]["payload"]["ttl"] == 240        # the row's remaining seconds
+
+
+def test_an_expired_row_refuses_the_decision_and_says_so(
+    env: tuple[TestClient, list[dict[str, Any]], str],
+    db: Any,
+) -> None:
+    """The workflow already denied it. A late click must not approve a dead call."""
+    client, events, token = env
+    db.pending[REQUEST_ID] = (*db.pending[REQUEST_ID][:5], -1.0)
+
+    response = _post(client, token, {"service": "checkout-api"})
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "approval expired"
+    assert events == []
+    assert [params[0] for params in db.approvals] == [REQUEST_ID]
+
+
 def test_the_signal_target_is_the_workflow_the_row_records(
     env: tuple[TestClient, list[dict[str, Any]], str],
 ) -> None:
@@ -452,6 +485,7 @@ def test_an_agent_cannot_approve_a_prompt_injection_tainted_call(
         ["untrusted_external", "prompt_injection"],
         "run-run-1-0-restart_service",
         "pending",
+        240.0,
     )
     response = _post(client, token_for("researcher"), {"service": "checkout-api"})
 
@@ -472,6 +506,7 @@ def test_an_agent_may_approve_a_call_only_marked_untrusted(
         ["untrusted_external"],
         "run-run-1-0-restart_service",
         "pending",
+        240.0,
     )
     with mock.patch("citadel.api.app.asyncio.run", lambda coro: coro.close()):
         response = _post(client, token_for("researcher"), {"service": "checkout-api"})
@@ -499,6 +534,7 @@ def test_a_second_proposal_of_the_same_tool_is_decided_by_its_own_row(
         [],
         "run-run-1-1-restart_service",
         "pending",
+        240.0,
     )
     targets: list[str] = []
 
@@ -564,6 +600,7 @@ def test_a_decided_row_cannot_be_decided_again(
         [],
         "run-run-1-0-restart_service",
         "denied",
+        240.0,
     )
     response = _post(client, token, {"service": "checkout-api"})
 

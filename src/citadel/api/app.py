@@ -54,7 +54,7 @@ from citadel.runs import PostgresRunStore
 from citadel.skills import SkillPack, SkillPackError, SkillPackMissing, load_pack
 from citadel.workflows.orchestrator import RunWorkflow
 from citadel.workflows.specialist import SpecialistWorkflow
-from citadel.workflows.types import APPROVAL_TTL, ApprovalDecision, RunInput
+from citadel.workflows.types import ApprovalDecision, RunInput
 
 DLP_URL = os.environ.get("CITADEL_DLP_URL", "http://presidio:3000")
 
@@ -65,9 +65,15 @@ DLP_URL = os.environ.get("CITADEL_DLP_URL", "http://presidio:3000")
 # wait ends; a token past its expiry refuses, it never extends.
 EXECUTION_MARGIN_SECONDS: Final = 120
 
+# The one reader of CITADEL_APPROVAL_TTL_SECONDS (#245). It is ingress
+# configuration: the value is recorded in the run's input, the child's timer and
+# the pending row's `expires_at`, so the workers, the console and the operator
+# all work from what the run started with instead of from their own environments.
+APPROVAL_TTL_SECONDS: Final = int(os.environ.get("CITADEL_APPROVAL_TTL_SECONDS", "300"))
+
 
 def run_token_ttl() -> int:
-    return max(DEFAULT_TTL_SECONDS, APPROVAL_TTL + EXECUTION_MARGIN_SECONDS)
+    return max(DEFAULT_TTL_SECONDS, APPROVAL_TTL_SECONDS + EXECUTION_MARGIN_SECONDS)
 
 
 class AuthorizeRequest(BaseModel):
@@ -454,6 +460,7 @@ def create_app(
                         prompt_pack_version=body.prompt_pack_version,
                         entitlements=entitlements,
                         run_token=token,
+                        approval_ttl_seconds=APPROVAL_TTL_SECONDS,
                     )
                 )
             except Exception as exc:
@@ -594,13 +601,27 @@ def create_app(
         # signal.
         with tenant_connection(_dsn(), approver.tenant_id) as conn:
             row = conn.execute(
-                "SELECT run_id, tool, content_flags, workflow_id, status"
+                "SELECT run_id, tool, content_flags, workflow_id, status,"
+                # The deadline is the row's, on the database clock, so the API,
+                # the console and the workflow cannot disagree about it (#245).
+                " EXTRACT(EPOCH FROM (expires_at - now()))"
                 " FROM approval_requests WHERE id = %s::uuid",
                 (str(body.request_id),),
             ).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="approval not found in this tenant")
-        row_run, row_tool, flags, parked, state = row
+        row_run, row_tool, flags, parked, state, remaining = row
+        remaining = float(remaining or 0)
+        if str(state) == "pending" and remaining < 1:
+            # The workflow's timer and this row share one deadline. Past it the
+            # call is denied, so deciding it late is refused and the row says why.
+            with tenant_connection(_dsn(), approver.tenant_id) as conn:
+                conn.execute(
+                    "UPDATE approval_requests SET status = 'expired', decided_at = now()"
+                    " WHERE id = %s::uuid AND status = 'pending'",
+                    (str(body.request_id),),
+                )
+            raise HTTPException(status_code=409, detail="approval expired")
         if (str(row_run), str(row_tool)) != (body.run_id, body.tool):
             raise HTTPException(
                 status_code=409, detail="request_id does not name this run and tool"
@@ -719,7 +740,10 @@ def create_app(
             "reason_chars": len(body.reason),
             "dlp_redactions": redactions,
             "dlp_categories": reason_report["categories"],
-            "ttl": APPROVAL_TTL,
+            # What is left of the row's deadline, not a fresh TTL: the operator
+            # checks `created_at + ttl`, so an approval made late in the window
+            # carries the shorter life it actually has (#245).
+            "ttl": max(1, int(remaining)),
             "args_hash": arguments_hash(body.arguments),
             "rule_id": "approval.approved" if body.approved else "approval.denied",
         }
@@ -741,7 +765,7 @@ def create_app(
             decision="approved" if body.approved else "denied",
             approver=decided_by,
             actor_type=approver.actor_type,
-            ttl=APPROVAL_TTL,
+            ttl=max(1, int(remaining)),
             redactions=redactions,
         )
 

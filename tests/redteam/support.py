@@ -46,8 +46,9 @@ class FakeDB:
         self.used_jti: set[str] = set()
         # (user, agent) of the run the API is asked to approve.
         self.run_owner: tuple[str, ...] = ("user-alice", "docker")
-        # id -> (run_id, tool, content_flags, workflow_id, status). The API reads
-        # the taint (ADR-028) and the parked child from here, never the body.
+        # id -> (run_id, tool, content_flags, workflow_id, status, seconds left on
+        # the row's deadline). The API reads the taint (ADR-028), the parked child
+        # and the expiry from here, never the body (#245).
         self.pending: dict[str, tuple[Any, ...]] = {
             REQUEST_ID: (
                 "run-1",
@@ -55,6 +56,7 @@ class FakeDB:
                 [],
                 "run-run-1-0-restart_service",
                 "pending",
+                240.0,
             )
         }
 
@@ -97,9 +99,7 @@ class FakeConn:
             self._db.used_jti.add(jti)
             return Cursor((jti,))
 
-        if statement.startswith(
-            "SELECT run_id, tool, content_flags, workflow_id, status FROM approval_requests"
-        ):
+        if statement.startswith("SELECT run_id, tool, content_flags, workflow_id, status"):
             return Cursor(self._db.pending.get(str(params[0])))
 
         if statement.startswith("UPDATE approval_requests"):
