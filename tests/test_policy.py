@@ -6,7 +6,9 @@ tests/test_tenancy_live.py.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -17,6 +19,7 @@ from citadel.policy import (
     Decision,
     authorize,
     authorize_approval,
+    documents,
     load_catalog,
 )
 
@@ -52,6 +55,9 @@ class FakeChecker:
         if self.error is not None:
             raise self.error
         return self.allowed
+
+    def readable_documents(self, *, user: str) -> list[str]:
+        return []
 
 
 def request(**overrides: str) -> AuthorizationRequest:
@@ -253,3 +259,27 @@ def test_agent_approval_fails_closed_when_policy_is_unavailable() -> None:
 def test_agents_approve_t1_only(tool: str) -> None:
     decision = authorize_approval(approval(tool=tool), FakeChecker())
     assert decision.rule_id == "approval.tier_denied"
+
+
+def test_the_model_grants_documents_through_one_relation() -> None:
+    """ADR-030 decision 2: `doc:` tags resolve from `document#can_read`, not a table.
+
+    The relation must reach the tenant's members, or a corpus granted to a tenant
+    would still be unreadable to the people in it.
+    """
+    model = json.loads((Path(__file__).parents[1] / "policy" / "model.json").read_text())
+    document = next(t for t in model["type_definitions"] if t["type"] == "document")
+
+    assert set(document["relations"]) == {"tenant", "reader", "can_read"}
+    assert "tupleToUserset" in json.dumps(document["relations"]["can_read"])
+    assert document["metadata"]["relations"]["reader"]["directly_related_user_types"] == [
+        {"type": "user"}
+    ]
+
+
+def test_a_document_object_round_trips_a_corpus_uri() -> None:
+    """OpenFGA ids cannot hold `:` or `@`; the tag still names the URI."""
+    for uri in ("fs:runbooks/x.md", "gh:org/repo@main:docs/readme.md", "fs:a b.md"):
+        assert documents.uri_of(documents.object_id(uri)) == uri
+    assert documents.object_id("fs:runbooks/x.md").startswith("document:")
+    assert ":" not in documents.object_id("fs:runbooks/x.md")[len("document:") :]

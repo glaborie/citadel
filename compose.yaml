@@ -1171,6 +1171,12 @@ services:
       KEYCLOAK_REALM: ${KEYCLOAK_REALM:-citadel}
       KEYCLOAK_ADMIN_USER: ${KEYCLOAK_ADMIN_USER}
       KEYCLOAK_ADMIN_PASSWORD_FILE: /run/secrets/keycloak_admin_password
+      # Document tuples are derived from the corpus, so this one-shot needs the
+      # same walk the ingest reads (ADR-030 decision 2). A deployment without the
+      # corpus grants no document and runs keep the tenant tag alone.
+      CITADEL_KNOWLEDGE_DIR: /knowledge
+    volumes:
+      - ./knowledge:/knowledge:ro
     secrets:
       - openfga_api_token
       - keycloak_admin_password

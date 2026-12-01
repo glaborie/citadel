@@ -10,10 +10,12 @@ from __future__ import annotations
 from typing import Any, Final
 
 from openfga_sdk.client.models import ClientCheckRequest
+from openfga_sdk.client.models.list_objects_request import ClientListObjectsRequest
 from openfga_sdk.sync import OpenFgaClient
 
 from citadel.env import bearer_header
-from citadel.policy import PolicyError
+from citadel.policy import PolicyError, documents
+from citadel.policy.authorize import POLICY_USER_PREFIX
 
 TOKEN_ENV: Final = "CITADEL_OPENFGA_API_TOKEN"
 
@@ -27,6 +29,27 @@ class OpenFgaChecker:
 
     def can_approve(self, *, agent: str, obj: str) -> bool:
         return self._check(user=agent, relation="can_approve", obj=obj)
+
+    def readable_documents(self, *, user: str) -> list[str]:
+        """The document URIs `can_read` resolves to for this user.
+
+        Returns bare corpus URIs (`fs:runbooks/x.md`), the same string the chunks
+        carry as `doc:<uri>`, so the run's tag set and the retrieval filter agree.
+        A failed read raises: an empty list would silently narrow what a run may
+        see, which is a policy decision nobody made.
+        """
+        try:
+            response: Any = self._client.list_objects(
+                ClientListObjectsRequest(
+                    user=f"{POLICY_USER_PREFIX}{user}",
+                    relation="can_read",
+                    type="document",
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - a read that fails must not widen
+            raise PolicyError(f"openfga list-objects failed: {exc}") from exc
+        objects: list[str] = list(getattr(response, "objects", None) or [])
+        return sorted(documents.uri_of(name) for name in objects)
 
     def _check(self, *, user: str, relation: str, obj: str) -> bool:
         try:

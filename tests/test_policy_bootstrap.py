@@ -14,7 +14,7 @@ import pathlib
 import pytest
 from openfga_sdk.client.models import ClientTuple
 
-from citadel.policy import bootstrap
+from citadel.policy import bootstrap, documents
 
 
 def _capture_form(monkeypatch: pytest.MonkeyPatch, seen: dict[str, str]) -> None:
@@ -52,6 +52,28 @@ def test_admin_token_refuses_to_invent_a_password(
 
     with pytest.raises(KeyError):
         bootstrap.admin_token()
+
+
+def test_document_tuples_follow_the_ingest_walk(tmp_path: pathlib.Path) -> None:
+    """The URI must equal the `doc:` tag ingest writes, so the corpus is the walk."""
+    (tmp_path / "runbooks").mkdir()
+    (tmp_path / "runbooks" / "restart.md").write_text("restart the service", encoding="utf-8")
+    (tmp_path / "notes.txt").write_text("notes", encoding="utf-8")
+
+    tuples = bootstrap.document_tuples(tmp_path)
+
+    assert {t.object for t in tuples} == {
+        documents.object_id("fs:notes.txt"),
+        documents.object_id("fs:runbooks/restart.md"),
+    }
+    assert {t.relation for t in tuples} == {"tenant"}
+    assert {t.user for t in tuples} == {f"tenant:{tenant}" for tenant in bootstrap.TENANTS}
+    assert len(tuples) == 2 * len(bootstrap.TENANTS), "one grant per document per tenant"
+
+
+def test_no_corpus_grants_no_document(tmp_path: pathlib.Path) -> None:
+    """Absent corpus is not an error: the run keeps the tenant tag, as before."""
+    assert bootstrap.document_tuples(tmp_path / "absent") == []
 
 
 def test_only_the_missing_tuples_are_written() -> None:
