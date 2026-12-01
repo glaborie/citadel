@@ -4,6 +4,9 @@ on:
   push:
     branches: [master]
   pull_request:
+    # Same scope as security.yml: a PR into master is what this gates. A
+    # feature-to-feature PR has nothing to protect and would re-run the suite.
+    branches: [master]
 
 permissions:
   contents: read
@@ -15,6 +18,12 @@ concurrency:
 # The gates are independent, so they run as parallel jobs. `check` is the
 # aggregator that branch protection requires: it adds no work of its own and
 # fails when any shard does, leaving the required status context stable.
+#
+# Every job that runs repository code starts with harden-runner in block mode:
+# both the workflow file and the code it runs come from the pull request, so
+# what the runner can reach is worth pinning down. The allowlists name only
+# what the job needs; a blocked call fails the job and names the host in the
+# job summary, which is how to extend them.
 #
 # The workflow itself always starts, whatever changed: `check` is a required
 # status context, and a workflow skipped by `paths:` never reports it, which
@@ -56,6 +65,22 @@ jobs:
     if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-24.04
     steps:
+      # GitHub for the checkout and for uv's own release/Python downloads,
+      # PyPI for the wheels. Nothing else has a reason to be reachable.
+      - name: Harden the runner (checkout, PyPI, cache)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            *.actions.githubusercontent.com:443
+            api.github.com:443
+            codeload.github.com:443
+            files.pythonhosted.org:443
+            github.com:443
+            objects.githubusercontent.com:443
+            pypi.org:443
+            raw.githubusercontent.com:443
+            releases.astral.sh:443
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # No job here pushes; the checkout credential is a token to steal.
@@ -72,6 +97,20 @@ jobs:
     if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-24.04
     steps:
+      - name: Harden the runner (checkout, PyPI, cache)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            *.actions.githubusercontent.com:443
+            api.github.com:443
+            codeload.github.com:443
+            files.pythonhosted.org:443
+            github.com:443
+            objects.githubusercontent.com:443
+            pypi.org:443
+            raw.githubusercontent.com:443
+            releases.astral.sh:443
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # No job here pushes; the checkout credential is a token to steal.
@@ -87,7 +126,31 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-24.04
+    # The upload below authenticates with GitHub's OIDC token rather than a
+    # Codecov secret; that is the only thing this permission is for.
+    permissions:
+      contents: read
+      id-token: write
     steps:
+      # More than the lint jobs: Codecov's action fetches its CLI, uploads the
+      # report, and GitHub mints the OIDC token from *.actions.githubusercontent.com.
+      - name: Harden the runner (checkout, PyPI, cache, Codecov upload)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            *.actions.githubusercontent.com:443
+            api.github.com:443
+            codeload.github.com:443
+            cli.codecov.io:443
+            codecov.io:443
+            files.pythonhosted.org:443
+            github.com:443
+            ingress.codecov.io:443
+            objects.githubusercontent.com:443
+            pypi.org:443
+            raw.githubusercontent.com:443
+            releases.astral.sh:443
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # No job here pushes; the checkout credential is a token to steal.
@@ -105,13 +168,16 @@ jobs:
       # so the gate and the report can never grade a different build.
       - name: Run tests
         run: uv run pytest --cov=citadel --cov-branch --cov-report=xml
-      # Fork pull requests cannot read repository secrets, so they skip the upload
-      # instead of failing on a token that is always empty there.
+      # Tokenless: the action authenticates with the job's OIDC token, so there
+      # is no CODECOV_TOKEN to store or leak. Fork runs stay skipped because the
+      # OIDC identity is this repository's, not the contributor's: an upload
+      # from an unreviewed PR is not something to accept, and a Codecov hiccup
+      # there would fail a gate nobody can fix from the fork.
       - name: Upload results to Codecov
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5
         with:
-          token: ${{ secrets.CODECOV_TOKEN }}
+          use_oidc: true
           files: coverage.xml
           # A silently rejected upload leaves a badge that reads green while
           # nothing was reported; this step has to fail instead.
@@ -139,6 +205,21 @@ jobs:
     if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-24.04
     steps:
+      # Also needs the artifact service: the baseline table is uploaded below.
+      - name: Harden the runner (checkout, PyPI, cache, artifact upload)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            *.actions.githubusercontent.com:443
+            api.github.com:443
+            codeload.github.com:443
+            files.pythonhosted.org:443
+            github.com:443
+            objects.githubusercontent.com:443
+            pypi.org:443
+            raw.githubusercontent.com:443
+            releases.astral.sh:443
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # No job here pushes; the checkout credential is a token to steal.
