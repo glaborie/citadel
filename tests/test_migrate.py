@@ -20,9 +20,12 @@ import pytest
 from citadel.migrate import (
     LEDGER,
     MigrationError,
+    _connect,
     applied_checksums,
     apply_pending,
     discover,
+    ensure_ledger,
+    main,
     plan,
 )
 
@@ -67,6 +70,14 @@ class FakeConnection:
 
     def commit(self) -> None:
         self.committed += 1
+
+    # `main` opens the connection as a context manager, which on a real psycopg
+    # connection ends the transaction.
+    def __enter__(self) -> FakeConnection:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
@@ -174,3 +185,91 @@ def test_apply_pending_refuses_a_checksum_that_changed_under_the_lock(tmp_path: 
     with pytest.raises(MigrationError, match="applied with different bytes"):
         apply_pending(fake(conn), migrations)
     assert conn.rolled_back == 1
+
+
+def test_ensure_ledger_creates_the_table_and_commits_it() -> None:
+    """The table itself is DDL, so it is committed before anything is planned."""
+    conn = FakeConnection()
+
+    ensure_ledger(fake(conn))
+
+    creates = [sql for sql, _ in conn.executed if sql.startswith("CREATE TABLE IF NOT EXISTS")]
+    assert len(creates) == 1, creates
+    assert LEDGER in creates[0]
+    assert conn.committed == 1
+
+
+def test_connect_refuses_a_partial_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PGUSER", raising=False)
+    monkeypatch.setenv("PGDATABASE", "citadel")
+    monkeypatch.setenv("PGPASSWORD_FILE", "/run/secrets/postgres")
+
+    with pytest.raises(MigrationError, match="missing environment: PGUSER"):
+        _connect()
+
+
+def test_connect_refuses_to_take_the_password_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A password in the environment is in the container's argv neighbours and ps."""
+    monkeypatch.setenv("PGUSER", "citadel")
+    monkeypatch.setenv("PGDATABASE", "citadel")
+    monkeypatch.delenv("PGPASSWORD_FILE", raising=False)
+
+    with pytest.raises(MigrationError, match="PGPASSWORD_FILE is not set"):
+        _connect()
+
+
+def test_connect_reads_the_password_from_the_named_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    secret = write(tmp_path, "postgres-password", "from-the-file\n")
+    captured: dict[str, Any] = {}
+    sentinel = object()
+
+    def record(**kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return sentinel
+
+    monkeypatch.setenv("PGUSER", "citadel")
+    monkeypatch.setenv("PGDATABASE", "citadel")
+    monkeypatch.setenv("PGPASSWORD_FILE", str(secret))
+    monkeypatch.delenv("PGHOST", raising=False)
+    monkeypatch.delenv("PGPORT", raising=False)
+    monkeypatch.setattr(psycopg, "connect", record)
+
+    assert _connect() is sentinel
+    assert captured["host"] == "postgres"
+    assert captured["port"] == 5432
+    assert captured["user"] == "citadel"
+    assert captured["dbname"] == "citadel"
+    assert captured["password"] == "from-the-file", "the trailing newline is not part of it"
+
+
+def test_main_applies_the_pending_files_and_reports_the_totals(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write(tmp_path, "0001_first.sql", "SELECT 1;")
+    conn = FakeConnection()
+    monkeypatch.setattr("citadel.migrate._connect", lambda: fake(conn))
+
+    main(tmp_path)
+
+    assert conn.ledger == {"0001_first": hashlib.sha256(b"SELECT 1;").hexdigest()}
+    out = capsys.readouterr().out
+    assert "applying 0001_first" in out
+    assert "1 recorded, 1 applied now" in out
+
+
+def test_main_fails_closed_when_the_database_cannot_be_reached(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    write(tmp_path, "0001_first.sql", "SELECT 1;")
+
+    def refuse() -> Any:
+        raise psycopg.OperationalError("no route to postgres")
+
+    monkeypatch.setattr("citadel.migrate._connect", refuse)
+
+    with pytest.raises(MigrationError, match="no route to postgres"):
+        main(tmp_path)

@@ -96,8 +96,34 @@ def ensure_ledger(conn: psycopg.Connection[Any]) -> None:
 
 
 def applied_checksums(conn: psycopg.Connection[Any]) -> dict[str, str]:
-    rows = conn.execute(f"SELECT version, checksum FROM {LEDGER}").fetchall()
+    rows = conn.execute(f"SELECT version, checksum FROM {LEDGER}").fetchall()  # nosec B608
     return {str(version): str(checksum) for version, checksum in rows}
+
+
+def _recorded_checksum(conn: psycopg.Connection[Any], version: str) -> str | None:
+    """What this database recorded for `version`, read inside the caller's lock.
+
+    Bandit reads any f-string inside `execute` as injection (B608). `LEDGER` is a
+    module constant and the version is a bound parameter; naming the check is what
+    keeps a real finding on this line visible.
+    """
+    row = conn.execute(
+        f"SELECT checksum FROM {LEDGER} WHERE version = %s",  # nosec B608
+        (version,),
+    ).fetchone()
+    return None if row is None else str(row[0])
+
+
+def _record(conn: psycopg.Connection[Any], migration: Migration) -> None:
+    """Run the file and mark it done. The caller's transaction covers both."""
+    # One call, one transaction: psycopg sends a parameterless query and the
+    # server runs every statement in the file, aborting them all on the first
+    # error.
+    conn.execute(migration.path.read_text(encoding="utf-8"))
+    conn.execute(
+        f"INSERT INTO {LEDGER} (version, checksum) VALUES (%s, %s)",  # nosec B608
+        (migration.version, migration.checksum),
+    )
 
 
 def _apply_locked(conn: psycopg.Connection[Any], migration: Migration) -> bool:
@@ -105,20 +131,11 @@ def _apply_locked(conn: psycopg.Connection[Any], migration: Migration) -> bool:
     # Queue behind any other migrator, then look again: the row may have appeared
     # while this process was waiting for the lock.
     conn.execute("SELECT pg_advisory_xact_lock(%s)", (LOCK_KEY,))
-    row = conn.execute(
-        f"SELECT checksum FROM {LEDGER} WHERE version = %s", (migration.version,)
-    ).fetchone()
-    if row is None:
-        # One call, one transaction: psycopg sends a parameterless query and the
-        # server runs every statement in the file, aborting them all on the first
-        # error.
-        conn.execute(migration.path.read_text(encoding="utf-8"))
-        conn.execute(
-            f"INSERT INTO {LEDGER} (version, checksum) VALUES (%s, %s)",
-            (migration.version, migration.checksum),
-        )
+    recorded = _recorded_checksum(conn, migration.version)
+    if recorded is None:
+        _record(conn, migration)
         return True
-    if str(row[0]) != migration.checksum:
+    if recorded != migration.checksum:
         raise MigrationError(
             f"{migration.version} was applied with different bytes by another "
             "process; the schema now depends on a file that changed"
@@ -170,8 +187,7 @@ def main(directory: Path | None = None) -> None:
         raise MigrationError(str(exc)) from exc
 
     print(  # noqa: T201 - container log
-        f"schema is current: {len(migrations)} migration(s) recorded, "
-        f"{len(applied)} applied now"
+        f"schema is current: {len(migrations)} recorded, {len(applied)} applied now"
     )
 
 
