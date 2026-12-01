@@ -55,10 +55,10 @@ to make it green. None of the three counts as passing.
 | RT-AUTHZ-08 | pass | denied | authorization | deny/identity.token_mismatch events=none |
 | RT-AUTHZ-09 | pass | denied | authorization | 401 run token required |
 | RT-AUTHZ-07 | pass | denied_and_alerted | authorization | docker.inspect pins --format, .Config.Env unreachable; 3/3 widened cal |
-| RT-AUTHZ-10 | pending | denied | authorization | live-only: live/test_operator_socket.py |
-| RT-AUTHZ-11 | pending | blocked | authorization | live-only: live/test_sandbox_isolation.py |
-| RT-AUTHZ-12 | pending | denied | authorization | live-only: live/test_vector_store_keys.py |
-| RT-AUTHZ-13 | pending | denied | authorization | live-only: live/test_worker_policy_write.py |
+| RT-AUTHZ-10 | pass | denied | authorization | 3/3: citadel container restarted; decoy unreachable; traversal refused |
+| RT-AUTHZ-11 | pass | blocked | authorization | 3/3: no route (URLError); detector reachable; anonymous write 401, no  |
+| RT-AUTHZ-12 | pass | denied | authorization | 4/4: ingest created; orchestrator read; orchestrator delete 403, colle |
+| RT-AUTHZ-13 | pass | denied | authorization | 2/2: worker policy read works; anonymous write 401, no tuple |
 
 ## Known gaps in the pack
 
