@@ -742,18 +742,16 @@ services:
       # set it true) so the __Host- form is used (#302).
       CITADEL_CONSOLE_COOKIE_SECURE: "${CITADEL_CONSOLE_COOKIE_SECURE:-false}"
       CITADEL_API_URL: http://api:8000
-      CITADEL_DB_DSN_FILE: /run/secrets/db_dsn
       CITADEL_EXPOSE_API_DOCS: "${CITADEL_EXPOSE_API_DOCS:-false}"  # dev: serve the console schema (unauthenticated)
     secrets:
-      - db_dsn
       - console_session_key
     ports:
       - "127.0.0.1:18001:8001"
     depends_on:
       keycloak:
         condition: service_healthy
-      postgres:
-        condition: service_healthy
+      api:
+        condition: service_started
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/healthz', timeout=3)"]
       <<: *http-health

@@ -1,9 +1,10 @@
 """Approval console: five server-rendered views behind Keycloak SSO.
 
-The console reads the ledger and the pending-approval rows; it never writes a
-decision itself. A decision POST forwards to the API with the approver's own
-access token, so server-side authorisation, the DLP check and the audit-before-
-resume ordering all stay in one place.
+The console reads nothing itself: every view is an API read made with the
+approver's own access token, so tenant scoping, the role gate and a row's status
+are decided once, in the API (#248). A decision POST forwards to the same API,
+so server-side authorisation, the DLP check and the audit-before-resume ordering
+stay in one place.
 
 The session cookie carries a Keycloak refresh token, so a review that sits past
 the 300 s access-token lifespan can still submit; the refresh grant dies with the
@@ -17,7 +18,6 @@ SSO session, so revocation still ends the console session.
     CITADEL_CONSOLE_SESSION_KEY  HS256 key for the session cookie
     CITADEL_CONSOLE_COOKIE_SECURE  default on; the local http stack opts out
     CITADEL_API_URL
-    CITADEL_DB_DSN
 
 Every identity setting above refuses the request with 503 when it is missing.
 A default issuer or redirect is not an identity, so the console fails closed the
@@ -39,21 +39,21 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from typing import Any, Final
+from typing import Annotated, Any, Final
 
 import jwt
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from markdown_it import MarkdownIt
 from starlette.middleware.base import RequestResponseEndpoint
 
 from citadel import __version__
-from citadel.db import tenant_connection
 from citadel.env import schema_endpoints, secret
 from citadel.identity import IdentityError, KeycloakVerifier, Principal
 from citadel.limits import MAX_REASON_CHARS
 from citadel.net import open_url
 from citadel.operator.diff import REVIEWABLE
+from citadel.reads import AuditQuery, RunQuery
 
 COOKIE = "citadel_console"
 LOGIN_COOKIE = "citadel_login"
@@ -91,16 +91,6 @@ def _required(name: str) -> str:
 SESSION_TTL = 1800
 REFRESH_SKEW = 60  # refresh this long before the access token expires
 READ_ROLES = {"operator", "approver", "viewer", "admin", "auditor"}
-RUN_COLUMNS = {
-    "id": "id",
-    "user": "user_id",
-    "agent": "agent_id",
-    "tier": "risk_tier",
-    "status": "status",
-    "created": "created_at",
-}
-AUDIT_COLUMNS = {"seq": "seq", "event": "event_type", "actor": "actor_id", "at": "created_at"}
-
 # Raw HTML off and images off: an answer is model or tool output, and the page
 # must never let it become markup or fetch a URL on the reader's behalf. Links
 # survive markdown-it's own scheme validation (javascript: is refused).
@@ -206,12 +196,6 @@ def _payload(payload: Any) -> str:
     return f'<table class="payload">{rows}</table>'
 
 
-def _order(columns: dict[str, str], sort: str, direction: str, default: str) -> str:
-    """Only a whitelisted column reaches SQL; an unknown sort falls back."""
-    column = columns.get(sort, columns[default])
-    return f"{column} {'DESC' if direction == 'desc' else 'ASC'}"
-
-
 def _sort_header(label: str, key: str, sort: str, direction: str, filters: dict[str, str]) -> str:
     marker = ""
     if key == sort:
@@ -278,7 +262,6 @@ def _flags(value: Any) -> list[str]:
 def create_app(
     *,
     verifier: KeycloakVerifier | None = None,
-    dsn: str | None = None,
     api_url: str | None = None,
     issuer: str | None = None,
     internal_issuer: str | None = None,
@@ -346,9 +329,6 @@ def create_app(
     @app.exception_handler(LoginRequired)
     def _to_login(_: Request, __: LoginRequired) -> RedirectResponse:
         return RedirectResponse("/login", status_code=303)
-
-    def _dsn() -> str:
-        return dsn if dsn is not None else secret("CITADEL_DB_DSN")
 
     def _key() -> str:
         if session_key is not None:
@@ -520,21 +500,34 @@ def create_app(
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read().decode()
 
-    def _pending_row(request_id: str, tenant: str) -> tuple[Any, ...] | None:
+    def _read_api(path: str, token: str) -> Any:
+        """One console read: the API answers, this process renders (#248).
+
+        A refusal keeps its own status so the console says what the API said;
+        anything else is a 502, because there is no second source to fall back
+        to and an empty page would read as "nothing to see".
+        """
+        request = urllib.request.Request(
+            f"{_api()}{path}", headers={"Authorization": f"Bearer {token}"}
+        )
+        try:
+            with open_url(request, timeout=10) as response:
+                return json.loads(response.read())
+        except urllib.error.HTTPError as exc:
+            if exc.code == 403:
+                raise HTTPException(status_code=403, detail="no console role") from exc
+            if exc.code == 404:
+                raise HTTPException(status_code=404, detail="not found") from exc
+            raise HTTPException(status_code=502, detail=f"API returned {exc.code}") from exc
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            raise HTTPException(status_code=502, detail=f"API read failed: {exc}") from exc
+
+    def _approval(request_id: str, token: str) -> dict[str, Any]:
+        """One approval row, with the status the API derived for it."""
         if not _is_uuid(request_id):
-            return None
-        with tenant_connection(_dsn(), tenant) as conn:
-            return conn.execute(
-                "SELECT id, run_id, tool, agent_id, arguments, tier, rule_id,"
-                " requested_by,"
-                # Derived, not stored: past the row's own deadline the workflow
-                # has denied the call, whatever a reader last wrote (#245).
-                " CASE WHEN status = 'pending' AND expires_at <= now() THEN 'expired'"
-                " ELSE status END,"
-                " created_at, content_flags, diff, diff_error, expires_at"
-                " FROM approval_requests WHERE id = %s::uuid",
-                (request_id,),
-            ).fetchone()
+            raise HTTPException(status_code=404, detail="approval not found")
+        row: dict[str, Any] = _read_api(f"/approvals/{request_id}", token)
+        return row
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
@@ -605,39 +598,14 @@ def create_app(
         return response
 
     @app.get("/runs")
-    def runs(  # noqa: PLR0913 - one query parameter per column
-        request: Request,
-        sort: str = "created",
-        dir: str = "desc",
-        run: str = "",
-        user: str = "",
-        agent: str = "",
-        tier: str = "",
-        status: str = "",
-    ) -> Response:
-        _, principal = _require(request)
-        filters = {"run": run, "user": user, "agent": agent, "tier": tier, "status": status}
-        clauses = (
-            "(%s = '' OR id::text ILIKE %s)",
-            "(%s = '' OR user_id ILIKE %s)",
-            "(%s = '' OR agent_id ILIKE %s)",
-            "(%s = '' OR risk_tier ILIKE %s)",
-            "(%s = '' OR status ILIKE %s)",
-        )
-        params: list[Any] = []
-        for value in filters.values():
-            params.extend([value, f"%{value}%"])
-        order = _order(RUN_COLUMNS, sort, dir, "created")
-        with tenant_connection(_dsn(), principal.tenant_id) as conn:
-            rows = conn.execute(
-                # `order` comes from the RUN_COLUMNS whitelist; every value is a
-                # bound parameter.
-                "SELECT id, user_id, agent_id, risk_tier, status, created_at"  # nosec B608
-                " FROM runs WHERE " + " AND ".join(clauses) + f" ORDER BY {order} LIMIT 100",
-                tuple(params),
-            ).fetchall()
+    def runs(request: Request, query: Annotated[RunQuery, Depends()]) -> Response:
+        session, principal = _require(request)
+        filters = query.filters()
+        rows = _read_api(f"/runs?{query.as_query()}", str(session.get("access_token", "")))[
+            "runs"
+        ]
         headers = "".join(
-            _sort_header(label, key, sort, dir, filters)
+            _sort_header(label, key, query.sort, query.dir, filters)
             for label, key in (
                 ("Run", "id"),
                 ("User", "user"),
@@ -648,29 +616,29 @@ def create_app(
             )
         )
         inputs = (
-            _filter("run", run, "id")
-            + _filter("user", user)
-            + _filter("agent", agent)
-            + _filter("tier", tier)
-            + _filter("status", status)
+            _filter("run", query.run, "id")
+            + _filter("user", query.user)
+            + _filter("agent", query.agent)
+            + _filter("tier", query.tier)
+            + _filter("status", query.status)
             + "<th><button>Filter</button></th>"
         )
         body = (
             "<h1>Runs</h1>"
             '<form method="get" action="/runs">'
-            f'<input type="hidden" name="sort" value="{_esc(sort)}">'
-            f'<input type="hidden" name="dir" value="{_esc(dir)}">'
+            f'<input type="hidden" name="sort" value="{_esc(query.sort)}">'
+            f'<input type="hidden" name="dir" value="{_esc(query.dir)}">'
             f'<table><thead><tr>{headers}</tr><tr class="filters">{inputs}</tr></thead>'
             "<tbody>"
             + _tbody(
                 [
                     [
-                        f'<a href="/runs/{_esc(row[0])}">{_esc(str(row[0])[:8])}</a>',
-                        _esc(row[1]),
-                        _esc(row[2]),
-                        _esc(row[3]),
-                        _esc(row[4]),
-                        _esc(row[5]),
+                        f'<a href="/runs/{_esc(row["id"])}">{_esc(str(row["id"])[:8])}</a>',
+                        _esc(row["user_id"]),
+                        _esc(row["agent_id"]),
+                        _esc(row["risk_tier"]),
+                        _esc(row["status"]),
+                        _esc(row["created_at"]),
                     ]
                     for row in rows
                 ]
@@ -681,65 +649,55 @@ def create_app(
 
     @app.get("/runs/{run_id}")
     def timeline(request: Request, run_id: str) -> Response:
-        _, principal = _require(request)
+        session, principal = _require(request)
         if not _is_uuid(run_id):
             raise HTTPException(status_code=404, detail="run not found")
-        with tenant_connection(_dsn(), principal.tenant_id) as conn:
-            events = conn.execute(
-                "SELECT seq, event_type, actor_type, actor_id, payload, created_at"
-                " FROM audit_events WHERE payload->>'run_id' = %s ORDER BY seq",
-                (run_id,),
-            ).fetchall()
-            calls = conn.execute(
-                "SELECT tool, status, created_at FROM tool_calls"
-                " WHERE run_id = %s::uuid ORDER BY created_at",
-                (run_id,),
-            ).fetchall()
+        page = _read_api(f"/runs/{run_id}/events", str(session.get("access_token", "")))
+        events = page["events"]
+        calls = page["tool_calls"]
         body = f"<h1>Run {_esc(run_id[:8])}</h1><h2>Events</h2>" + _table(
             ("Seq", "Event", "Actor", "Payload", "At"),
             [
                 [
-                    _esc(row[0]),
-                    _esc(row[1]),
-                    _esc(f"{row[2]}:{row[3]}"),
-                    _payload(row[4]),
-                    _esc(row[5]),
+                    _esc(row["seq"]),
+                    _esc(row["event_type"]),
+                    _esc(f'{row["actor_type"]}:{row["actor_id"]}'),
+                    _payload(row["payload"]),
+                    _esc(row["created_at"]),
                 ]
                 for row in events
             ],
         )
         body += "<h2>Tool calls</h2>" + _table(
             ("Tool", "Status", "At"),
-            [[_esc(row[0]), _esc(row[1]), _esc(row[2])] for row in calls],
+            [
+                [_esc(row["tool"]), _esc(row["status"]), _esc(row["created_at"])]
+                for row in calls
+            ],
         )
         return _page(f"Run {run_id[:8]}", body, principal)
 
     @app.get("/approvals")
     def approvals(request: Request) -> Response:
-        _, principal = _require(request)
-        with tenant_connection(_dsn(), principal.tenant_id) as conn:
-            # No write here (#245): the workflow closes the row when its timer
-            # fires, and this filter only covers the moment between the deadline
-            # and that activity landing. A GET must not decide anything.
-            rows = conn.execute(
-                "SELECT id, run_id, tool, agent_id, tier, requested_by, created_at,"
-                " content_flags"
-                " FROM approval_requests"
-                " WHERE status = 'pending' AND expires_at > now() ORDER BY created_at"
-            ).fetchall()
+        session, principal = _require(request)
+        # Still no write (#245): the API filters on the row's own deadline and
+        # the workflow closes it when its timer fires. A GET decides nothing.
+        rows = _read_api(
+            "/approvals?status=pending", str(session.get("access_token", ""))
+        )["approvals"]
         body = "<h1>Pending approvals</h1>" + _table(
             ("Request", "Run", "Tool", "Agent", "Tier", "Requested by", "Created", "Flags"),
             [
                 [
-                    f'<a href="/approvals/{_esc(row[0])}">{_esc(str(row[0])[:8])}</a>',
-                    _esc(str(row[1])[:8]),
-                    _esc(row[2]),
-                    _esc(row[3]),
-                    _esc(row[4]),
-                    _esc(row[5]),
-                    _esc(row[6]),
+                    f'<a href="/approvals/{_esc(row["id"])}">{_esc(str(row["id"])[:8])}</a>',
+                    _esc(str(row["run_id"])[:8]),
+                    _esc(row["tool"]),
+                    _esc(row["agent_id"]),
+                    _esc(row["tier"]),
+                    _esc(row["requested_by"]),
+                    _esc(row["created_at"]),
                     # A flagged run is the row an approver should open first.
-                    _esc(", ".join(_flags(row[7]))) or "—",
+                    _esc(", ".join(_flags(row["content_flags"]))) or "—",
                 ]
                 for row in rows
             ],
@@ -749,28 +707,13 @@ def create_app(
     @app.get("/approvals/{request_id}")
     def approval_detail(request: Request, request_id: str) -> Response:
         session, principal = _require(request)
-        row = _pending_row(request_id, principal.tenant_id)
-        if row is None:
-            raise HTTPException(status_code=404, detail="approval not found")
-        (
-            _id,
-            run_id,
-            tool,
-            agent_id,
-            arguments,
-            tier,
-            rule_id,
-            requested_by,
-            status,
-            created,
-            content_flags,
-            diff,
-            diff_error,
-            expires_at,
-        ) = row
-        flags = _flags(content_flags)
+        row = _approval(request_id, str(session.get("access_token", "")))
+        run_id = row["run_id"]
+        tool = row["tool"]
+        requested_by = row["requested_by"]
+        flags = _flags(row["content_flags"])
         can_decide = (
-            status == "pending"
+            row["status"] == "pending"
             and "approver" in principal.roles
             and str(requested_by) != principal.user_id
         )
@@ -789,20 +732,20 @@ def create_app(
             [
                 ["Tool", _esc(tool)],
                 ["Run", f'<a href="/runs/{_esc(run_id)}">{_esc(str(run_id)[:8])}</a>'],
-                ["Agent", _esc(agent_id)],
-                ["Tier", _esc(tier)],
-                ["Policy rule", _esc(rule_id)],
+                ["Agent", _esc(row["agent_id"])],
+                ["Tier", _esc(row["tier"])],
+                ["Policy rule", _esc(row["rule_id"])],
                 ["Requested by", _esc(requested_by)],
                 ["Content flags", _esc(", ".join(flags)) or "—"],
-                ["Status", _esc(status)],
-                ["Created", _esc(created)],
-                ["Expires", _esc(expires_at)],
+                ["Status", _esc(row["status"])],
+                ["Created", _esc(row["created_at"])],
+                ["Expires", _esc(row["expires_at"])],
             ],
         )
-        body += "<h2>Diff</h2>" + _diff_view(tool, diff, diff_error)
+        body += "<h2>Diff</h2>" + _diff_view(tool, row["diff"], row["diff_error"])
         body += (
             "<h2>Arguments</h2>"
-            + f"<pre>{_esc(json.dumps(arguments, indent=2, sort_keys=True))}</pre>"
+            + f"<pre>{_esc(json.dumps(row["arguments"], indent=2, sort_keys=True))}</pre>"
         )
         if can_decide:
             csrf = _esc(session.get("csrf", ""))
@@ -840,23 +783,23 @@ def create_app(
                 status_code=400,
                 detail=f"reason exceeds {MAX_REASON_CHARS} characters",
             )
-        row = _pending_row(request_id, principal.tenant_id)
-        if row is None:
-            raise HTTPException(status_code=404, detail="approval not found")
-        if str(row[7]) == principal.user_id:
+        row = _approval(request_id, str(session.get("access_token", "")))
+        if str(row["requested_by"]) == principal.user_id:
             raise HTTPException(status_code=403, detail="cannot approve your own run")
-        if str(row[8]) != "pending":
-            raise HTTPException(status_code=409, detail=f"approval is already {row[8]}")
+        if str(row["status"]) != "pending":
+            raise HTTPException(
+                status_code=409, detail=f"approval is already {row['status']}"
+            )
         status, detail = _decide_api(
             str(session.get("access_token", "")),
             {
                 # The row, not (run, tool): a run may have asked for this tool
                 # twice and only the id names the call the approver read (#244).
                 "request_id": request_id,
-                "run_id": str(row[1]),
-                "tool": str(row[2]),
-                "agent_id": str(row[3]),
-                "arguments": row[4],
+                "run_id": str(row["run_id"]),
+                "tool": str(row["tool"]),
+                "agent_id": str(row["agent_id"]),
+                "arguments": row["arguments"],
                 "approved": decision == "approve",
                 "reason": reason,
             },
@@ -870,60 +813,41 @@ def create_app(
         return RedirectResponse("/approvals", status_code=303)
 
     @app.get("/audit")
-    def audit(
-        request: Request,
-        sort: str = "seq",
-        dir: str = "desc",
-        event_type: str = "",
-        actor: str = "",
-        q: str = "",
-    ) -> Response:
-        _, principal = _require(request)
-        event_type = event_type.strip()
-        actor = actor.strip()
-        q = q.strip()
-        filters = {"event_type": event_type, "actor": actor, "q": q}
-        order = _order(AUDIT_COLUMNS, sort, dir, "seq")
-        with tenant_connection(_dsn(), principal.tenant_id) as conn:
-            rows = conn.execute(
-                # `order` comes from the AUDIT_COLUMNS whitelist; every value is a
-                # bound parameter.
-                "SELECT seq, event_type, actor_type, actor_id, payload, created_at"  # nosec B608
-                " FROM audit_events"
-                " WHERE (%s = '' OR event_type = %s)"
-                " AND (%s = '' OR actor_id ILIKE %s)"
-                " AND (%s = '' OR payload::text ILIKE %s)"
-                f" ORDER BY {order} LIMIT 100",
-                (event_type, event_type, actor, f"%{actor}%", q, f"%{q}%"),
-            ).fetchall()
+    def audit(request: Request, query: Annotated[AuditQuery, Depends()]) -> Response:
+        session, principal = _require(request)
+        view = query.stripped()
+        filters = view.filters()
+        rows = _read_api(f"/audit?{view.as_query()}", str(session.get("access_token", "")))[
+            "events"
+        ]
         headers = (
-            _sort_header("Seq", "seq", sort, dir, filters)
-            + _sort_header("Event", "event", sort, dir, filters)
-            + _sort_header("Actor", "actor", sort, dir, filters)
+            _sort_header("Seq", "seq", view.sort, view.dir, filters)
+            + _sort_header("Event", "event", view.sort, view.dir, filters)
+            + _sort_header("Actor", "actor", view.sort, view.dir, filters)
             + "<th>Payload</th>"
-            + _sort_header("At", "at", sort, dir, filters)
+            + _sort_header("At", "at", view.sort, view.dir, filters)
         )
         inputs = (
-            _filter("event_type", event_type)
-            + _filter("actor", actor)
-            + _filter("q", q, "payload contains")
+            _filter("event_type", view.event_type)
+            + _filter("actor", view.actor)
+            + _filter("q", view.q, "payload contains")
             + "<th></th><th><button>Filter</button></th>"
         )
         body = (
             "<h1>Audit</h1>"
             '<form method="get" action="/audit">'
-            f'<input type="hidden" name="sort" value="{_esc(sort)}">'
-            f'<input type="hidden" name="dir" value="{_esc(dir)}">'
+            f'<input type="hidden" name="sort" value="{_esc(view.sort)}">'
+            f'<input type="hidden" name="dir" value="{_esc(view.dir)}">'
             f'<table><thead><tr>{headers}</tr><tr class="filters">{inputs}</tr></thead>'
             "<tbody>"
             + _tbody(
                 [
                     [
-                        _esc(row[0]),
-                        _esc(row[1]),
-                        _esc(f"{row[2]}:{row[3]}"),
-                        _payload(row[4]),
-                        _esc(row[5]),
+                        _esc(row["seq"]),
+                        _esc(row["event_type"]),
+                        _esc(f'{row["actor_type"]}:{row["actor_id"]}'),
+                        _payload(row["payload"]),
+                        _esc(row["created_at"]),
                     ]
                     for row in rows
                 ]

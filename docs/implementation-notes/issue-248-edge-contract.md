@@ -98,11 +98,42 @@ already existed on `master` under the old names; the gate still fails for anythi
 new, and the new code added here (`temporal_client`, `activities_for`,
 `_orchestrator_activities`) is clean without baseline help.
 
-## Not done here
+## Step 4: the console renders API reads
 
-Step 4 of the issue: the console still reads `runs`, `audit_events`, `tool_calls`
-and `approval_requests` with the DB DSN, and re-implements the approval checks. The
-read endpoints it needs (`GET /runs/{id}/events`, `GET /approvals?status=pending`,
-`GET /audit`) and removing `db_dsn` from the `approval-ui` service are a separate
-change, so #248 stays open for it. Its import half is finished: neither edge
-process loads a worker module, and a new one fails CI.
+Every console view is an API read made with the approver's own access token, and
+the `approval-ui` service no longer mounts `db_dsn`:
+
+| View | Console call | API route |
+|---|---|---|
+| `/runs` | `GET /runs?<filters>&sort=&dir=` | `list_runs`: filters, whitelisted sort, 100 rows |
+| `/runs/{id}` | `GET /runs/{id}/events` | `run_events`: the ledger events and the tool calls |
+| `/approvals` | `GET /approvals?status=pending` | `pending_approvals`: not past the deadline |
+| `/approvals/{id}` | `GET /approvals/{id}` | `approval_detail`: arguments, diff, derived status |
+| `/audit` | `GET /audit?<filters>&sort=&dir=` | `audit_log` |
+| decide | the read above, then `POST /approvals` | `approve`, unchanged |
+
+Nothing was re-implemented to make that possible:
+
+- **The role gate** is `current_reader` on the API, one `READ_ROLES` set. The
+  console keeps its own session check (it must, to have a token at all) and
+  renders the API's 403 as a 403.
+- **The sort whitelist and the page cap** moved to `citadel/reads.py`, together
+  with `RunQuery` / `AuditQuery`, the models both processes parse. The console
+  builds its header links from the same maps, and
+  `test_every_sort_the_console_offers_is_one_the_api_accepts` fails if a link
+  names a key the API would ignore.
+- **The deadline** is read once, in the API: `status=pending` also means "not past
+  `expires_at`", and the detail's `expired` is derived there. The workflow still
+  closes the row when its timer fires (#245), so a GET decides nothing.
+
+Measured: `import citadel.ui.app` no longer loads `citadel.db` or `psycopg` at
+all, and `tests/test_import_boundary.py` asserts both. The console's own module
+count is unchanged (20) because the read models arrive as the data layer leaves.
+
+Tests: `tests/test_api_reads.py` covers the five routes - the role refusal
+happens before any read, the sort whitelist, bound filter parameters, tenant
+scoping, 404 for another tenant's run and for a non-uuid, pending-only, the
+derived status, and the audit filters. `tests/test_ui.py` was rewritten around a
+`FakeAPI` transport: the same escaping, CSRF, refresh and framing coverage, plus
+the sort-key drift test, with each SQL assertion replaced by an assertion on the
+query the console sent.

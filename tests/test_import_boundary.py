@@ -52,6 +52,14 @@ def _loaded(module: str) -> set[str]:
     return set(json.loads(done.stdout))
 
 
+def test_the_console_loads_neither_a_worker_nor_a_database_module() -> None:
+    """The console renders API reads, so it has no DSN to import psycopg for (#248)."""
+    loaded = _loaded("citadel.ui.app")
+    assert sorted(loaded & set(DURABLE)) == []
+    assert "citadel.db" not in loaded
+    assert "psycopg" not in loaded
+
+
 def test_the_api_loads_no_worker_module() -> None:
     loaded = _loaded("citadel.api.app")
     assert sorted(loaded & set(DURABLE)) == []

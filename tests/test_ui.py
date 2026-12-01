@@ -7,10 +7,10 @@ signed directly so the tests drive the same routes a logged-in browser would.
 from __future__ import annotations
 
 import json
+import re
 import time
 import urllib.error
-from collections.abc import Iterator
-from contextlib import contextmanager
+import urllib.parse
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 from citadel import net
 from citadel.identity import IdentityError, KeycloakVerifier, Principal
 from citadel.limits import MAX_REASON_CHARS
+from citadel.reads import AUDIT_SORTS, RUN_SORTS
 from citadel.ui import app as ui_app
 from tests.conftest import user_token
 
@@ -29,74 +30,82 @@ RUN = "11111111-1111-1111-1111-111111111111"
 REQUEST = "22222222-2222-2222-2222-222222222222"
 
 
-class Cursor:
-    def __init__(self, rows: list[Any]) -> None:
-        self._rows = rows
+class FakeAPI:
+    """The API the console talks to: canned reads and one recorded decision POST.
 
-    def fetchall(self) -> list[Any]:
-        return self._rows
+    The console holds no connection of its own any more (#248), so this is the
+    whole data plane its tests need: an unexpected URL fails the test that
+    reached it, the way an unexpected statement used to.
+    """
 
-    def fetchone(self) -> Any:
-        return self._rows[0] if self._rows else None
-
-
-class FakeDB:
     def __init__(self) -> None:
-        self.tenants: list[str] = []
-        self.statements: list[tuple[str, tuple[Any, ...]]] = []
-        self.runs = [(RUN, "user-alice", "docker", "T1", "created", "2026-01-01")]
-        self.pending: list[tuple[Any, ...]] = [
-            (REQUEST, RUN, "restart_service", "docker", "T1", "user-alice", "now", [])
+        self.requests: list[str] = []
+        self.headers: list[str] = []
+        self.decisions: list[dict[str, Any]] = []
+        self.runs = [
+            {
+                "id": RUN,
+                "tenant_id": "lab-a",
+                "user_id": "user-alice",
+                "agent_id": "docker",
+                "risk_tier": "T1",
+                "status": "created",
+                "created_at": "2026-01-01",
+            }
         ]
-        self.request: list[Any] = [
-            (
-                REQUEST,
-                RUN,
-                "restart_service",
-                "docker",
-                {"service": "checkout-api"},
-                "T1",
-                "policy.tier_requires_approval",
-                "user-alice",
-                "pending",
-                "2026-01-01",
-                [],
-                None,
-                None,
-                "2026-01-01 00:05:00+00:00",
-            )
+        self.approval = self._row()
+        self.pending = [self._row()]
+        self.events = [
+            {
+                "seq": 1,
+                "event_type": "policy.decision",
+                "actor_type": "agent",
+                "actor_id": "docker",
+                "payload": {"decision": "requires_approval"},
+                "created_at": "now",
+            }
         ]
-        self.events: list[Any] = [
-            (1, "policy.decision", "agent", "docker", {"decision": "requires_approval"}, "now")
-        ]
-        self.calls = [("restart_service", "executed", "now")]
+        self.calls = [{"tool": "restart_service", "status": "executed", "created_at": "now"}]
 
-    @contextmanager
-    def connect(self, _dsn: str, tenant: str) -> Iterator[FakeConn]:
-        self.tenants.append(tenant)
-        yield FakeConn(self)
+    @staticmethod
+    def _row() -> dict[str, Any]:
+        return {
+            "id": REQUEST,
+            "run_id": RUN,
+            "tool": "restart_service",
+            "agent_id": "docker",
+            "arguments": {"service": "checkout-api"},
+            "tier": "T1",
+            "rule_id": "policy.tier_requires_approval",
+            "requested_by": "user-alice",
+            "status": "pending",
+            "created_at": "2026-01-01",
+            "content_flags": [],
+            "diff": None,
+            "diff_error": None,
+            "expires_at": "2026-01-01 00:05:00+00:00",
+        }
 
-
-class FakeConn:
-    def __init__(self, db: FakeDB) -> None:
-        self._db = db
-
-    def execute(self, sql: str, params: tuple[Any, ...] = ()) -> Cursor:
-        statement = " ".join(sql.split())
-        self._db.statements.append((statement, params))
-        if statement.startswith("SELECT id, user_id, agent_id"):
-            return Cursor(self._db.runs)
-        if statement.startswith("SELECT id, run_id, tool, agent_id, arguments"):
-            return Cursor(self._db.request)
-        if statement.startswith("SELECT id, run_id, tool, agent_id, tier"):
-            return Cursor(self._db.pending)
-        if statement.startswith("SELECT seq, event_type"):
-            return Cursor(self._db.events)
-        if statement.startswith("SELECT tool, status, created_at"):
-            return Cursor(self._db.calls)
-        # No UPDATE is answered on purpose: the console must never write here, and
-        # an unexpected statement fails the test that reached it (#245).
-        raise AssertionError(f"unexpected SQL: {statement}")
+    def __call__(self, request: Any, timeout: Any = None) -> Reply:
+        url = request.full_url
+        self.requests.append(url)
+        self.headers.append(request.get_header("Authorization", ""))
+        path = urllib.parse.urlparse(url).path
+        if request.get_method() == "POST" and path == "/approvals":
+            self.decisions.append(json.loads(request.data))
+            return Reply(200, b'{"approved": true}')
+        if path == "/runs":
+            return Reply(200, json.dumps({"runs": self.runs}).encode())
+        if path == f"/runs/{RUN}/events":
+            body = {"events": self.events, "tool_calls": self.calls}
+            return Reply(200, json.dumps(body).encode())
+        if path == "/approvals":
+            return Reply(200, json.dumps({"approvals": self.pending}).encode())
+        if path == f"/approvals/{REQUEST}":
+            return Reply(200, json.dumps(self.approval).encode())
+        if path == "/audit":
+            return Reply(200, json.dumps({"events": self.events}).encode())
+        raise AssertionError(f"unexpected API call: {request.get_method()} {url}")
 
 
 def session(**overrides: Any) -> str:
@@ -115,13 +124,12 @@ def session(**overrides: Any) -> str:
 
 
 @pytest.fixture
-def env(monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, FakeDB]:
-    db = FakeDB()
-    monkeypatch.setattr(ui_app, "tenant_connection", db.connect)
+def env(monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, FakeAPI]:
+    api = FakeAPI()
+    monkeypatch.setattr(net, "urlopen", api)
     # Plain-http TestClient: the cookie flag is exercised by its own tests, and
     # the rest of the suite logs in by setting the unprefixed cookie directly.
     app = ui_app.create_app(
-        dsn="postgres://fake",
         api_url="http://api.test",
         session_key=KEY,
         issuer="http://keycloak.test/realms/citadel",
@@ -129,44 +137,52 @@ def env(monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, FakeDB]:
         redirect_uri="http://console.test/callback",
         cookie_secure=False,
     )
-    return TestClient(app), db
+    return TestClient(app), api
 
 
 def _login(client: TestClient, **overrides: Any) -> None:
     client.cookies.set(ui_app.COOKIE, session(**overrides))
 
 
-def test_no_session_redirects_to_login(env: tuple[TestClient, FakeDB]) -> None:
+def _query(url: str) -> dict[str, list[str]]:
+    """The query the console sent, so a test reads it instead of the SQL it built."""
+    return urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+
+
+def test_no_session_redirects_to_login(env: tuple[TestClient, FakeAPI]) -> None:
     client, _ = env
     response = client.get("/runs", follow_redirects=False)
     assert response.status_code == 303
     assert response.headers["location"] == "/login"
 
 
-def test_expired_session_redirects_to_login(env: tuple[TestClient, FakeDB]) -> None:
+def test_expired_session_redirects_to_login(env: tuple[TestClient, FakeAPI]) -> None:
     client, _ = env
     _login(client, exp=int(time.time()) - 1)
     assert client.get("/runs", follow_redirects=False).status_code == 303
 
 
-def test_unknown_role_is_refused(env: tuple[TestClient, FakeDB]) -> None:
+def test_unknown_role_is_refused(env: tuple[TestClient, FakeAPI]) -> None:
     client, _ = env
     _login(client, roles=["nobody"])
     assert client.get("/runs").status_code == 403
 
 
-def test_runs_list_is_tenant_scoped(env: tuple[TestClient, FakeDB]) -> None:
-    client, db = env
+def test_runs_list_is_tenant_scoped(env: tuple[TestClient, FakeAPI]) -> None:
+    client, api = env
     _login(client, roles=["operator"])
     response = client.get("/runs")
     assert response.status_code == 200
     assert "11111111" in response.text
-    assert db.tenants and set(db.tenants) == {"lab-a"}
+    # The token scopes the read, and it is the approver's own: the console has no
+    # credential of its own to send (#248).
+    assert any(url.startswith("http://api.test/runs?") for url in api.requests)
+    assert set(api.headers) == {"Bearer user-access-token"}
 
 
-def test_argument_preview_is_escaped(env: tuple[TestClient, FakeDB]) -> None:
-    client, db = env
-    db.request[0] = (*db.request[0][:4], {"note": "<script>alert(1)</script>"}, *db.request[0][5:])
+def test_argument_preview_is_escaped(env: tuple[TestClient, FakeAPI]) -> None:
+    client, api = env
+    api.approval["arguments"] = {"note": "<script>alert(1)</script>"}
     _login(client)
     response = client.get(f"/approvals/{REQUEST}")
     assert response.status_code == 200
@@ -175,21 +191,12 @@ def test_argument_preview_is_escaped(env: tuple[TestClient, FakeDB]) -> None:
 
 
 def test_the_pending_list_shows_the_content_flags(
-    env: tuple[TestClient, FakeDB],
+    env: tuple[TestClient, FakeAPI],
 ) -> None:
     """The approver scans the list; the taint has to be visible there, not only in detail."""
-    client, db = env
-    db.pending = [
-        (
-            REQUEST,
-            RUN,
-            "restart_service",
-            "docker",
-            "T1",
-            "user-alice",
-            "now",
-            ["untrusted_external", "prompt_injection"],
-        )
+    client, api = env
+    api.pending = [
+        {**api.approval, "content_flags": ["untrusted_external", "prompt_injection"]}
     ]
     _login(client)
     response = client.get("/approvals")
@@ -198,44 +205,29 @@ def test_the_pending_list_shows_the_content_flags(
     assert "untrusted_external" in response.text
 
 
-def test_reading_the_list_decides_nothing(env: tuple[TestClient, FakeDB]) -> None:
+def test_reading_the_list_decides_nothing(env: tuple[TestClient, FakeAPI]) -> None:
     """#245: expiry follows the workflow's timer, not whoever opened the page.
 
     The console used to flip a stale row to `expired` inside the GET handler, so
     the pending count depended on the last reader and a row could be expired by
     a process whose TTL setting differed from the worker's.
     """
-    client, db = env
+    client, api = env
     _login(client)
 
     assert client.get("/approvals").status_code == 200
     assert client.get(f"/approvals/{REQUEST}").status_code == 200
 
-    writes = [statement for statement, _ in db.statements if not statement.startswith("SELECT")]
-    assert writes == [], writes
+    assert api.decisions == [], "a read must not decide anything"
 
 
-def test_the_detail_view_warns_on_prompt_injection(env: tuple[TestClient, FakeDB]) -> None:
+def test_the_detail_view_warns_on_prompt_injection(env: tuple[TestClient, FakeAPI]) -> None:
     """ADR-028: the one fact that should make the approver suspicious, where they cannot miss it."""
-    client, db = env
-    db.request = [
-        (
-            REQUEST,
-            RUN,
-            "restart_service",
-            "docker",
-            {"service": "checkout-api"},
-            "T1",
-            "policy.tier_requires_approval",
-            "user-alice",
-            "pending",
-            "2026-01-01",
-            ["untrusted_external", "prompt_injection"],
-            None,
-            None,
-            "2026-01-01 00:05:00+00:00",
-        )
-    ]
+    client, api = env
+    api.approval = {
+        **api.approval,
+        "content_flags": ["untrusted_external", "prompt_injection"],
+    }
     _login(client)
     response = client.get(f"/approvals/{REQUEST}")
     assert response.status_code == 200
@@ -243,33 +235,24 @@ def test_the_detail_view_warns_on_prompt_injection(env: tuple[TestClient, FakeDB
     assert "Content flags" in response.text
 
 
-def test_a_clean_row_shows_no_flags_and_no_warning(env: tuple[TestClient, FakeDB]) -> None:
-    client, db = env
+def test_a_clean_row_shows_no_flags_and_no_warning(env: tuple[TestClient, FakeAPI]) -> None:
+    client, api = env
     _login(client)
     response = client.get(f"/approvals/{REQUEST}")
     assert response.status_code == 200
     assert "flagged prompt_injection" not in response.text
 
 
-def test_the_detail_view_renders_the_diff(env: tuple[TestClient, FakeDB]) -> None:
+def test_the_detail_view_renders_the_diff(env: tuple[TestClient, FakeAPI]) -> None:
     """ADR-009: the approver reads the change, not only the arguments naming it."""
-    client, db = env
-    db.request[0] = (
-        REQUEST,
-        RUN,
-        "open_remediation_pr",
-        "github",
-        {"repo": "acme/infra", "base": "main", "head": "fix/oom"},
-        "T1",
-        "policy.tier_requires_approval",
-        "user-alice",
-        "pending",
-        "2026-01-01",
-        [],
-        "--- a/restart-policy.yml\n+++ b/restart-policy.yml\n+restart: always\n",
-        None,
-        "2026-01-01 00:05:00+00:00",
-    )
+    client, api = env
+    api.approval = {
+        **api.approval,
+        "tool": "open_remediation_pr",
+        "agent_id": "github",
+        "arguments": {"repo": "acme/infra", "base": "main", "head": "fix/oom"},
+        "diff": "--- a/restart-policy.yml\n+++ b/restart-policy.yml\n+restart: always\n",
+    }
     _login(client)
     response = client.get(f"/approvals/{REQUEST}")
 
@@ -278,14 +261,9 @@ def test_the_detail_view_renders_the_diff(env: tuple[TestClient, FakeDB]) -> Non
     assert "+restart: always" in response.text
 
 
-def test_the_diff_is_escaped(env: tuple[TestClient, FakeDB]) -> None:
-    client, db = env
-    db.request[0] = (
-        *db.request[0][:11],
-        "+<script>alert(1)</script>",
-        None,
-        "2026-01-01 00:05:00+00:00",
-    )
+def test_the_diff_is_escaped(env: tuple[TestClient, FakeAPI]) -> None:
+    client, api = env
+    api.approval = {**api.approval, "diff": "+<script>alert(1)</script>"}
     _login(client)
     response = client.get(f"/approvals/{REQUEST}")
 
@@ -293,16 +271,14 @@ def test_the_diff_is_escaped(env: tuple[TestClient, FakeDB]) -> None:
     assert "&lt;script&gt;" in response.text
 
 
-def test_a_missing_diff_is_stated_not_silently_omitted(env: tuple[TestClient, FakeDB]) -> None:
+def test_a_missing_diff_is_stated_not_silently_omitted(env: tuple[TestClient, FakeAPI]) -> None:
     """Acceptance #90: the failure has to be visible to the approver."""
-    client, db = env
-    db.request[0] = (
-        *db.request[0][:10],
-        [],
-        None,
-        "GitHub refused the comparison (gh api exited 127)",
-        "2026-01-01 00:05:00+00:00",
-    )
+    client, api = env
+    api.approval = {
+        **api.approval,
+        "diff": None,
+        "diff_error": "GitHub refused the comparison (gh api exited 127)",
+    }
     _login(client)
     response = client.get(f"/approvals/{REQUEST}")
 
@@ -311,15 +287,15 @@ def test_a_missing_diff_is_stated_not_silently_omitted(env: tuple[TestClient, Fa
     assert "gh api exited 127" in response.text
 
 
-def test_the_run_timeline_renders_the_answer_as_markdown(env: tuple[TestClient, FakeDB]) -> None:
-    client, db = env
-    db.events = [
-        (
-            7,
-            "run.end",
-            "agent",
-            "orchestrator",
-            {
+def test_the_run_timeline_renders_the_answer_as_markdown(env: tuple[TestClient, FakeAPI]) -> None:
+    client, api = env
+    api.events = [
+        {
+            "seq": 7,
+            "event_type": "run.end",
+            "actor_type": "agent",
+            "actor_id": "orchestrator",
+            "payload": {
                 "run_id": RUN,
                 "outcome": "completed",
                 "answer": (
@@ -329,8 +305,8 @@ def test_the_run_timeline_renders_the_answer_as_markdown(env: tuple[TestClient, 
                 "citation_ids": ["chunk-1", "chunk-2"],
                 "safety_flags": [],
             },
-            "now",
-        )
+            "created_at": "now",
+        }
     ]
     _login(client)
     response = client.get(f"/runs/{RUN}")
@@ -350,17 +326,17 @@ def test_the_run_timeline_renders_the_answer_as_markdown(env: tuple[TestClient, 
     assert "chunk-1, chunk-2" in response.text
 
 
-def test_a_tool_stream_renders_verbatim_and_escaped(env: tuple[TestClient, FakeDB]) -> None:
-    client, db = env
-    db.events = [
-        (
-            8,
-            "tool.call",
-            "agent",
-            "docker",
-            {"tool": "read_logs", "stdout": "line one\n<script>x</script>"},
-            "now",
-        )
+def test_a_tool_stream_renders_verbatim_and_escaped(env: tuple[TestClient, FakeAPI]) -> None:
+    client, api = env
+    api.events = [
+        {
+            "seq": 8,
+            "event_type": "tool.call",
+            "actor_type": "agent",
+            "actor_id": "docker",
+            "payload": {"tool": "read_logs", "stdout": "line one\n<script>x</script>"},
+            "created_at": "now",
+        }
     ]
     _login(client)
     response = client.get(f"/runs/{RUN}")
@@ -392,7 +368,7 @@ def _assert_refuses_framing(response: Any) -> None:
     "path",
     ["/", "/runs", "/approvals", f"/approvals/{REQUEST}", "/audit", f"/runs/{RUN}"],
 )
-def test_every_console_view_refuses_framing(env: tuple[TestClient, FakeDB], path: str) -> None:
+def test_every_console_view_refuses_framing(env: tuple[TestClient, FakeAPI], path: str) -> None:
     """A framed approval page is a T1 write decided by a decoy click."""
     client, _ = env
     _login(client)
@@ -403,7 +379,7 @@ def test_every_console_view_refuses_framing(env: tuple[TestClient, FakeDB], path
     _assert_refuses_framing(response)
 
 
-def test_the_login_redirect_refuses_framing(env: tuple[TestClient, FakeDB]) -> None:
+def test_the_login_redirect_refuses_framing(env: tuple[TestClient, FakeAPI]) -> None:
     """A redirect is also a response a framing page can follow."""
     client, _ = env
 
@@ -413,7 +389,7 @@ def test_the_login_redirect_refuses_framing(env: tuple[TestClient, FakeDB]) -> N
     _assert_refuses_framing(response)
 
 
-def test_a_decision_post_refuses_framing(env: tuple[TestClient, FakeDB]) -> None:
+def test_a_decision_post_refuses_framing(env: tuple[TestClient, FakeAPI]) -> None:
     client, _ = env
     _login(client)
 
@@ -426,7 +402,7 @@ def test_a_decision_post_refuses_framing(env: tuple[TestClient, FakeDB]) -> None
     _assert_refuses_framing(response)
 
 
-def test_a_refusal_refuses_framing(env: tuple[TestClient, FakeDB]) -> None:
+def test_a_refusal_refuses_framing(env: tuple[TestClient, FakeAPI]) -> None:
     """The 403 a wrong role gets is still a page: it must not be framable either."""
     client, _ = env
     _login(client, roles=["nobody"])
@@ -437,7 +413,7 @@ def test_a_refusal_refuses_framing(env: tuple[TestClient, FakeDB]) -> None:
     _assert_refuses_framing(response)
 
 
-def test_decide_requires_csrf(env: tuple[TestClient, FakeDB]) -> None:
+def test_decide_requires_csrf(env: tuple[TestClient, FakeAPI]) -> None:
     client, _ = env
     _login(client)
     response = client.post(
@@ -446,7 +422,7 @@ def test_decide_requires_csrf(env: tuple[TestClient, FakeDB]) -> None:
     assert response.status_code == 403
 
 
-def test_decide_requires_the_approver_role(env: tuple[TestClient, FakeDB]) -> None:
+def test_decide_requires_the_approver_role(env: tuple[TestClient, FakeAPI]) -> None:
     client, _ = env
     _login(client, roles=["operator"])
     response = client.post(
@@ -456,7 +432,7 @@ def test_decide_requires_the_approver_role(env: tuple[TestClient, FakeDB]) -> No
     assert response.status_code == 403
 
 
-def test_decide_requires_a_reason(env: tuple[TestClient, FakeDB]) -> None:
+def test_decide_requires_a_reason(env: tuple[TestClient, FakeAPI]) -> None:
     client, _ = env
     _login(client)
     response = client.post(
@@ -466,9 +442,9 @@ def test_decide_requires_a_reason(env: tuple[TestClient, FakeDB]) -> None:
     assert response.status_code == 400
 
 
-def test_nobody_approves_their_own_request(env: tuple[TestClient, FakeDB]) -> None:
-    client, db = env
-    db.request[0] = (*db.request[0][:7], "user-carol", *db.request[0][8:])
+def test_nobody_approves_their_own_request(env: tuple[TestClient, FakeAPI]) -> None:
+    client, api = env
+    api.approval = {**api.approval, "requested_by": "user-carol"}
     _login(client, sub="user-carol")
     response = client.post(
         f"/approvals/{REQUEST}/decide",
@@ -478,7 +454,7 @@ def test_nobody_approves_their_own_request(env: tuple[TestClient, FakeDB]) -> No
 
 
 def test_decide_forwarded_to_the_api_with_the_user_token(
-    env: tuple[TestClient, FakeDB], monkeypatch: pytest.MonkeyPatch
+    env: tuple[TestClient, FakeAPI], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client, _ = env
     _login(client)
@@ -487,8 +463,11 @@ def test_decide_forwarded_to_the_api_with_the_user_token(
     class Reply:
         status = 200
 
+        def __init__(self, body: bytes = b'{"approved": true}') -> None:
+            self._body = body
+
         def read(self) -> bytes:
-            return b'{"approved": true}'
+            return self._body
 
         def __enter__(self) -> Reply:
             return self
@@ -497,6 +476,8 @@ def test_decide_forwarded_to_the_api_with_the_user_token(
             return None
 
     def fake(request: Any, timeout: Any = None) -> Reply:
+        if request.get_method() == "GET":
+            return Reply(json.dumps(FakeAPI().approval).encode())
         seen["url"] = request.full_url
         seen["headers"] = dict(request.header_items())
         seen["body"] = request.data
@@ -515,7 +496,7 @@ def test_decide_forwarded_to_the_api_with_the_user_token(
 
 
 def test_an_oversize_reason_is_refused_before_the_api(
-    env: tuple[TestClient, FakeDB], monkeypatch: pytest.MonkeyPatch
+    env: tuple[TestClient, FakeAPI], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client, _ = env
     _login(client)
@@ -537,51 +518,61 @@ def test_an_oversize_reason_is_refused_before_the_api(
     assert called == [], "the oversize text must not be forwarded"
 
 
-def test_audit_search_passes_the_filters_through(env: tuple[TestClient, FakeDB]) -> None:
-    client, db = env
+def test_audit_search_passes_the_filters_through(env: tuple[TestClient, FakeAPI]) -> None:
+    client, api = env
     _login(client, roles=["viewer"])
     response = client.get("/audit", params={"event_type": "policy.decision", "q": "requires"})
     assert response.status_code == 200
-    _, params = db.statements[-1]
-    assert params == ("policy.decision", "policy.decision", "", "%%", "requires", "%requires%")
+    query = _query(api.requests[-1])
+    assert query["event_type"] == ["policy.decision"]
+    assert query["q"] == ["requires"]
 
 
-def test_runs_sort_uses_only_whitelisted_columns(env: tuple[TestClient, FakeDB]) -> None:
-    client, db = env
+def test_the_console_passes_the_sort_and_direction_through(
+    env: tuple[TestClient, FakeAPI],
+) -> None:
+    """The API holds the whitelist; the console only forwards what it was given."""
+    client, api = env
     _login(client, roles=["operator"])
     assert client.get("/runs", params={"sort": "user", "dir": "asc"}).status_code == 200
-    sql, _ = db.statements[-1]
-    assert sql.endswith("ORDER BY user_id ASC LIMIT 100")
+    query = _query(api.requests[-1])
+    assert query["sort"] == ["user"]
+    assert query["dir"] == ["asc"]
 
 
-def test_unknown_sort_falls_back_and_never_reaches_sql(env: tuple[TestClient, FakeDB]) -> None:
-    client, db = env
+def test_every_sort_the_console_offers_is_one_the_api_accepts(
+    env: tuple[TestClient, FakeAPI],
+) -> None:
+    """One whitelist, two processes (#248): a header link cannot name a stray key."""
+    client, _ = env
     _login(client, roles=["operator"])
-    client.get("/runs", params={"sort": "id; DROP TABLE runs", "dir": "asc"})
-    sql, _ = db.statements[-1]
-    assert sql.endswith("ORDER BY created_at ASC LIMIT 100")
-    assert "DROP" not in sql
+    for path, allowed in (("/runs", RUN_SORTS), ("/audit", AUDIT_SORTS)):
+        page = client.get(path)
+        keys = set(re.findall(r"[?&]sort=([a-z]+)", page.text))
+        assert keys, path
+        assert keys <= set(allowed), path
 
 
-def test_runs_filters_reach_the_query(env: tuple[TestClient, FakeDB]) -> None:
-    client, db = env
+def test_runs_filters_reach_the_query(env: tuple[TestClient, FakeAPI]) -> None:
+    client, api = env
     _login(client, roles=["operator"])
     client.get("/runs", params={"user": "alice", "status": "created"})
-    sql, params = db.statements[-1]
-    assert "user_id ILIKE" in sql and "status ILIKE" in sql
-    assert "%alice%" in params and "%created%" in params
+    query = _query(api.requests[-1])
+    assert query["user"] == ["alice"]
+    assert query["status"] == ["created"]
 
 
-def test_audit_filters_and_sort(env: tuple[TestClient, FakeDB]) -> None:
-    client, db = env
+def test_audit_filters_and_sort(env: tuple[TestClient, FakeAPI]) -> None:
+    client, api = env
     _login(client, roles=["viewer"])
     client.get("/audit", params={"actor": "carol", "sort": "event", "dir": "asc"})
-    sql, params = db.statements[-1]
-    assert sql.endswith("ORDER BY event_type ASC LIMIT 100")
-    assert "%carol%" in params
+    query = _query(api.requests[-1])
+    assert query["actor"] == ["carol"]
+    assert query["sort"] == ["event"]
+    assert query["dir"] == ["asc"]
 
 
-def test_login_redirects_with_pkce(env: tuple[TestClient, FakeDB]) -> None:
+def test_login_redirects_with_pkce(env: tuple[TestClient, FakeAPI]) -> None:
     client, _ = env
     response = client.get("/login", follow_redirects=False)
     assert response.status_code == 303
@@ -617,15 +608,13 @@ class Reply:
 
 def _keycloak(
     monkeypatch: pytest.MonkeyPatch,
-    db: FakeDB,
+    api: FakeAPI,
     *,
     refreshed: bool,
     calls: list[str],
     cookie_secure: bool = False,
 ) -> TestClient:
     """A console whose Keycloak and API both answer through one fake transport."""
-
-    monkeypatch.setattr(ui_app, "tenant_connection", db.connect)
 
     def fake(request: Any, timeout: Any = None) -> Reply:
         calls.append(request.full_url)
@@ -637,11 +626,10 @@ def _keycloak(
                 b'{"access_token":"refreshed-access-token",'
                 b'"refresh_token":"rotated-refresh-token","expires_in":300}',
             )
-        return Reply(200, b'{"approved": true}')
+        return api(request)
 
     monkeypatch.setattr(net, "urlopen", fake)
     app = ui_app.create_app(
-        dsn="postgres://fake",
         api_url="http://api.test",
         session_key=KEY,
         internal_issuer="http://keycloak:8080/realms/citadel",
@@ -659,12 +647,12 @@ def _keycloak(
 
 
 def test_an_expired_access_token_is_refreshed_at_submit(
-    env: tuple[TestClient, FakeDB], monkeypatch: pytest.MonkeyPatch
+    env: tuple[TestClient, FakeAPI], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The reviewer sat past the token lifetime; the submit still goes through."""
-    _, db = env
+    _, api = env
     calls: list[str] = []
-    client = _keycloak(monkeypatch, db, refreshed=True, calls=calls)
+    client = _keycloak(monkeypatch, api, refreshed=True, calls=calls)
 
     response = client.post(
         f"/approvals/{REQUEST}/decide",
@@ -682,12 +670,12 @@ def test_an_expired_access_token_is_refreshed_at_submit(
 
 
 def test_a_refreshed_session_cookie_is_host_prefixed_and_secure(
-    env: tuple[TestClient, FakeDB], monkeypatch: pytest.MonkeyPatch
+    env: tuple[TestClient, FakeAPI], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The refresh path sets the same hardened cookie the callback does."""
-    _, db = env
+    _, api = env
     calls: list[str] = []
-    client = _keycloak(monkeypatch, db, refreshed=True, calls=calls, cookie_secure=True)
+    client = _keycloak(monkeypatch, api, refreshed=True, calls=calls, cookie_secure=True)
 
     response = client.post(
         f"/approvals/{REQUEST}/decide",
@@ -709,7 +697,6 @@ def test_secure_cookies_are_the_default(
     """Unset means Secure: the only way to relax it is to say so."""
     monkeypatch.delenv("CITADEL_CONSOLE_COOKIE_SECURE", raising=False)
     app = ui_app.create_app(
-        dsn="postgres://fake",
         api_url="http://api.test",
         session_key=KEY,
         issuer="https://sso.example/realms/citadel",
@@ -738,7 +725,7 @@ def test_an_unconfigured_console_refuses_login(
         "CITADEL_CONSOLE_REDIRECT_URI",
     ):
         monkeypatch.delenv(name, raising=False)
-    app = ui_app.create_app(dsn="postgres://fake", api_url="http://api.test", session_key=KEY)
+    app = ui_app.create_app(api_url="http://api.test", session_key=KEY)
 
     response = TestClient(app).get("/login", follow_redirects=False)
 
@@ -747,12 +734,12 @@ def test_an_unconfigured_console_refuses_login(
 
 
 def test_a_revoked_sso_session_ends_the_console_session(
-    env: tuple[TestClient, FakeDB], monkeypatch: pytest.MonkeyPatch
+    env: tuple[TestClient, FakeAPI], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Refresh must not outlive revocation: a refused grant is a re-login."""
-    _, db = env
+    _, api = env
     calls: list[str] = []
-    client = _keycloak(monkeypatch, db, refreshed=False, calls=calls)
+    client = _keycloak(monkeypatch, api, refreshed=False, calls=calls)
 
     response = client.post(
         f"/approvals/{REQUEST}/decide",
@@ -766,7 +753,7 @@ def test_a_revoked_sso_session_ends_the_console_session(
 
 
 def test_one_jwks_client_per_console(
-    env: tuple[TestClient, FakeDB],
+    env: tuple[TestClient, FakeAPI],
     monkeypatch: pytest.MonkeyPatch,
     rsa_key: Any,
 ) -> None:
@@ -790,12 +777,11 @@ def test_one_jwks_client_per_console(
     def fake(request: Any, timeout: Any = None) -> Reply:
         if "openid-connect/token" in request.full_url:
             return Reply(200, json.dumps({"access_token": token, "expires_in": 300}).encode())
-        return Reply(200, b'{"approved": true}')
+        return FakeAPI()(request)
 
     monkeypatch.setattr(net, "urlopen", fake)
     monkeypatch.setattr(jwt, "PyJWKClient", Keys)
     app = ui_app.create_app(
-        dsn="postgres://fake",
         api_url="http://api.test",
         session_key=KEY,
         internal_issuer="http://keycloak:8080/realms/citadel",
@@ -833,7 +819,6 @@ def test_the_callback_refuses_when_identity_is_unconfigured(
 
     monkeypatch.setattr(net, "urlopen", fake)
     app = ui_app.create_app(
-        dsn="postgres://fake",
         api_url="http://api.test",
         session_key=KEY,
         internal_issuer="http://keycloak:8080/realms/citadel",
