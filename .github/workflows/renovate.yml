@@ -56,6 +56,14 @@ jobs:
           private-key: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
+          # Named one by one, so the token cannot carry anything the app holds
+          # beyond what an update run needs. Workflows is for the SHA bumps in
+          # .github/workflows/*.yml, which a token without it cannot push.
+          permission-contents: write
+          permission-issues: write
+          permission-metadata: read
+          permission-pull-requests: write
+          permission-workflows: write
 
       - name: Self-hosted Renovate
         uses: renovatebot/github-action@39b914146caeff8cd512e61c8992f1d5913af85c # v46.2.5
