@@ -175,6 +175,30 @@ def _approval_json(row: Any) -> dict[str, Any]:
     return body
 
 
+def _audit_page(conn: Any, view: AuditQuery) -> list[Any]:
+    """One filtered, sorted page of the tenant's ledger."""
+    order = order_by(AUDIT_SORTS, view.sort, view.dir, "seq")
+    rows: list[Any] = conn.execute(
+        # The ORDER BY target is a whitelisted column; the filters are bound.
+        "SELECT seq, event_type, actor_type, actor_id, payload, created_at"  # nosec B608
+        " FROM audit_events"
+        " WHERE (%s = '' OR event_type = %s)"
+        " AND (%s = '' OR actor_id ILIKE %s)"
+        " AND (%s = '' OR payload::text ILIKE %s)"
+        f" ORDER BY {order} LIMIT %s",
+        (
+            view.event_type,
+            view.event_type,
+            view.actor,
+            f"%{view.actor}%",
+            view.q,
+            f"%{view.q}%",
+            PAGE_LIMIT,
+        ),
+    ).fetchall()
+    return rows
+
+
 def _events_for_run(conn: Any, run_id: str) -> tuple[list[Any], list[Any]]:
     """A run's ledger events and tool calls, in the order the console shows them."""
     events = conn.execute(
@@ -680,11 +704,12 @@ def create_app(
             params.extend([value, f"%{value}%"])
         order = order_by(RUN_SORTS, query.sort, query.dir, "created")
         with tenant_connection(_dsn(), principal.tenant_id) as conn:
-            rows = conn.execute(  # nosec B608 - `order` is whitelisted; the rest is bound
-                "SELECT id, tenant_id, user_id, agent_id, risk_tier, status, created_at"
+            rows = conn.execute(
+                # The ORDER BY target is a whitelisted column; the rest is bound.
+                "SELECT id, tenant_id, user_id, agent_id, risk_tier, status, created_at"  # nosec B608
                 " FROM runs WHERE " + RUN_CLAUSES
-                + f" ORDER BY {order} LIMIT {PAGE_LIMIT}",
-                tuple(params),
+                + f" ORDER BY {order} LIMIT %s",
+                (*params, PAGE_LIMIT),
             ).fetchall()
         return {
             "tenant_id": principal.tenant_id,
@@ -730,7 +755,8 @@ def create_app(
                 "SELECT id, run_id, tool, agent_id, tier, requested_by, created_at,"
                 " content_flags, expires_at FROM approval_requests"
                 " WHERE status = 'pending' AND expires_at > now()"
-                f" ORDER BY created_at LIMIT {PAGE_LIMIT}"
+                " ORDER BY created_at LIMIT %s",
+                (PAGE_LIMIT,),
             ).fetchall()
         return {"approvals": [_pending_json(row) for row in rows]}
 
@@ -766,25 +792,8 @@ def create_app(
         query: Annotated[AuditQuery, Depends()],
     ) -> dict[str, Any]:
         """One filtered page of the tenant's ledger: the console's audit view."""
-        view = query.stripped()
-        order = order_by(AUDIT_SORTS, view.sort, view.dir, "seq")
         with tenant_connection(_dsn(), principal.tenant_id) as conn:
-            rows = conn.execute(  # nosec B608 - whitelisted ORDER BY; filters are bound
-                "SELECT seq, event_type, actor_type, actor_id, payload, created_at"
-                " FROM audit_events"
-                " WHERE (%s = '' OR event_type = %s)"
-                " AND (%s = '' OR actor_id ILIKE %s)"
-                " AND (%s = '' OR payload::text ILIKE %s)"
-                f" ORDER BY {order} LIMIT {PAGE_LIMIT}",
-                (
-                    view.event_type,
-                    view.event_type,
-                    view.actor,
-                    f"%{view.actor}%",
-                    view.q,
-                    f"%{view.q}%",
-                ),
-            ).fetchall()
+            rows = _audit_page(conn, query.stripped())
         return {"events": [_event_json(row) for row in rows]}
 
     @app.get("/runs/{run_id}/outputs/{digest}")

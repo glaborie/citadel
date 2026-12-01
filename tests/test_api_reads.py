@@ -152,8 +152,10 @@ def test_the_sort_whitelist_is_the_only_thing_that_reaches_sql(
     client, db, key = env
     response = _get(client, key, "/runs?sort=id%3B%20DROP%20TABLE%20runs&dir=asc")
     assert response.status_code == 200
-    sql, _ = db.last()
-    assert sql.endswith(f"ORDER BY created_at ASC LIMIT {PAGE_LIMIT}")
+    sql, params = db.last()
+    assert sql.endswith("ORDER BY created_at ASC LIMIT %s")
+    # The page cap is the last bound value, not text spliced into the query.
+    assert params[-1] == PAGE_LIMIT
     assert "DROP" not in sql
 
 
@@ -164,7 +166,7 @@ def test_a_known_sort_key_selects_its_column(
     client, db, key = env
     assert _get(client, key, f"/runs?sort={sort}").status_code == 200
     sql, _ = db.last()
-    assert f"ORDER BY {column} DESC LIMIT {PAGE_LIMIT}" in sql
+    assert f"ORDER BY {column} DESC LIMIT %s" in sql
 
 
 def test_runs_filters_are_bound_parameters(
@@ -241,6 +243,14 @@ def test_audit_filters_and_sort_are_bound(
     response = _get(client, key, "/audit?event_type=policy.decision&q=requires&sort=event&dir=asc")
     assert response.status_code == 200
     sql, params = db.last()
-    assert sql.endswith(f"ORDER BY event_type ASC LIMIT {PAGE_LIMIT}")
-    assert params == ("policy.decision", "policy.decision", "", "%%", "requires", "%requires%")
+    assert sql.endswith("ORDER BY event_type ASC LIMIT %s")
+    assert params == (
+        "policy.decision",
+        "policy.decision",
+        "",
+        "%%",
+        "requires",
+        "%requires%",
+        PAGE_LIMIT,
+    )
     assert response.json()["events"][0]["actor_id"] == "docker"
