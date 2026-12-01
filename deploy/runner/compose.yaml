@@ -1,0 +1,24 @@
+# One job, one container, no host state. start.sh uses `run --rm`, so the
+# container is deleted when the ephemeral runner exits after its single job.
+services:
+  runner:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: citadel-actions-runner:local
+    environment:
+      RUNNER_REPO_URL: https://github.com/glaborie/citadel
+      RUNNER_NAME: ${RUNNER_NAME:-citadel-wsl-1}
+      RUNNER_LABELS: ${RUNNER_LABELS:-citadel-ci}
+      RUNNER_WORKDIR: /_work
+      # Injected by start.sh from a fresh registration token. Never stored here.
+      RUNNER_TOKEN:
+    tmpfs:
+      - /_work:uid=1001,gid=1001,mode=0700
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 512
+    init: true
+    restart: "no"
