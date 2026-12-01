@@ -11,7 +11,6 @@ from temporalio.exceptions import ActivityError
 
 from citadel.workflows import activities
 from citadel.workflows.types import (
-    APPROVAL_TTL,
     MAX_ATTEMPTS,
     ApprovalDecision,
     ToolCall,
@@ -50,11 +49,21 @@ class SpecialistWorkflow:
 
         if outcome.outcome == "requires_approval":
             try:
+                # The deadline is this call's input, recorded in the history, so
+                # a worker restart cannot replay the wait with another number (#245).
                 await workflow.wait_condition(
                     lambda: self._approval is not None,
-                    timeout=timedelta(seconds=APPROVAL_TTL),
+                    timeout=timedelta(seconds=call.approval_ttl_seconds),
                 )
             except TimeoutError:
+                # Whoever reads the console may be nobody, so the row is closed
+                # here rather than by a GET that happens to run (#245).
+                await workflow.execute_activity_method(
+                    activities.ToolActivities.expire_approval,
+                    call,
+                    start_to_close_timeout=timedelta(seconds=30),
+                    retry_policy=RetryPolicy(maximum_attempts=MAX_ATTEMPTS),
+                )
                 # TTL expiry is an automatic deny, never an implicit approval.
                 return ToolResult(
                     status="denied",
@@ -81,6 +90,7 @@ class SpecialistWorkflow:
                 content_flags=call.content_flags,
                 approval_ref=self._approval.approval_ref,
                 run_token=call.run_token,
+                approval_ttl_seconds=call.approval_ttl_seconds,
             )
 
         # Retries exhausted: report a structured failure rather than letting the

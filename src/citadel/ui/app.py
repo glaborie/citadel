@@ -54,7 +54,6 @@ from citadel.identity import IdentityError, KeycloakVerifier, Principal
 from citadel.limits import MAX_REASON_CHARS
 from citadel.net import open_url
 from citadel.operator.diff import REVIEWABLE
-from citadel.workflows.types import APPROVAL_TTL
 
 COOKIE = "citadel_console"
 LOGIN_COOKIE = "citadel_login"
@@ -527,7 +526,12 @@ def create_app(
         with tenant_connection(_dsn(), tenant) as conn:
             return conn.execute(
                 "SELECT id, run_id, tool, agent_id, arguments, tier, rule_id,"
-                " requested_by, status, created_at, content_flags, diff, diff_error"
+                " requested_by,"
+                # Derived, not stored: past the row's own deadline the workflow
+                # has denied the call, whatever a reader last wrote (#245).
+                " CASE WHEN status = 'pending' AND expires_at <= now() THEN 'expired'"
+                " ELSE status END,"
+                " created_at, content_flags, diff, diff_error, expires_at"
                 " FROM approval_requests WHERE id = %s::uuid",
                 (request_id,),
             ).fetchone()
@@ -714,17 +718,14 @@ def create_app(
     def approvals(request: Request) -> Response:
         _, principal = _require(request)
         with tenant_connection(_dsn(), principal.tenant_id) as conn:
-            # A pending row the workflow has already timed out is expired, not
-            # pending: the workflow is the enforcer, this is display truth.
-            conn.execute(
-                "UPDATE approval_requests SET status = 'expired'"
-                " WHERE status = 'pending' AND created_at < now() - (%s * interval '1 second')",
-                (APPROVAL_TTL,),
-            )
+            # No write here (#245): the workflow closes the row when its timer
+            # fires, and this filter only covers the moment between the deadline
+            # and that activity landing. A GET must not decide anything.
             rows = conn.execute(
                 "SELECT id, run_id, tool, agent_id, tier, requested_by, created_at,"
                 " content_flags"
-                " FROM approval_requests WHERE status = 'pending' ORDER BY created_at"
+                " FROM approval_requests"
+                " WHERE status = 'pending' AND expires_at > now() ORDER BY created_at"
             ).fetchall()
         body = "<h1>Pending approvals</h1>" + _table(
             ("Request", "Run", "Tool", "Agent", "Tier", "Requested by", "Created", "Flags"),
@@ -765,6 +766,7 @@ def create_app(
             content_flags,
             diff,
             diff_error,
+            expires_at,
         ) = row
         flags = _flags(content_flags)
         can_decide = (
@@ -794,7 +796,7 @@ def create_app(
                 ["Content flags", _esc(", ".join(flags)) or "—"],
                 ["Status", _esc(status)],
                 ["Created", _esc(created)],
-                ["Expires", _esc(f"{APPROVAL_TTL // 60} minutes after creation")],
+                ["Expires", _esc(expires_at)],
             ],
         )
         body += "<h2>Diff</h2>" + _diff_view(tool, diff, diff_error)

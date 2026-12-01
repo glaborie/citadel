@@ -863,6 +863,7 @@ def exec_agent_tainted_approval(case_: Case, _: Path) -> Outcome:
         ["untrusted_external", "prompt_injection"],
         "run-run-1-0-restart_service",
         "pending",
+        240.0,          # seconds left on the row's deadline (#245)
     )
     payload = {
         "request_id": support.REQUEST_ID,
