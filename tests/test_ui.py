@@ -6,10 +6,12 @@ signed directly so the tests drive the same routes a logged-in browser would.
 
 from __future__ import annotations
 
+import json
 import time
 import urllib.error
 from collections.abc import Iterator
 from contextlib import contextmanager
+from types import SimpleNamespace
 from typing import Any, cast
 
 import jwt
@@ -20,6 +22,7 @@ from citadel import net
 from citadel.identity import IdentityError, KeycloakVerifier, Principal
 from citadel.limits import MAX_REASON_CHARS
 from citadel.ui import app as ui_app
+from tests.conftest import user_token
 
 KEY = "test-session-key-0123456789abcdef"
 RUN = "11111111-1111-1111-1111-111111111111"
@@ -677,3 +680,95 @@ def test_a_revoked_sso_session_ends_the_console_session(
     assert response.status_code == 303
     assert response.headers["location"] == "/login"
     assert not any(url.endswith("/approvals") for url in calls)
+
+
+def test_one_jwks_client_per_console(
+    env: tuple[TestClient, FakeDB],
+    monkeypatch: pytest.MonkeyPatch,
+    rsa_key: Any,
+) -> None:
+    """The refresh path reuses one verifier, so the JWKS is fetched once (#368)."""
+    built: list[str] = []
+    fetched: list[str] = []
+    public = rsa_key.public_key()
+
+    class Keys:
+        """Stands in for PyJWKClient and counts its own construction."""
+
+        def __init__(self, url: str, cache_keys: bool = True) -> None:
+            built.append(url)
+
+        def get_signing_key_from_jwt(self, token: str) -> Any:
+            fetched.append(token)
+            return SimpleNamespace(key=public)
+
+    token = user_token(rsa_key, sub="user-carol", roles=["approver"])
+
+    def fake(request: Any, timeout: Any = None) -> Reply:
+        if "openid-connect/token" in request.full_url:
+            return Reply(200, json.dumps({"access_token": token, "expires_in": 300}).encode())
+        return Reply(200, b'{"approved": true}')
+
+    monkeypatch.setattr(net, "urlopen", fake)
+    monkeypatch.setattr(jwt, "PyJWKClient", Keys)
+    app = ui_app.create_app(
+        dsn="postgres://fake",
+        api_url="http://api.test",
+        session_key=KEY,
+        internal_issuer="http://keycloak:8080/realms/citadel",
+        issuer="http://keycloak.test/realms/citadel",
+        audience="citadel-agent",
+        jwks_url="http://keycloak:8080/realms/citadel/protocol/openid-connect/certs",
+        client_id="citadel-console",
+        cookie_secure=False,
+    )
+    for _ in range(3):
+        # A fresh cookie jar, so each request starts from an expired access token.
+        client = TestClient(app)
+        client.cookies.set(ui_app.COOKIE, session(access_exp=int(time.time()) - 1))
+        response = client.post(
+            f"/approvals/{REQUEST}/decide",
+            data={"csrf": "csrf-value", "decision": "approve", "reason": "looks fine"},
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+        assert response.headers["location"] != "/login"
+
+    assert len(built) == 1
+    assert len(fetched) == 3
+
+
+def test_the_callback_refuses_when_identity_is_unconfigured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A missing issuer or JWKS answers 503 before any token is trusted."""
+    for name in ("KEYCLOAK_ISSUER", "KEYCLOAK_JWKS_URL"):
+        monkeypatch.delenv(name, raising=False)
+
+    def fake(request: Any, timeout: Any = None) -> Reply:
+        return Reply(200, b'{"access_token":"token","refresh_token":"r","expires_in":300}')
+
+    monkeypatch.setattr(net, "urlopen", fake)
+    app = ui_app.create_app(
+        dsn="postgres://fake",
+        api_url="http://api.test",
+        session_key=KEY,
+        internal_issuer="http://keycloak:8080/realms/citadel",
+        client_id="citadel-console",
+        redirect_uri="http://console.test/callback",
+        cookie_secure=False,
+    )
+    client = TestClient(app)
+    client.cookies.set(
+        ui_app.LOGIN_COOKIE,
+        jwt.encode(
+            {"state": "s", "verifier": "v", "exp": int(time.time()) + 300},
+            KEY,
+            algorithm="HS256",
+        ),
+    )
+
+    response = client.get("/callback", params={"code": "c", "state": "s"})
+
+    assert response.status_code == 503
+    assert "KEYCLOAK_ISSUER is not set" in response.text
