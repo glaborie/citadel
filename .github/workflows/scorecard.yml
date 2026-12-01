@@ -18,11 +18,7 @@ concurrency:
 jobs:
   analysis:
     name: Scorecard analysis
-    # Repository-level self-hosted runner, labelled so nothing else can claim
-    # it by accident. This workflow has no pull_request trigger; the condition
-    # keeps that true if one is ever added (fork code must not reach the host).
-    runs-on: [self-hosted, Linux, X64, citadel-ci]
-    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
     permissions:
       security-events: write  # Required to upload SARIF to the Security tab
       id-token: write         # Required if publish_results is true
