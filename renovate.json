@@ -19,5 +19,11 @@
 
   // Respect uv's cooldown if you use `exclude-newer`
   // This example assumes a 1-week cooldown for PyPI packages
-  "minimumReleaseAge": "7 days"
+  "minimumReleaseAge": "7 days",
+
+  // Pin what is digest-addressable to the digest: the Dockerfile bases and the
+  // Compose images are already pinned, and `tecnativa/docker-socket-proxy:latest`
+  // and `ubuntu/squid:latest` are the two that are not. Without this Renovate
+  // also leaves the existing digests alone when it bumps a tag.
+  "pinDigests": true
 }

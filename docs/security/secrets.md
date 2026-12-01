@@ -181,6 +181,24 @@ sandbox. Replace the token in GitHub, update the matching SOPS value, `make up`,
 then restart `operator` and `worker-github`. The read token is re-read on each
 sandbox call, so it takes the new file without a restart.
 
+Separately, the `Renovate` workflow mints its own token from a GitHub App on
+every run instead of holding a PAT (`renovate.yml`, #378). Nothing to rotate and
+no SOPS entry: the token lives for the run. Set it up once:
+
+1. Create a GitHub App owned by `glaborie` with **Contents: Read & write**,
+   **Pull requests: Read & write**, **Issues: Read & write**, **Workflows: Read
+   & write** (Renovate bumps the SHAs pinned in `.github/workflows/*.yml`, which
+   a token without that permission cannot do) and **Metadata: Read**.
+2. Install it on `glaborie/citadel` only.
+3. Add `RENOVATE_APP_ID` as a repository **variable** and the generated private
+   key as the secret `RENOVATE_APP_PRIVATE_KEY`.
+4. Delete the `RENOVATE_TOKEN` secret.
+
+The workflow asks for the token scoped to this repository (`owner` +
+`repositories`), so an installation that reaches further cannot be used from
+here. Until the app exists the scheduled run fails at that step — deliberately,
+because the alternative is a silent fall back to a long-lived PAT.
+
 ### Console session key
 
 `CITADEL_CONSOLE_SESSION_KEY` signs the approval console's cookie. Update it,
