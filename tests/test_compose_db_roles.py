@@ -25,24 +25,28 @@ PROVISION = ROOT / "scripts" / "provision-secrets.sh"
 def test_no_service_but_postgres_uses_the_superuser() -> None:
     """The acceptance gate: the superuser reaches every database on the server.
 
-    One exception, and it must stay an exception: `postgres-roles` has to log in
+    Two exceptions, and they must stay exceptions: `postgres-roles` has to log in
     as the superuser, because creating a role and handing it a database is what a
-    superuser is for. It is one-shot (#392), so it holds that credential for the
-    length of one script, not for the life of the container.
+    superuser is for; `postgres-migrate` has to as well, because DDL and the grants
+    to `citadel_app` belong to the schema owner. Both are one-shot (#392, #402), so
+    each holds that credential for the length of one script, not for the life of
+    the container.
     """
     compose = COMPOSE.read_text(encoding="utf-8")
     superuser_refs = compose.count("${POSTGRES_USER}")
-    allowed = _service_block(compose, "postgres").count("${POSTGRES_USER}") + _service_block(
-        compose, "postgres-roles"
-    ).count("${POSTGRES_USER}")
+    allowed = sum(
+        _service_block(compose, service).count("${POSTGRES_USER}")
+        for service in ("postgres", "postgres-roles", "postgres-migrate")
+    )
 
     assert superuser_refs, "no reference to POSTGRES_USER at all; this test is asleep"
-    assert 'restart: "no"' in _service_block(compose, "postgres-roles"), (
-        "postgres-roles holds the superuser credential; it must be one-shot"
-    )
+    for one_shot in ("postgres-roles", "postgres-migrate"):
+        assert 'restart: "no"' in _service_block(compose, one_shot), (
+            f"{one_shot} holds the superuser credential; it must be one-shot"
+        )
     assert superuser_refs == allowed, (
-        "a service other than `postgres` or `postgres-roles` connects as "
-        "${POSTGRES_USER}; give it its own NOBYPASSRLS role (#354)"
+        "a service other than `postgres`, `postgres-roles` or `postgres-migrate` "
+        "connects as ${POSTGRES_USER}; give it its own NOBYPASSRLS role (#354)"
     )
 
 

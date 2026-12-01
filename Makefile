@@ -95,14 +95,11 @@ policy-drift-live:  ## Re-run the drift gate on a stack that is already up
 
 .PHONY: migrate
 
-# Migrations are applied by the postgres init scripts on a fresh volume; this
-# target re-applies them to an existing database. Statements are idempotent.
+# `postgres-migrate` applies migrations/*.sql on every `up` (#402), so this
+# target exists for the one case that bypasses it: a database started some other
+# way. It runs the same service, so there is one path to keep correct.
 migrate:  ## Re-apply migrations/*.sql to an existing database
-	set -a; . ./.env; set +a; \
-	for f in migrations/*.sql; do \
-		echo "applying $$f"; \
-		docker compose exec -T postgres psql -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -v ON_ERROR_STOP=1 -f "/$$f" || exit 1; \
-	done
+	docker compose run --rm postgres-migrate
 
 # #354: the per-service NOBYPASSRLS roles are made by the init scripts, which
 # only run on a fresh volume. This target creates them on one that predates

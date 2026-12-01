@@ -17,7 +17,5 @@ WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'citadel_app')
 \gexec
 SQL
 
-for migration in /migrations/*.sql; do
-    echo "applying $migration"
-    psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -f "$migration"
-done
+# The schema is not applied here: `postgres-migrate` runs apply-migrations.sh on
+# every start, so a migration added later still reaches this database (#402).
