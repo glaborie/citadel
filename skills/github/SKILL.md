@@ -10,6 +10,14 @@ push to a branch that a human owns and never merge anything.
 | `references/pr-triage.md` | you need to read a PR, its checks or a diff |
 | `references/remediation-pr.md` | a fix is justified and you must write the title and body |
 
+## How to answer
+
+- **Lead with the result.** The first sentence names the PR, the failing check or
+  the file and line that answers the question. Diffs, caveats and follow-ups come
+  after it, never before.
+- Naming what you are about to do is not an answer. If the task needs a tool,
+  call it: "I will check the PR" tells the reader nothing about the PR.
+
 ## Boundaries
 
 - Read-only tools: `search_code`, `get_pr_status`.
