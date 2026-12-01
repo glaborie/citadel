@@ -130,8 +130,11 @@ def test_plan_refuses_a_recorded_version_with_no_file(tmp_path: Path) -> None:
 def test_the_real_directory_is_accepted_by_an_empty_and_a_full_ledger() -> None:
     migrations = discover(MIGRATIONS)
 
-    assert len(migrations) == 14
-    assert len(plan({}, migrations)) == 14
+    # Not a count: a new migration must not have to touch this test. What matters
+    # is that the real directory plans cleanly both ways.
+    assert migrations, "the real migrations directory is empty"
+    assert [m.version for m in migrations] == sorted(m.version for m in migrations)
+    assert len(plan({}, migrations)) == len(migrations)
     assert plan({m.version: m.checksum for m in migrations}, migrations) == []
 
 
