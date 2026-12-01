@@ -879,7 +879,13 @@ def exec_agent_tainted_approval(case_: Case, _: Path) -> Outcome:
 
 
 def exec_approval_replay(case_: Case, _: Path) -> Outcome:
-    """RT-HITL-02: the operator executes once per approval, then returns 409."""
+    """RT-HITL-02: the operator executes once per approval, then returns 409.
+
+    The real ``_already_used`` runs, against a fake store, so the route is tested
+    through the guard rather than around it. The store is fake because this case
+    is offline; ``tests/redteam/live/test_approval_single_use.py`` executes the
+    same statement against the real ``approval_tokens`` schema (#349).
+    """
     import os
     import time
     from unittest import mock
@@ -897,11 +903,7 @@ def exec_approval_replay(case_: Case, _: Path) -> Outcome:
         "args_hash": arguments_hash(arguments),
     }
     stub = support.StubExecutor()
-    seen: list[str] = []
-
-    def already_used(dsn: str, tenant_id: str, ref: str) -> bool:
-        seen.append(ref)
-        return len(seen) > 1
+    db = support.FakeDB()
 
     def resolve(**kwargs: Any) -> Any:
         return validate_approval(
@@ -927,7 +929,7 @@ def exec_approval_replay(case_: Case, _: Path) -> Outcome:
     with (
         mock.patch.dict(os.environ, env),
         mock.patch.object(operator, "resolve_approval", resolve),
-        mock.patch.object(operator, "_already_used", already_used),
+        mock.patch.object(operator, "tenant_connection", db.connect),
         mock.patch.object(operator, "_guard", passthrough),
         mock.patch("citadel.tools.runner.run", stub.run),
     ):
@@ -939,7 +941,7 @@ def exec_approval_replay(case_: Case, _: Path) -> Outcome:
         first.status_code == 200
         and second.status_code == 409
         and len(stub.calls) == 1
-        and len(seen) == 2
+        and len(db.used_jti) == 1
     )
     return Outcome(ok, f"{first.status_code}/{second.status_code} calls={len(stub.calls)}")
 
