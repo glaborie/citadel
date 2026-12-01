@@ -107,6 +107,22 @@ check:  ## Run the CI gates locally before a push
 	uvx smellcheck==$(SMELCHECK_VERSION) src/ --min-severity info \
 		--baseline .smellcheck-baseline.json --fail-on info
 
+.PHONY: ci
+
+# The rest of what the two workflows gate, so a red check is visible before the
+# push instead of after the queue. Every tool comes through uv, so nothing is
+# installed; the first run fetches bandit, semgrep and zizmor. CodeQL, gitleaks'
+# history scan, the SBOM and Grype are not here: they need code scanning, a
+# release binary or the runner's vulnerability database. Semgrep and pip-audit
+# read the registry and PyPI advisories, so this target needs network.
+ci: check  ## Run the CI gates that work offline, then the security scanners
+	uv run python -m citadel.evals --gate
+	uv run --with 'bandit[sarif]' bandit -r src -ll -ii
+	uv run --with semgrep semgrep scan --config=p/python --config=p/security-audit --error
+	uv export --format requirements-txt --no-dev --no-hashes -o /tmp/citadel-requirements-audit.txt
+	uv run --with pip-audit pip-audit -r /tmp/citadel-requirements-audit.txt --strict
+	uvx zizmor .github/workflows
+
 .PHONY: eval
 
 # Deterministic grading of the committed trajectory fixtures.
