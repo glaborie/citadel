@@ -650,7 +650,7 @@ def create_app(
                         entitlements=entitlements,
                         run_token=token,
                         approval_ttl_seconds=APPROVAL_TTL_SECONDS,
-                    )
+                    ),
                 )
             except Exception as exc:
                 # The row and the run.start audit exist, so say what happened:
@@ -707,8 +707,7 @@ def create_app(
             rows = conn.execute(
                 # The ORDER BY target is a whitelisted column; the rest is bound.
                 "SELECT id, tenant_id, user_id, agent_id, risk_tier, status, created_at"  # nosec B608
-                " FROM runs WHERE " + RUN_CLAUSES
-                + f" ORDER BY {order} LIMIT %s",
+                " FROM runs WHERE " + RUN_CLAUSES + f" ORDER BY {order} LIMIT %s",
                 (*params, PAGE_LIMIT),
             ).fetchall()
         return {
@@ -835,9 +834,7 @@ def create_app(
         body: ApprovalRequest,
         approver: Annotated[Approver, Depends(current_approver)],
     ) -> dict[str, Any]:
-        workflow_id, decision, audit_id = await run_in_threadpool(
-            _record_decision, body, approver
-        )
+        workflow_id, decision, audit_id = await run_in_threadpool(_record_decision, body, approver)
         # Audit is written before the workflow is resumed. The row is closed only
         # after the signal lands, so a failed signal leaves the approval pending
         # and retryable instead of consumed for a workflow nobody resumed.

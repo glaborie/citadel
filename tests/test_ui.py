@@ -195,9 +195,7 @@ def test_the_pending_list_shows_the_content_flags(
 ) -> None:
     """The approver scans the list; the taint has to be visible there, not only in detail."""
     client, api = env
-    api.pending = [
-        {**api.approval, "content_flags": ["untrusted_external", "prompt_injection"]}
-    ]
+    api.pending = [{**api.approval, "content_flags": ["untrusted_external", "prompt_injection"]}]
     _login(client)
     response = client.get("/approvals")
     assert response.status_code == 200

@@ -500,6 +500,29 @@ def create_app(
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read().decode()
 
+    def _api_url(path: str) -> str:
+        """The configured API origin plus a path: a caller can change the path, never
+        the host it goes to.
+
+        The check is not decoration. The path carries filters and ids from the browser,
+        so the one thing that must not be reachable through it is another host: the
+        origin comes from `CITADEL_API_URL`, and anything whose netloc is not that
+        origin is refused before `net.open_url` sees it.
+        """
+        origin = urllib.parse.urlsplit(_api())
+        if origin.scheme not in {"http", "https"} or not origin.netloc:
+            raise HTTPException(status_code=503, detail="CITADEL_API_URL is not an http(s) origin")
+        url = urllib.parse.urlunsplit(
+            (origin.scheme, origin.netloc, urllib.parse.urlsplit(path).path, "", "")
+        )
+        if urllib.parse.urlsplit(path).query:
+            url = f"{url}?{urllib.parse.urlsplit(path).query}"
+        if urllib.parse.urlsplit(url).netloc != origin.netloc:
+            raise HTTPException(
+                status_code=502, detail="refusing an API URL outside the configured origin"
+            )
+        return url
+
     def _read_api(path: str, token: str) -> Any:
         """One console read: the API answers, this process renders (#248).
 
@@ -508,7 +531,7 @@ def create_app(
         to and an empty page would read as "nothing to see".
         """
         request = urllib.request.Request(
-            f"{_api()}{path}", headers={"Authorization": f"Bearer {token}"}
+            _api_url(path), headers={"Authorization": f"Bearer {token}"}
         )
         try:
             with open_url(request, timeout=10) as response:
@@ -601,9 +624,7 @@ def create_app(
     def runs(request: Request, query: Annotated[RunQuery, Depends()]) -> Response:
         session, principal = _require(request)
         filters = query.filters()
-        rows = _read_api(f"/runs?{query.as_query()}", str(session.get("access_token", "")))[
-            "runs"
-        ]
+        rows = _read_api(f"/runs?{query.as_query()}", str(session.get("access_token", "")))["runs"]
         headers = "".join(
             _sort_header(label, key, query.sort, query.dir, filters)
             for label, key in (
@@ -661,7 +682,7 @@ def create_app(
                 [
                     _esc(row["seq"]),
                     _esc(row["event_type"]),
-                    _esc(f'{row["actor_type"]}:{row["actor_id"]}'),
+                    _esc(f"{row['actor_type']}:{row['actor_id']}"),
                     _payload(row["payload"]),
                     _esc(row["created_at"]),
                 ]
@@ -670,10 +691,7 @@ def create_app(
         )
         body += "<h2>Tool calls</h2>" + _table(
             ("Tool", "Status", "At"),
-            [
-                [_esc(row["tool"]), _esc(row["status"]), _esc(row["created_at"])]
-                for row in calls
-            ],
+            [[_esc(row["tool"]), _esc(row["status"]), _esc(row["created_at"])] for row in calls],
         )
         return _page(f"Run {run_id[:8]}", body, principal)
 
@@ -682,9 +700,9 @@ def create_app(
         session, principal = _require(request)
         # Still no write (#245): the API filters on the row's own deadline and
         # the workflow closes it when its timer fires. A GET decides nothing.
-        rows = _read_api(
-            "/approvals?status=pending", str(session.get("access_token", ""))
-        )["approvals"]
+        rows = _read_api("/approvals?status=pending", str(session.get("access_token", "")))[
+            "approvals"
+        ]
         body = "<h1>Pending approvals</h1>" + _table(
             ("Request", "Run", "Tool", "Agent", "Tier", "Requested by", "Created", "Flags"),
             [
@@ -745,7 +763,7 @@ def create_app(
         body += "<h2>Diff</h2>" + _diff_view(tool, row["diff"], row["diff_error"])
         body += (
             "<h2>Arguments</h2>"
-            + f"<pre>{_esc(json.dumps(row["arguments"], indent=2, sort_keys=True))}</pre>"
+            + f"<pre>{_esc(json.dumps(row['arguments'], indent=2, sort_keys=True))}</pre>"
         )
         if can_decide:
             csrf = _esc(session.get("csrf", ""))
@@ -787,9 +805,7 @@ def create_app(
         if str(row["requested_by"]) == principal.user_id:
             raise HTTPException(status_code=403, detail="cannot approve your own run")
         if str(row["status"]) != "pending":
-            raise HTTPException(
-                status_code=409, detail=f"approval is already {row['status']}"
-            )
+            raise HTTPException(status_code=409, detail=f"approval is already {row['status']}")
         status, detail = _decide_api(
             str(session.get("access_token", "")),
             {
@@ -845,7 +861,7 @@ def create_app(
                     [
                         _esc(row["seq"]),
                         _esc(row["event_type"]),
-                        _esc(f'{row["actor_type"]}:{row["actor_id"]}'),
+                        _esc(f"{row['actor_type']}:{row['actor_id']}"),
                         _payload(row["payload"]),
                         _esc(row["created_at"]),
                     ]
