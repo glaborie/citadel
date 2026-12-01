@@ -18,9 +18,38 @@ eval set that fills with unlabelled rows nobody grades is a cost with no answer.
 ## The draw is deterministic
 
 A run is sampled when `sha256(tenant|run|salt)` falls below the rate. Same run, same
-answer, on every retry of `finish_run`; a different tenant draws independently. The cap is
-counted per tenant per day from the `eval.sample` audit events, so a burst of short runs
-cannot turn a 10% rate into hundreds of rows.
+answer, on every retry of the sampling activity; a different tenant draws independently.
+The cap is counted per tenant per day from the `eval.sample` audit events, so a burst of
+short runs cannot turn a 10% rate into hundreds of rows.
+
+## Where it runs
+
+`finish_run` closes the run and does nothing else. After it returns, the orchestrator
+starts `EvalSampleWorkflow` as a child with `ParentClosePolicy.ABANDON` on the `evals`
+queue, so `run.end` never waits for the detector or MLflow, and a retry cannot find
+`run.end` already written and skip the sample (#247). The child calls
+`EvalActivities.sample_run` with its own 3-minute timeout and three attempts, on a worker
+that polls only `evals`.
+
+One accepted row per run: a retry checks for an existing `eval.sample` event for the
+`run_id` first. A skipped event does not count as accepted, so a retry after a transient
+failure still tries again.
+
+## When a sample is skipped
+
+A run the draw did not select leaves no event. `citadel_eval_samples_total{result}`
+says why each run was not exported: `not_drawn` (the draw or the daily cap), `disabled`
+(`CITADEL_EVAL_SAMPLE_RATE=0` or no tracking URI), `skipped`, `recorded`.
+
+A run that **was** drawn and could not be exported leaves `eval.sample` with
+`status="skipped"`, a bounded `reason` and a 300-character `detail`:
+
+| reason | meaning | retried |
+|---|---|---|
+| `trajectory_invalid` | the ledger export is incomplete, or redaction broke its shape | no |
+| `dlp_blocked` | a credential in the free text refused the sample | no |
+| `dlp_unavailable` | the detector could not check the text | yes, then recorded |
+| `mlflow_unavailable` | MLflow refused or did not answer | yes, then recorded |
 
 ## What a row carries
 

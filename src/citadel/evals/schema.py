@@ -74,8 +74,20 @@ EVENT_FIELDS: dict[str, frozenset[str]] = {
         }
     ),
     "recovery": frozenset({"run_id", "failed_step", "strategy", "outcome"}),
+    # `alias` is what the run asked for, `model` what answered and `expected`
+    # what the pin required; ADR-030 decision 3 records all three.
     "cache.lookup": frozenset(
-        {"run_id", "decision", "partition_key", "prompt_digest", "score", "audit_id"}
+        {
+            "run_id",
+            "decision",
+            "alias",
+            "model",
+            "expected",
+            "partition_key",
+            "prompt_digest",
+            "score",
+            "audit_id",
+        }
     ),
     "run.end": frozenset({"run_id", "outcome", "citation_ids", "safety_flags"}),
 }

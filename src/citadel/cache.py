@@ -1,9 +1,12 @@
 """Citadel-owned answer cache: exact first, then semantic, within one partition.
 
-ADR-018 decides the shape. The partition key carries tenant, entitlement hash,
-agent, prompt-pack version, model alias, tool-context version and the policy
-version, so a lookup can only ever see an entry the same subject could have
-produced. Nothing here trusts OmniRoute's cache; this table is the only cache.
+ADR-018 decides the shape and ADR-030 amends it: the partition key carries
+tenant, entitlement hash, agent, prompt-pack version, the resolved model id,
+tool-context version and the policy version, so a lookup can only ever see an
+entry the same subject could have produced. A row also names the alias that was
+requested, and a hit re-proves that its `answer_model` is the resolved model in
+the key, so a pin change cannot serve text another model wrote. Nothing here
+trusts OmniRoute's cache; this table is the only cache.
 
 Only a text answer that passed the output DLP gate is stored, and only on the
 first step of a run (empty history), so a tool result - and therefore any T1/T2
@@ -45,21 +48,23 @@ class Embedder(Protocol):
     def embed(self, texts: Sequence[str]) -> list[list[float]]: ...
 
 
-def entitlement_hash(values: Sequence[str]) -> str:
-    """The digest of the subject's entitlement set, not the set itself."""
-    material = "\n".join(sorted(values)).encode("utf-8")
-    return "sha256:" + hashlib.sha256(material).hexdigest()
-
-
 @dataclass(frozen=True)
 class CacheKey:
     tenant_id: str
     entitlement_hash: str
     agent_id: str
     prompt_pack_version: str
-    model: str
+    # The concrete model the endpoint must report, never the alias: a combo
+    # reports `auto` whatever answered it (ADR-030 decision 3).
+    model_version: str
     tool_context_version: str
     policy_version: str
+    # The OpenFGA model the store enforces, so a schema rewrite that leaves
+    # `policy/model.json` untouched still rotates the partition (ADR-030).
+    authorization_model_id: str
+    # What the run asked for and what a stored row reports beside the model.
+    # Provenance, not a partition component: the resolved model decides reuse.
+    model_alias: str = ""
 
     def __post_init__(self) -> None:
         required = (
@@ -67,9 +72,10 @@ class CacheKey:
             "entitlement_hash",
             "agent_id",
             "prompt_pack_version",
-            "model",
+            "model_version",
             "tool_context_version",
             "policy_version",
+            "authorization_model_id",
         )
         missing = [name for name in required if not getattr(self, name)]
         if missing:
@@ -78,14 +84,17 @@ class CacheKey:
     def partition(self) -> str:
         material = json.dumps(
             {
-                "v": 1,
+                # v4: phase 3 added the enforcing OpenFGA model id, so no v3
+                # row can match a key built here (ADR-030 decision 6).
+                "v": 4,
                 "tenant": self.tenant_id,
                 "entitlements": self.entitlement_hash,
                 "agent": self.agent_id,
                 "prompt_pack": self.prompt_pack_version,
-                "model": self.model,
+                "model_version": self.model_version,
                 "tool_context": self.tool_context_version,
                 "policy": self.policy_version,
+                "authz_model": self.authorization_model_id,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -100,6 +109,7 @@ class CacheEntry:
     prompt_digest: str
     answer: str
     answer_model: str
+    model_alias: str
     embedding: tuple[float, ...] | None
     embedding_model: str
     created_at: float
@@ -110,6 +120,7 @@ class CacheEntry:
 class CacheHit:
     answer: str
     model: str
+    model_alias: str
     match: str  # exact | semantic
     score: float
     partition_key: str
@@ -190,7 +201,7 @@ class InMemoryCacheStore:
 
 _EXACT_SQL = """
     SELECT tenant_id, partition_key, prompt_digest, answer, answer_model,
-           prompt_embedding, embedding_model, created_at, expires_at
+           model_alias, prompt_embedding, embedding_model, created_at, expires_at
       FROM cache_entries
      WHERE tenant_id = %s AND partition_key = %s AND prompt_digest = %s
        AND expires_at > now()
@@ -198,7 +209,7 @@ _EXACT_SQL = """
 
 _CANDIDATE_SQL = """
     SELECT tenant_id, partition_key, prompt_digest, answer, answer_model,
-           prompt_embedding, embedding_model, created_at, expires_at
+           model_alias, prompt_embedding, embedding_model, created_at, expires_at
       FROM cache_entries
      WHERE tenant_id = %s AND partition_key = %s
        AND expires_at > now() AND prompt_embedding IS NOT NULL
@@ -209,11 +220,12 @@ _CANDIDATE_SQL = """
 _PUT_SQL = """
     INSERT INTO cache_entries
         (tenant_id, partition_key, prompt_digest, prompt_embedding,
-         embedding_model, answer, answer_model, expires_at)
-    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+         embedding_model, answer, answer_model, model_alias, expires_at)
+    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
     ON CONFLICT (partition_key, prompt_digest) DO UPDATE
        SET answer = EXCLUDED.answer,
            answer_model = EXCLUDED.answer_model,
+           model_alias = EXCLUDED.model_alias,
            prompt_embedding = EXCLUDED.prompt_embedding,
            embedding_model = EXCLUDED.embedding_model,
            created_at = now(),
@@ -255,6 +267,7 @@ class PostgresCacheStore:
                     entry.embedding_model,
                     entry.answer,
                     entry.answer_model,
+                    entry.model_alias,
                     expires_at,
                 ),
             )
@@ -288,6 +301,7 @@ def _entry(row: tuple[Any, ...]) -> CacheEntry:
         prompt_digest,
         answer,
         answer_model,
+        model_alias,
         embedding,
         embedding_model,
         created_at,
@@ -299,6 +313,7 @@ def _entry(row: tuple[Any, ...]) -> CacheEntry:
         prompt_digest=str(prompt_digest),
         answer=str(answer),
         answer_model=str(answer_model),
+        model_alias=str(model_alias),
         embedding=_vector(embedding),
         embedding_model=str(embedding_model),
         created_at=created_at.timestamp(),
@@ -338,7 +353,7 @@ class AnswerCache:
         self, key: CacheKey, partition: str, prompt_digest: str, now: float
     ) -> CacheEntry | None:
         try:
-            return self.backend.get_exact(
+            entry = self.backend.get_exact(
                 tenant_id=key.tenant_id,
                 partition_key=partition,
                 prompt_digest=prompt_digest,
@@ -346,6 +361,7 @@ class AnswerCache:
             )
         except CacheUnavailable:
             return None
+        return entry if entry is not None and _serves(entry, key) else None
 
     def _semantic(self, key: CacheKey, partition: str, task: str, now: float) -> CacheHit | None:
         vector = self._embed(task)
@@ -360,41 +376,59 @@ class AnswerCache:
             )
         except CacheUnavailable:
             return None
-
-        best: tuple[float, CacheEntry] | None = None
-        for entry in candidates:
-            if entry.embedding is None or entry.embedding_model != self.embedding_model:
-                continue
-            score = cosine(vector, entry.embedding)
-            if score >= self.similarity and (best is None or score > best[0]):
-                best = (score, entry)
+        best = self._best(candidates, key, vector)
         if best is None:
             return None
         return _hit(best[1], match="semantic", score=best[0])
 
-    def store(
-        self, key: CacheKey, *, prompt_digest: str, task: str, answer: str, model: str
-    ) -> bool:
+    def _best(
+        self, candidates: list[CacheEntry], key: CacheKey, vector: Sequence[float]
+    ) -> tuple[float, CacheEntry] | None:
+        """The closest candidate that proves the key's model wrote it."""
+        best: tuple[float, CacheEntry] | None = None
+        for entry in candidates:
+            if not _serves(entry, key) or entry.embedding is None:
+                continue
+            if entry.embedding_model != self.embedding_model:
+                continue
+            score = cosine(vector, entry.embedding)
+            if score >= self.similarity and (best is None or score > best[0]):
+                best = (score, entry)
+        return best
+
+    def store(self, key: CacheKey, *, prompt_digest: str, task: str, answer: str) -> bool:
+        """Record an answer under the key it was produced for.
+
+        The row's `answer_model` is the key's model: the model step only reaches
+        here after the gateway confirmed that name, so a row can never claim text
+        the partition does not name (ADR-030).
+        """
         if not answer:
             return False
-        embedding = self._embed(task) if self.embedder is not None else None
-        now = time.time()
-        entry = CacheEntry(
-            tenant_id=key.tenant_id,
-            partition_key=key.partition(),
-            prompt_digest=prompt_digest,
-            answer=answer,
-            answer_model=model,
-            embedding=embedding,
-            embedding_model=self.embedding_model if embedding is not None else "",
-            created_at=now,
-            expires_at=now + self.ttl_seconds,
-        )
+        entry = self._stored_entry(key, prompt_digest=prompt_digest, answer=answer, task=task)
         try:
             self.backend.put(entry)
         except CacheUnavailable:
             return False
         return True
+
+    def _stored_entry(
+        self, key: CacheKey, *, prompt_digest: str, answer: str, task: str
+    ) -> CacheEntry:
+        embedding = self._embed(task) if self.embedder is not None else None
+        now = time.time()
+        return CacheEntry(
+            tenant_id=key.tenant_id,
+            partition_key=key.partition(),
+            prompt_digest=prompt_digest,
+            answer=answer,
+            answer_model=key.model_version,
+            model_alias=key.model_alias,
+            embedding=embedding,
+            embedding_model=self.embedding_model if embedding is not None else "",
+            created_at=now,
+            expires_at=now + self.ttl_seconds,
+        )
 
     def invalidate_tenant(self, tenant_id: str) -> int:
         return self.backend.delete_tenant(tenant_id)
@@ -411,10 +445,16 @@ class AnswerCache:
         return tuple(float(value) for value in vectors[0])
 
 
+def _serves(entry: CacheEntry, key: CacheKey) -> bool:
+    """A hit re-proves the model that wrote it (ADR-030 decision 6)."""
+    return bool(entry.answer_model) and entry.answer_model == key.model_version
+
+
 def _hit(entry: CacheEntry, *, match: str, score: float) -> CacheHit:
     return CacheHit(
         answer=entry.answer,
         model=entry.answer_model,
+        model_alias=entry.model_alias,
         match=match,
         score=score,
         partition_key=entry.partition_key,

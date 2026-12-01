@@ -18,9 +18,14 @@ from citadel.api import app as api_module
 from citadel.api.app import create_app
 from citadel.identity import KeycloakVerifier, Principal, mint_run_token
 from tests.conftest import AUDIENCE, ISSUER, AnalyzerResponse, StaticKeys, user_token
-from tests.redteam.support import FakeDB
+from tests.redteam.support import REQUEST_ID, FakeDB
 
 SECRET = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+
+
+@pytest.fixture
+def db() -> FakeDB:
+    return FakeDB()
 
 
 @pytest.fixture
@@ -28,8 +33,8 @@ def env(
     monkeypatch: pytest.MonkeyPatch,
     rsa_key: rsa.RSAPrivateKey,
     analyzer: dict[str, list[dict[str, Any]]],
+    db: FakeDB,
 ) -> tuple[TestClient, list[dict[str, Any]], str]:
-    db = FakeDB()
     events: list[dict[str, Any]] = []
 
     def append(**kwargs: Any) -> SimpleNamespace:
@@ -48,10 +53,16 @@ def env(
     return client, events, user_token(rsa_key, roles=["approver"], sub="carol")
 
 
-def _post(client: TestClient, token: str, arguments: dict[str, Any]) -> Any:
+def _post(
+    client: TestClient,
+    token: str,
+    arguments: dict[str, Any],
+    request_id: str = REQUEST_ID,
+) -> Any:
     return client.post(
         "/approvals",
         json={
+            "request_id": request_id,
             "run_id": "run-1",
             "tool": "restart_service",
             "agent_id": "docker",
@@ -155,6 +166,7 @@ def _post_reason(client: TestClient, token: str, reason: str) -> Any:
     return client.post(
         "/approvals",
         json={
+            "request_id": REQUEST_ID,
             "run_id": "run-1",
             "tool": "restart_service",
             "agent_id": "docker",
@@ -321,6 +333,9 @@ class _ApprovalChecker:
         self.agents.append((agent, obj))
         return self.allowed
 
+    def readable_documents(self, *, user: str) -> list[str]:
+        return []
+
 
 @pytest.fixture
 def agent_env(
@@ -431,7 +446,13 @@ def test_an_agent_cannot_approve_a_prompt_injection_tainted_call(
 ) -> None:
     """The taint is the pending row's; the agent path collapses on it (ADR-028)."""
     client, events, checker, token_for, db = agent_env
-    db.pending_flags = (["untrusted_external", "prompt_injection"],)
+    db.pending[REQUEST_ID] = (
+        "run-1",
+        "restart_service",
+        ["untrusted_external", "prompt_injection"],
+        "run-run-1-0-restart_service",
+        "pending",
+    )
     response = _post(client, token_for("researcher"), {"service": "checkout-api"})
 
     assert response.status_code == 403
@@ -445,9 +466,107 @@ def test_an_agent_may_approve_a_call_only_marked_untrusted(
 ) -> None:
     """untrusted_external is the steady state of a research run, not a refusal."""
     client, events, checker, token_for, db = agent_env
-    db.pending_flags = (["untrusted_external"],)
+    db.pending[REQUEST_ID] = (
+        "run-1",
+        "restart_service",
+        ["untrusted_external"],
+        "run-run-1-0-restart_service",
+        "pending",
+    )
     with mock.patch("citadel.api.app.asyncio.run", lambda coro: coro.close()):
         response = _post(client, token_for("researcher"), {"service": "checkout-api"})
 
     assert response.status_code == 200
     assert [event["event_type"] for event in events] == ["approval.decision"]
+
+
+SECOND_REQUEST = "22222222-2222-2222-2222-222222222222"
+
+
+def test_a_second_proposal_of_the_same_tool_is_decided_by_its_own_row(
+    db: FakeDB, env: tuple[TestClient, list[dict[str, Any]], str]
+) -> None:
+    """#244: a denied call and its retry are two rows, and the id names which.
+
+    Before the queue was keyed on the parked child, the retry's row could not be
+    inserted at all. Keying a decision on (run, tool) instead would signal
+    whichever row the query returned and leave the other pending forever.
+    """
+    client, events, token = env
+    db.pending[SECOND_REQUEST] = (
+        "run-1",
+        "restart_service",
+        [],
+        "run-run-1-1-restart_service",
+        "pending",
+    )
+    targets: list[str] = []
+
+    def capture(coro: Any) -> None:
+        targets.append(coro.cr_frame.f_locals["workflow_id"])
+        coro.close()
+
+    with mock.patch("citadel.api.app.asyncio.run", capture):
+        response = _post(client, token, {"service": "checkout-api"}, SECOND_REQUEST)
+
+    assert response.status_code == 200
+    assert targets == ["run-run-1-1-restart_service"]
+    # Only the named row was closed, and its workflow is the one that woke.
+    assert db.approvals[-1][-1] == SECOND_REQUEST
+    assert db.pending[REQUEST_ID][4] == "pending"
+    assert [event["event_type"] for event in events] == ["approval.decision"]
+
+
+def test_a_request_id_that_names_another_call_is_refused(
+    env: tuple[TestClient, list[dict[str, Any]], str],
+) -> None:
+    """The body may not pair one row's id with another call's run or tool."""
+    client, events, token = env
+    response = client.post(
+        "/approvals",
+        json={
+            "request_id": REQUEST_ID,
+            "run_id": "run-2",
+            "tool": "restart_service",
+            "agent_id": "docker",
+            "arguments": {"service": "checkout-api"},
+            "approved": True,
+            "reason": "looks fine",
+        },
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "request_id does not name this run and tool"
+    assert events == []
+
+
+def test_an_unknown_request_id_is_not_found(
+    env: tuple[TestClient, list[dict[str, Any]], str],
+) -> None:
+    client, events, token = env
+    response = _post(
+        client, token, {"service": "checkout-api"}, "33333333-3333-3333-3333-333333333333"
+    )
+
+    assert response.status_code == 404
+    assert events == []
+
+
+def test_a_decided_row_cannot_be_decided_again(
+    db: FakeDB, env: tuple[TestClient, list[dict[str, Any]], str]
+) -> None:
+    """A second click must not signal the workflow or write a second decision."""
+    client, events, token = env
+    db.pending[REQUEST_ID] = (
+        "run-1",
+        "restart_service",
+        [],
+        "run-run-1-0-restart_service",
+        "denied",
+    )
+    response = _post(client, token, {"service": "checkout-api"})
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "approval is already denied"
+    assert events == []

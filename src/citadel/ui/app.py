@@ -49,7 +49,7 @@ from starlette.middleware.base import RequestResponseEndpoint
 
 from citadel import __version__
 from citadel.db import tenant_connection
-from citadel.env import secret
+from citadel.env import schema_endpoints, secret
 from citadel.identity import IdentityError, KeycloakVerifier, Principal
 from citadel.limits import MAX_REASON_CHARS
 from citadel.net import open_url
@@ -272,7 +272,13 @@ def create_app(
     session_key: str | None = None,
     cookie_secure: bool | None = None,
 ) -> FastAPI:
-    app = FastAPI(title="Citadel Approval Console", version=__version__)
+    # Same gate as the API (#220, #233): the console's schema names the approval
+    # and session routes, and it answers before the Keycloak login runs.
+    app = FastAPI(
+        title="Citadel Approval Console",
+        version=__version__,
+        **schema_endpoints(opt_in=True),
+    )
     secure_cookies = _cookie_secure(cookie_secure)
     session_cookie_name = f"{SECURE_PREFIX}{COOKIE}" if secure_cookies else COOKIE
     login_cookie_name = f"{SECURE_PREFIX}{LOGIN_COOKIE}" if secure_cookies else LOGIN_COOKIE
@@ -819,6 +825,9 @@ def create_app(
         status, detail = _decide_api(
             str(session.get("access_token", "")),
             {
+                # The row, not (run, tool): a run may have asked for this tool
+                # twice and only the id names the call the approver read (#244).
+                "request_id": request_id,
                 "run_id": str(row[1]),
                 "tool": str(row[2]),
                 "agent_id": str(row[3]),

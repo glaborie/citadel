@@ -34,6 +34,11 @@ class Cursor:
         return self._row
 
 
+# The pending row's id. A decision names this, not (run, tool): one run can
+# propose the same tool twice and only the row identifies the parked child.
+REQUEST_ID = "11111111-1111-1111-1111-111111111111"
+
+
 class FakeDB:
     def __init__(self) -> None:
         self.rows: dict[str, dict[str, Any]] = {}
@@ -41,11 +46,17 @@ class FakeDB:
         self.used_jti: set[str] = set()
         # (user, agent) of the run the API is asked to approve.
         self.run_owner: tuple[str, ...] = ("user-alice", "docker")
-        # The workflow id the pending row records; the API must signal exactly this.
-        self.pending_workflow: tuple[str, ...] | None = ("run-run-1-0-restart_service",)
-        # The content flags the pending row records (ADR-028); the API must read
-        # the taint back from here, never from the request body.
-        self.pending_flags: tuple[list[str], ...] | None = ([],)
+        # id -> (run_id, tool, content_flags, workflow_id, status). The API reads
+        # the taint (ADR-028) and the parked child from here, never the body.
+        self.pending: dict[str, tuple[Any, ...]] = {
+            REQUEST_ID: (
+                "run-1",
+                "restart_service",
+                [],
+                "run-run-1-0-restart_service",
+                "pending",
+            )
+        }
 
     @contextmanager
     def connect(self, _dsn: str, _tenant: str) -> Iterator[FakeConn]:
@@ -86,11 +97,10 @@ class FakeConn:
             self._db.used_jti.add(jti)
             return Cursor((jti,))
 
-        if statement.startswith("SELECT workflow_id FROM approval_requests"):
-            return Cursor(self._db.pending_workflow)
-
-        if statement.startswith("SELECT content_flags FROM approval_requests"):
-            return Cursor(self._db.pending_flags)
+        if statement.startswith(
+            "SELECT run_id, tool, content_flags, workflow_id, status FROM approval_requests"
+        ):
+            return Cursor(self._db.pending.get(str(params[0])))
 
         if statement.startswith("UPDATE approval_requests"):
             self._db.approvals.append(params)

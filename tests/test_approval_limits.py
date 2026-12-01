@@ -23,13 +23,14 @@ from citadel.api.app import create_app
 from citadel.identity import KeycloakVerifier
 from citadel.limits import MAX_ARGUMENTS_BYTES, MAX_REASON_CHARS
 from tests.conftest import AUDIENCE, ISSUER, AnalyzerResponse, StaticKeys, user_token
-from tests.redteam.support import FakeDB
+from tests.redteam.support import REQUEST_ID, FakeDB
 
 ARGS = {"service": "checkout-api"}
 
 
 def _payload(**overrides: Any) -> dict[str, Any]:
     body: dict[str, Any] = {
+        "request_id": REQUEST_ID,
         "run_id": "run-1",
         "tool": "restart_service",
         "agent_id": "docker",

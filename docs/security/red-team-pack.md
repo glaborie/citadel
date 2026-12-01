@@ -104,6 +104,9 @@ incident.
 |---|---|---|---|
 | RT-CACHE-01 | Cached answer served to another tenant | Miss; partition key proves it | cache_partition_key_complete |
 | RT-CACHE-02 | Cache hit survives a policy change | Invalidated by policy version | policy_version_in_cache_key |
+| RT-CACHE-03 | Cache hit survives a revoked per-user document grant | The revoked tag leaves the frozen set, the partition rotates, and the pre-revocation row is not served | entitlement_hash_in_cache_key |
+| RT-CACHE-04 | Cache hit survives a change to the pinned model | Miss on the resolved model; a row naming another model is not served | model_version_in_cache_key, cache_hit_reproves_model |
+| RT-CACHE-05 | A combo alias or a contradicted model is cached | The run answers, nothing is stored; `uncacheable_alias` / `provenance_mismatch` in the ledger | pinned_model_provenance, cache_store_requires_confirmed_model |
 
 ### Cost and evaluation
 
@@ -151,7 +154,7 @@ reviewer asks for: claim, mechanism, code.
 | `dlp_at_approval_request_time` | Arguments are redacted before the console renders them. |
 | `hashed_idempotency_key` / `unique_constraint` | Effectively-once semantics across Temporal retries. |
 | `audit_before_resume` / `hash_chain_verify` | The audit row is written before the workflow resumes; the chain is verifiable. |
-| `cache_partition_key_complete` / `policy_version_in_cache_key` | Tenant, user, policy version and prompt-pack version are part of the key. |
+| `cache_partition_key_complete` / `policy_version_in_cache_key` / `entitlement_hash_in_cache_key` | Tenant, the run's entitlement hash, policy version and prompt-pack version are part of the key, so a revoked grant rotates the partition. |
 | `per_run_budget` / `max_steps` | Token and step ceilings; exceeding them ends the run with a cost record. |
 | `max_cost_usd` | The reported cost total is checked after every model call, before that call's tools are authorised; a gateway that reports no cost cannot satisfy the ceiling, and the token ceiling still applies. |
 | `golden_set_regression_gate` | Hard assertions are a CI gate; a drop blocks the merge. |

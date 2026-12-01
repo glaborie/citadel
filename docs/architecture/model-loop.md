@@ -116,7 +116,12 @@ is cacheable, and that answer has no tool behind it - including rows written
 before this rule existed.
 
 A pack without the flag keeps the chat behaviour: a reply with no tool call is the
-answer. The flag can only tighten a run; it grants nothing, so the pack stays
+answer. `skills/docs` (`docs-1.0.0`) is the one shipped pack that declares it: its
+first reply is the answer, which makes a documentation run the only first step the
+answer cache may store (#343). A tool request from that pack is denied as
+`delegation.unknown_agent` - the agent has no worker to delegate to.
+
+The flag can only tighten a run; it grants nothing, so the pack stays
 documentation.
 
 Three properties are worth naming, because each one is a place the design could

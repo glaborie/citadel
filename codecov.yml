@@ -1,0 +1,20 @@
+# Codecov grades the report the CI run produces. The targets are the measured
+# numbers rather than Codecov's `auto`, which moves with whatever the base commit
+# happened to score: the offline suite covers 84.3% of `src/citadel` lines and
+# branches (86.1% of lines, 77.1% of branches) at this commit.
+coverage:
+  status:
+    project:
+      default:
+        target: 84%
+        # Moving code between files can shift the total by a fraction without the
+        # change being worse; a larger drop has to be explained.
+        threshold: 1%
+    patch:
+      default:
+        # New code is held to the repository's number, so a change cannot land
+        # under-tested and leave the total to absorb it.
+        target: 84%
+        # Patch percentages swing on small diffs; this much slack keeps a short,
+        # well-tested change from failing on a single branch.
+        threshold: 5%

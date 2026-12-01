@@ -290,6 +290,15 @@ debug-issue:  ## Post a run's Markdown report on an issue (RUN=<run-id> ISSUE=<n
 outputs-purge:  ## Delete stored tool output past its retention period (DAYS=90)
 	uv run python scripts/tool-outputs-purge.py $(DAYS)
 
+# The cache invalidates by key rotation (tenant, entitlements, model, policy), so
+# this is the explicit purge rotation cannot reach. The delete runs under the
+# tenant's RLS context: an operator who names one tenant cannot touch another.
+.PHONY: cache-invalidate
+
+cache-invalidate:  ## Delete one tenant's cached answers (TENANT=lab-a)
+	@test -n "$(TENANT)" || { echo "usage: make cache-invalidate TENANT=<tenant>" >&2; exit 2; }
+	uv run python scripts/cache-invalidate.py $(TENANT)
+
 # Ingestion is a one-shot container: it needs the knowledge mount and the
 # GitHub read token, and neither belongs to a long-running service.
 .PHONY: ingest
