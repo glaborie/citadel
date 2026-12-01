@@ -16,6 +16,7 @@ import os
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Annotated, Any, Final, Literal
 
 import jwt
@@ -150,7 +151,14 @@ async def start_run(item: RunInput) -> None:
     )
 
 
+@lru_cache(maxsize=1)
 def _verifier_from_env() -> KeycloakVerifier:
+    """The process's one verifier. Identity settings are read at first use.
+
+    PyJWKClient caches the signing keys inside the instance, so building one per
+    request refetched Keycloak's JWKS on every authenticated call and made the
+    provider a latency and availability dependency of each request (#355).
+    """
     try:
         issuer = os.environ["KEYCLOAK_ISSUER"]
     except KeyError as exc:
