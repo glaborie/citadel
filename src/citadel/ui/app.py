@@ -53,6 +53,7 @@ from citadel.env import schema_endpoints, secret
 from citadel.identity import IdentityError, KeycloakVerifier, Principal
 from citadel.limits import MAX_REASON_CHARS
 from citadel.net import open_url
+from citadel.operator.diff import REVIEWABLE
 from citadel.workflows.types import APPROVAL_TTL
 
 COOKIE = "citadel_console"
@@ -251,6 +252,23 @@ def _is_uuid(value: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+def _diff_view(tool: str, diff: str | None, diff_error: str | None) -> str:
+    """The change under review, or the reason there is none (ADR-009, #90).
+
+    A missing diff is stated, never hidden behind the arguments: the two are not
+    the same thing, and an approver who cannot see the change must know it.
+    """
+    if diff_error:
+        return f'<p class="error">The diff could not be produced: {_esc(diff_error)}</p>'
+    if diff is not None:
+        if not diff:
+            return "<p>No changes between the two branches.</p>"
+        return f"<pre>{_esc(diff)}</pre>"
+    if tool == REVIEWABLE:
+        return '<p class="error">The diff could not be produced: this approval has none.</p>'
+    return "<p>This tool changes no file, so there is no diff.</p>"
 
 
 def _flags(value: Any) -> list[str]:
@@ -509,7 +527,7 @@ def create_app(
         with tenant_connection(_dsn(), tenant) as conn:
             return conn.execute(
                 "SELECT id, run_id, tool, agent_id, arguments, tier, rule_id,"
-                " requested_by, status, created_at, content_flags"
+                " requested_by, status, created_at, content_flags, diff, diff_error"
                 " FROM approval_requests WHERE id = %s::uuid",
                 (request_id,),
             ).fetchone()
@@ -745,6 +763,8 @@ def create_app(
             status,
             created,
             content_flags,
+            diff,
+            diff_error,
         ) = row
         flags = _flags(content_flags)
         can_decide = (
@@ -777,6 +797,7 @@ def create_app(
                 ["Expires", _esc(f"{APPROVAL_TTL // 60} minutes after creation")],
             ],
         )
+        body += "<h2>Diff</h2>" + _diff_view(tool, diff, diff_error)
         body += (
             "<h2>Arguments</h2>"
             + f"<pre>{_esc(json.dumps(arguments, indent=2, sort_keys=True))}</pre>"
