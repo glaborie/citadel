@@ -37,12 +37,13 @@ artifact a reviewer asked for, so it is not served at all.
 The approval console's diff is read by the operator, not by the console and
 never by the caller: `gh api` against
 `repos/{owner}/{repo}/compare/{base}...{head}` with
-`Accept: application/vnd.github.diff`, built from the approved branch names. The
-allowlist entry (`gh.api.compare`, T0) fixes one positional to that compare
-shape; the `..` in `BASE...HEAD` is the one range separator `_check_tokens`
-permits, and only for a `gh api` argv. No catalog tool points at the entry, so no
-agent can build it, and the result passes the same DLP gate as `pr_diff`
-(ADR-009 amendment, issue #90).
+`Accept: application/vnd.github.diff`, built from the branch names the pending
+approval row carries (matched to the run token by `workflow_id`, run, tool,
+requester and agent). The allowlist entry (`gh.api.compare`, T0) fixes one
+positional to that compare shape; the `..` in `BASE...HEAD` is the one range
+separator `_check_tokens` permits, and only for a `gh api` argv. No catalog tool
+points at the entry, so no agent can build it, and the result passes the same
+DLP gate as `pr_diff` (ADR-009 amendment, issue #90).
 
 ### Content origin
 

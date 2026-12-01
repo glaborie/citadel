@@ -3,9 +3,10 @@
 `open_remediation_pr` opens a PR from an existing branch; the call itself carries
 no change, so there is nothing in the arguments to review. The console cannot ask
 the caller for the diff - a compromised run would draw what it wanted approved -
-so the operator asks GitHub for the comparison of the two branches the approval
-names, with its own write token. The caller supplies only repo, base and head;
-this module builds the request and the allowlist sees the argv before it runs.
+so the operator asks GitHub for the comparison of the two branches the pending
+approval row names, with its own write token. The caller names the approval, not
+the change; this module builds the request and the allowlist sees the argv before
+it runs.
 
 GitHub renders the same unified diff a reviewer sees on the pull request
 (ADR-009 amendment, issue #90).

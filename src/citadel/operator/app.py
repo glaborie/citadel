@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Annotated, Any, Final
 
 from fastapi import Depends, FastAPI, HTTPException
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from citadel import __version__, dlp
 from citadel.approvals import resolve_approval
@@ -64,7 +64,9 @@ class DiffRequest(BaseModel):
 
     run_id: str
     tool: str
-    arguments: BoundedArguments = {}
+    # The parked child names the row. The arguments come from the row, not from
+    # this body: the caller names the approval, it does not restate the change.
+    workflow_id: str = Field(min_length=1, max_length=256)
 
 
 def _dsn() -> str:
@@ -231,7 +233,27 @@ def diff(
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     if request.tool != REVIEWABLE:
         raise HTTPException(status_code=400, detail=f"{request.tool} has no diff to review")
-    return {"diff": _scan_diff(_read_diff(request.arguments), ctx, request)}
+    arguments = _approval_arguments(ctx, request)
+    return {"diff": _scan_diff(_read_diff(arguments), ctx, request)}
+
+
+def _approval_arguments(ctx: RunContext, request: DiffRequest) -> dict[str, Any]:
+    """The arguments the pending row carries, matched against the run's claims.
+
+    RLS scopes the read to the token's tenant; the row must also name the same
+    run, tool, requester and agent, so a token for one run cannot ask about
+    another's approval.
+    """
+    with tenant_connection(_dsn(), ctx.tenant_id) as conn:
+        row = conn.execute(
+            "SELECT arguments FROM approval_requests"
+            " WHERE workflow_id = %s AND run_id = %s AND tool = %s"
+            " AND requested_by = %s AND agent_id = %s",
+            (request.workflow_id, request.run_id, request.tool, ctx.user_id, ctx.agent_id),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="no pending approval for this call")
+    return dict(row[0])
 
 
 def _read_diff(arguments: dict[str, Any]) -> str:

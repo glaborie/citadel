@@ -125,10 +125,29 @@ def client(
 
     monkeypatch.setattr(operator_module, "AuditLedger", lambda _dsn: SimpleNamespace(append=append))
     monkeypatch.setattr(runner, "run", fake_run)
+    # The diff's arguments are read from the pending row, not the request body.
+    approval_row: dict[str, Any] = {"arguments": PR_ARGS, "present": True}
+
+    class DiffCursor:
+        def fetchone(self) -> tuple[Any, ...] | None:
+            return (approval_row["arguments"],) if approval_row["present"] else None
+
+    class DiffConnection:
+        def __enter__(self) -> DiffConnection:
+            return self
+
+        def __exit__(self, *_: Any) -> None:
+            return None
+
+        def execute(self, *_: Any, **__: Any) -> DiffCursor:
+            return DiffCursor()
+
+    monkeypatch.setattr(operator_module, "tenant_connection", lambda *_, **__: DiffConnection())
     test_client = TestClient(operator_module.app, headers={"Authorization": f"Bearer {tokens()}"})
     test_client.captured = captured
     test_client.ledger = ledger
     test_client.resolved = resolved
+    test_client.approval_row = approval_row
     return test_client
 
 
@@ -144,14 +163,12 @@ def body(tool: str, arguments: dict[str, Any], **overrides: Any) -> dict[str, An
     return payload
 
 
-def diff_body(arguments: dict[str, Any] | None = None, **overrides: Any) -> dict[str, Any]:
-    payload: dict[str, Any] = {
+def diff_body(workflow_id: str = "run-run-1-1-open_remediation_pr") -> dict[str, Any]:
+    return {
         "run_id": RUN_ID,
         "tool": "open_remediation_pr",
-        "arguments": PR_ARGS if arguments is None else arguments,
+        "workflow_id": workflow_id,
     }
-    payload.update(overrides)
-    return payload
 
 
 def test_approved_pr_opens_as_a_draft_from_the_named_branch(client: TestClient) -> None:
@@ -425,6 +442,32 @@ def test_the_diff_endpoint_requires_a_run_token(client: TestClient) -> None:
     assert client.captured == {}
 
 
+def test_the_diff_endpoint_reads_the_arguments_from_the_row(client: TestClient) -> None:
+    """The caller names the approval; it cannot restate the change (#90)."""
+    forged = client.post("/diff", json={**diff_body(), "arguments": PR_ARGS})
+
+    assert forged.status_code == 422, "the body has no field for arguments"
+    assert client.captured == {}
+
+    client.approval_row["arguments"] = {
+        **PR_ARGS,
+        "head": "fix/from-the-row",
+    }
+    response = client.post("/diff", json=diff_body())
+
+    assert response.status_code == 200
+    assert client.captured["argv"][-1] == "repos/acme/infra/compare/main...fix/from-the-row"
+
+
+def test_a_missing_approval_row_has_no_diff(client: TestClient) -> None:
+    client.approval_row["present"] = False
+
+    response = client.post("/diff", json=diff_body())
+
+    assert response.status_code == 404
+    assert client.captured == {}
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [
@@ -437,7 +480,8 @@ def test_the_diff_endpoint_requires_a_run_token(client: TestClient) -> None:
 def test_a_name_that_is_a_path_is_refused_before_gh_runs(
     client: TestClient, field: str, value: str
 ) -> None:
-    response = client.post("/diff", json=diff_body({**PR_ARGS, field: value}))
+    client.approval_row["arguments"] = {**PR_ARGS, field: value}
+    response = client.post("/diff", json=diff_body())
 
     assert response.status_code == 409
     assert client.captured == {}, "gh must not have run"

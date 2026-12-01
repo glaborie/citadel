@@ -23,12 +23,12 @@ _FLAG_WITH_VALUE = re.compile(r"^(?P<flag>--?[A-Za-z0-9-]+)=(?P<value>.*)$")
 _NUMERIC_FILTER = re.compile(r"^[<>]=?\d{1,9}$")
 # The compare endpoint names a git range, and the range separator is `...`.
 # That `..` is syntax, not a filesystem escape, so it is allowed only in a token
-# that has the fixed compare shape and a dot-free ref on each side of it - and
-# only for `gh api` (issue #90).
-_COMPARE_PATH = re.compile(
-    r"^repos/(?:(?!\.\.)[A-Za-z0-9_.-])+/(?:(?!\.\.)[A-Za-z0-9_.-])+/compare/"
-    r"(?:(?!\.\.)[A-Za-z0-9_.:/-])+\.\.\.(?:(?!\.\.)[A-Za-z0-9_.:/-])+$"
-)
+# that has the fixed compare shape - one `repos/<owner>/<repo>/compare/` prefix
+# and dot-free segments around it - and only for `gh api` (issue #90). The shape
+# is parsed, not matched by one nested expression: a single regex over an
+# attacker-length token is the polynomial-ReDoS shape CodeQL flags.
+_SEGMENT = re.compile(r"^[A-Za-z0-9_.-]+$")
+_REF = re.compile(r"^[A-Za-z0-9_.:/-]+$")
 # Flags whose value is written by the operator rather than supplied by a caller:
 # a PR body travels as a file, so the argv can name an absolute path without a
 # caller ever naming one. Only the flags in this set get that allowance, and the
@@ -100,9 +100,28 @@ def _is_star_filter(tokens: Sequence[str], index: int) -> bool:
     )
 
 
+def _is_repo_segment(value: str) -> bool:
+    return bool(_SEGMENT.match(value)) and ".." not in value
+
+
+def _is_range(basehead: str) -> bool:
+    base, separator, head = basehead.partition("...")
+    if not separator or ".." in base or ".." in head:
+        return False
+    return bool(_REF.match(base) and _REF.match(head))
+
+
 def _is_compare_range(tokens: Sequence[str], index: int) -> bool:
     """Whether this token is the one `BASE...HEAD` range git syntax needs."""
-    return tuple(tokens[:2]) == ("gh", "api") and bool(_COMPARE_PATH.match(tokens[index]))
+    if tuple(tokens[:2]) != ("gh", "api"):
+        return False
+    try:
+        prefix, owner, repo, compare, basehead = tokens[index].split("/", 4)
+    except ValueError:
+        return False
+    if prefix != "repos" or compare != "compare":
+        return False
+    return _is_repo_segment(owner) and _is_repo_segment(repo) and _is_range(basehead)
 
 
 def _step(tokens: Sequence[str], index: int) -> int:

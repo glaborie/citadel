@@ -67,6 +67,7 @@ class FakeDB:
     def __init__(self, rows: dict[str, dict[str, Any]] | None = None) -> None:
         self.rows: dict[str, dict[str, Any]] = rows or {}
         self.approvals: list[tuple[Any, ...]] = []
+        self.reviews: list[tuple[Any, ...]] = []
         # (tenant_id, digest) -> gzipped body, as tool_outputs stores it.
         self.outputs: dict[tuple[str, str], bytes] = {}
 
@@ -99,6 +100,9 @@ class FakeConn:
             return _Cursor(None)
         if statement.startswith("INSERT INTO approval_requests"):
             self._db.approvals.append(params)
+            return _Cursor(None)
+        if statement.startswith("UPDATE approval_requests SET diff = %s"):
+            self._db.reviews.append(params)
             return _Cursor(None)
         if statement.startswith("INSERT INTO tool_outputs"):
             tenant_id, digest, _run_id, _tool, _stream, body, _size = params
@@ -719,8 +723,6 @@ def test_a_t1_request_is_recorded_for_the_console(monkeypatch: pytest.MonkeyPatc
         rule_id,
         requested_by,
         workflow_id,
-        diff,
-        diff_error,
     ) = db.approvals[0]
     assert (tenant, run_id, tool, agent, tier, rule_id, requested_by) == (
         "lab-a",
@@ -734,7 +736,7 @@ def test_a_t1_request_is_recorded_for_the_console(monkeypatch: pytest.MonkeyPatc
     assert workflow_id == item.workflow_id, "the row must carry the child's own id"
     assert json.loads(arguments) == {"service": "checkout-api"}
     assert json.loads(content_flags) == []
-    assert (diff, diff_error) == (None, None)
+    assert db.reviews == [], "a call with no change has no diff to attach"
 
 
 class _Reply:
@@ -758,11 +760,13 @@ def test_a_branch_approval_carries_the_operators_diff(monkeypatch: pytest.Monkey
     decision = Decision("requires_approval", "policy.tier_requires_approval", "approve it", "T1")
     monkeypatch.setattr(activities, "authorize", lambda *args, **kwargs: decision)
     _detector(monkeypatch)
-    monkeypatch.setattr(
-        activities,
-        "open_url",
-        lambda _request, timeout=None: _Reply(b'{"diff": "+restart: always\\n"}'),
-    )
+    sent: dict[str, Any] = {}
+
+    def reply(request: Any, timeout: Any = None) -> Any:
+        sent.update(json.loads(request.data))
+        return _Reply(b'{"diff": "+restart: always\\n"}')
+
+    monkeypatch.setattr(activities, "open_url", reply)
     item = replace(
         call("open_remediation_pr"),
         arguments={"repo": "acme/infra", "base": "main", "head": "fix/oom-restart"},
@@ -770,8 +774,10 @@ def test_a_branch_approval_carries_the_operators_diff(monkeypatch: pytest.Monkey
     )
 
     assert impl.authorize_tool(item).outcome == "requires_approval"
-    assert db.approvals[0][10] == "+restart: always\n"
-    assert db.approvals[0][11] is None
+    # The operator is given the row's id, never a second copy of the change.
+    assert set(sent) == {"run_id", "tool", "workflow_id"}
+    assert sent["workflow_id"] == item.workflow_id
+    assert db.reviews == [("+restart: always\n", None, item.workflow_id)]
 
 
 def test_a_failed_diff_is_recorded_and_does_not_withhold_the_approval(
@@ -805,8 +811,7 @@ def test_a_failed_diff_is_recorded_and_does_not_withhold_the_approval(
     )
 
     assert impl.authorize_tool(item).outcome == "requires_approval"
-    assert db.approvals[0][10] is None
-    assert db.approvals[0][11] == "GitHub refused the comparison"
+    assert db.reviews == [(None, "GitHub refused the comparison", item.workflow_id)]
 
 
 def test_a_t1_request_after_a_flagged_observation_persists_the_flags(

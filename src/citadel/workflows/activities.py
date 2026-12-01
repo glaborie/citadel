@@ -20,7 +20,7 @@ from urllib.request import Request
 from temporalio import activity
 
 from citadel import dlp, metrics, tool_outputs
-from citadel.approval_requests import record_request
+from citadel.approval_requests import attach_review, record_request
 from citadel.audit import AuditLedger
 from citadel.db import tenant_connection
 from citadel.hashing import arguments_hash
@@ -369,14 +369,18 @@ class ToolActivities:
                     ),
                     tier=decision.tier,
                 )
-            diff, diff_error = self._approval_diff(call)
-            record_request(
-                dsn=self._dsn,
-                call=call,
-                tier=decision.tier,
-                rule_id=decision.rule_id,
-                review=(diff, diff_error),
-            )
+            record_request(dsn=self._dsn, call=call, tier=decision.tier, rule_id=decision.rule_id)
+            if call.tool == REVIEWABLE:
+                # The row exists first: the operator reads the argument it will
+                # compare from that row, never from this call (issue #90).
+                diff, diff_error = self._approval_diff(call)
+                attach_review(
+                    dsn=self._dsn,
+                    tenant_id=call.tenant_id,
+                    workflow_id=call.workflow_id,
+                    diff=diff,
+                    diff_error=diff_error,
+                )
 
         return PolicyOutcome(
             outcome=decision.outcome,
@@ -709,14 +713,17 @@ class ToolActivities:
         """The operator's diff for this approval, or why there is none (#90).
 
         The specialist asks the operator because the checkout is the operator's
-        own read of GitHub; the arguments are only names. A failure is a stored
-        reason, never a reason to withhold the approval row: the human can still
-        decide, and the console says the diff is unavailable.
+        own read of GitHub; the operator takes the arguments from the pending row
+        by id, so nothing in this request is trusted as the change. A failure is
+        a stored reason, never a reason to withhold the approval row: the human
+        can still decide, and the console says the diff is unavailable.
         """
         if call.tool != REVIEWABLE:
             return None, None
         if not call.run_token:
             return None, "the run token needed to ask the operator is missing"
+        if not call.workflow_id:
+            return None, "the parked child id needed to name the approval is missing"
         try:
             payload = self._diff_payload(call)
         except urllib.error.HTTPError as exc:
@@ -730,7 +737,7 @@ class ToolActivities:
 
     def _diff_payload(self, call: ToolCall) -> Any:
         body = json.dumps(
-            {"run_id": call.run_id, "tool": call.tool, "arguments": call.arguments}
+            {"run_id": call.run_id, "tool": call.tool, "workflow_id": call.workflow_id}
         ).encode()
         request = Request(
             f"{self._operator_url}/diff",
