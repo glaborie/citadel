@@ -95,9 +95,10 @@ policy-drift-live:  ## Re-run the drift gate on a stack that is already up
 
 .PHONY: migrate
 
-# `postgres-migrate` applies migrations/*.sql on every `up` (#402), so this
-# target exists for the one case that bypasses it: a database started some other
-# way. It runs the same service, so there is one path to keep correct.
+# `postgres-migrate` applies whatever `schema_migrations` does not already
+# record on every `up` (#402, #404), so this target exists for the one case
+# that bypasses it: a database started some other way. It runs the same
+# service, so there is one path to keep correct.
 migrate:  ## Re-apply migrations/*.sql to an existing database
 	docker compose run --rm postgres-migrate
 

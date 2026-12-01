@@ -125,36 +125,30 @@ services:
       - internal
 
   postgres-migrate:
-    # One-shot on every start, not just a fresh volume: docker-entrypoint-initdb.d
-    # runs only when PGDATA is empty, so a migration written after the volume was
-    # created never reached it and the schema drifted in silence (#402). The
-    # statements are idempotent, so re-applying the directory is a no-op once the
-    # schema is current. `postgres-roles` is the same shape for the service roles
-    # (#392).
-    image: postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
-    <<: *infra
-    pids_limit: 128
-    # Bypass the image entrypoint: it would try to initdb or start a server.
-    entrypoint: ["/bin/bash", "/docker-entrypoint-initdb.d/apply-migrations.sh"]
+    # One-shot on every start: `citadel.migrate` records every applied file in a
+    # `schema_migrations` ledger, so a migration runs exactly once and no longer
+    # has to be idempotent by convention (#404). `postgres-roles` is the same
+    # shape for the service roles (#392).
+    <<: *app
+    # The app image, so the ledger is Python that pytest exercises rather than
+    # shell only a container can run.
+    command: ["python", "-m", "citadel.migrate"]
+    restart: "no"
     environment:
       PGHOST: postgres
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_DB: ${POSTGRES_DB}
+      PGUSER: ${POSTGRES_USER}
+      PGDATABASE: ${POSTGRES_DB}
       PGPASSWORD_FILE: /run/secrets/postgres_password
+      CITADEL_MIGRATIONS_DIR: /migrations
     secrets:
       - postgres_password
     volumes:
-      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
       - ./migrations:/migrations:ro
     depends_on:
       postgres:
         condition: service_healthy
       postgres-roles:
         condition: service_completed_successfully
-    restart: "no"
-    logging: *logging
-    networks:
-      - internal
 
   keycloak:
     image: quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
