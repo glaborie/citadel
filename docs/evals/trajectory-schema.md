@@ -113,8 +113,12 @@ is supplied; the default harness is deterministic.
 
 `citation.supported` also reads the recorded answer, because a citation list on
 `run.end` says nothing about which sentence it supports. A citation token in the
-answer is a chunk id or a source URI; every token must appear in this run's
-`retrieval.result`. Every `run.end.citation_ids` entry must resolve the same way.
+answer is a chunk id, a source URI, a bare UUID, a path that starts with `/`,
+`./` or `../`, a path with a file extension, or anything inside an explicit
+`(source: ...)` marker; every token must appear in this run's `retrieval.result`.
+A bare `word/word` is not a citation, because prose produces it ("and/or") and
+reading it as an unretrieved source failed a correct answer (#350). Every
+`run.end.citation_ids` entry must resolve the same way.
 
 A sentence is operational when it names an action, a state, a version, a flag, a
 default, a limit or a number — anything a reader could act on. Each operational

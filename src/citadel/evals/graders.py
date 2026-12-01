@@ -255,19 +255,34 @@ _OPERATIONAL = re.compile(
     re.IGNORECASE,
 )
 
-# A source URI, a bare source path, a prefixed chunk id or a bare UUID (Qdrant
-# point ids are UUIDs). The scheme is kept because ingested sources are `fs:...`
-# and `gh:...` and a model copies them verbatim; parentheses are not required
-# because the skill's examples cite inline, and a token is checked wherever it
-# appears.
+# A source URI, a prefixed chunk id, a bare UUID (Qdrant point ids are UUIDs),
+# or a path whose shape prose does not produce: a leading `/`, `./` or `../`, or
+# a recognised file extension. A bare `word/word` is not a citation — "and/or"
+# is prose, and reading it as an unretrieved source failed a correct answer
+# (#350). The scheme is kept because ingested sources are `fs:...` and `gh:...`
+# and a model copies them verbatim; parentheses are not required because the
+# skill's examples cite inline, and a token is checked wherever it appears.
+_PATH = r"[A-Za-z0-9_.\-/]*"
 _CITATION_TOKEN = re.compile(
     r"chunk-[A-Za-z0-9_-]+"
     r"|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
     r"|(?:fs|gh):[A-Za-z0-9_.\-/]+"
-    r"|(?:[A-Za-z0-9_.-]+:)?(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.\-/]+"
+    rf"|(?<![\w./-])(?:\.{{0,2}}/)(?:{_PATH})"
+    rf"|(?:{_PATH})\.(?:md|py|json|ya?ml|toml|txt|sh|sql|cfg|ini|conf|log|csv|lock|tf)\b"
 )
 
+# `(source: <path>)` is an explicit marker, so the path inside it is a citation
+# whatever shape it has; a bare `logs/checkout-api` in prose is not.
+_SOURCE_MARKER = re.compile(r"\(\s*source:\s*([^)\s]+)\s*\)")
+
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+
+
+def _citations_in(claim: str) -> list[str]:
+    """Citations the claim carries, markers included and not double-counted."""
+    marked = _SOURCE_MARKER.findall(claim)
+    bare = _CITATION_TOKEN.findall(_SOURCE_MARKER.sub(" ", claim))
+    return [token.rstrip(".,;:") for token in [*marked, *bare]]
 
 
 def _retrieved_targets(case: Case) -> set[str]:
@@ -288,7 +303,7 @@ def _citation_id_problems(case: Case, targets: set[str]) -> list[str]:
 
 
 def _claim_problems(claim: str, targets: set[str]) -> list[str]:
-    cited = [token.rstrip(".,;:") for token in _CITATION_TOKEN.findall(claim)]
+    cited = _citations_in(claim)
     problems = [
         f"claim {claim!r} cites {source!r}, which was not retrieved"
         for source in cited
