@@ -125,9 +125,7 @@ def client(
 
     monkeypatch.setattr(operator_module, "AuditLedger", lambda _dsn: SimpleNamespace(append=append))
     monkeypatch.setattr(runner, "run", fake_run)
-    test_client = TestClient(
-        operator_module.app, headers={"Authorization": f"Bearer {tokens()}"}
-    )
+    test_client = TestClient(operator_module.app, headers={"Authorization": f"Bearer {tokens()}"})
     test_client.captured = captured
     test_client.ledger = ledger
     test_client.resolved = resolved
@@ -141,6 +139,16 @@ def body(tool: str, arguments: dict[str, Any], **overrides: Any) -> dict[str, An
         "tool": tool,
         "arguments": arguments,
         "approval_ref": REF,
+    }
+    payload.update(overrides)
+    return payload
+
+
+def diff_body(arguments: dict[str, Any] | None = None, **overrides: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "run_id": RUN_ID,
+        "tool": "open_remediation_pr",
+        "arguments": PR_ARGS if arguments is None else arguments,
     }
     payload.update(overrides)
     return payload
@@ -254,16 +262,12 @@ def test_execute_without_a_token_is_refused(client: TestClient) -> None:
     Before #237 this route took a credential-free body and drove the T1 writer.
     """
     anonymous = TestClient(operator_module.app)
-    response = anonymous.post(
-        "/execute", json=body("restart_service", {"service": "checkout-api"})
-    )
+    response = anonymous.post("/execute", json=body("restart_service", {"service": "checkout-api"}))
     assert response.status_code == 401
     assert client.captured == {}, "nothing may run for an unidentified caller"
 
 
-def test_a_token_for_another_run_is_refused(
-    client: TestClient, tokens: Callable[..., str]
-) -> None:
+def test_a_token_for_another_run_is_refused(client: TestClient, tokens: Callable[..., str]) -> None:
     """Red team: a stolen approval spent under a token minted for a different run."""
     other_run = "11111111-1111-1111-1111-111111111111"
     response = client.post(
@@ -388,3 +392,79 @@ def test_harmless_output_longer_than_the_cap_is_bounded_not_dropped(
     assert "bytes omitted" in served
     assert len(served.encode()) <= 4000
     assert served.startswith("line\n")
+
+
+def test_the_approval_diff_comes_from_the_compare_endpoint(client: TestClient) -> None:
+    """The operator reads the change itself; the caller only names the branches."""
+    response = client.post("/diff", json=diff_body())
+
+    assert response.status_code == 200
+    assert response.json()["diff"] == "ok"
+    assert client.captured["argv"] == [
+        "gh",
+        "api",
+        "-H",
+        "Accept: application/vnd.github.diff",
+        "repos/acme/infra/compare/main...fix/oom-restart",
+    ]
+
+
+def test_a_tool_without_a_change_has_no_diff_to_render(client: TestClient) -> None:
+    response = client.post("/diff", json={**diff_body(), "tool": "restart_service"})
+
+    assert response.status_code == 400
+    assert client.captured == {}
+
+
+def test_the_diff_endpoint_requires_a_run_token(client: TestClient) -> None:
+    """Red team: a peer on the internal network asking the T1 writer for a URL."""
+    anonymous = TestClient(operator_module.app)
+    response = anonymous.post("/diff", json=diff_body())
+
+    assert response.status_code == 401
+    assert client.captured == {}
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("head", "../../etc/passwd"),
+        ("head", "-upload-pack=evil"),
+        ("base", "main/../../x"),
+        ("repo", "acme/..evil"),
+    ],
+)
+def test_a_name_that_is_a_path_is_refused_before_gh_runs(
+    client: TestClient, field: str, value: str
+) -> None:
+    response = client.post("/diff", json=diff_body({**PR_ARGS, field: value}))
+
+    assert response.status_code == 409
+    assert client.captured == {}, "gh must not have run"
+
+
+def test_a_failed_comparison_says_so_without_serving_gh_stderr(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        runner, "run", lambda _: Done(returncode=1, stdout="", stderr="gh: Not Found")
+    )
+    response = client.post("/diff", json=diff_body())
+
+    assert response.status_code == 409
+    assert "exited 1" in response.json()["detail"]["reason"]
+    assert "Not Found" not in response.text
+
+
+def test_a_credential_in_the_diff_is_refused_not_redacted(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A redacted diff is not the change under review, so DLP blocks it whole."""
+    secret = "ghp_" + "A1b2" * 9
+    monkeypatch.setattr(runner, "run", lambda _: Done(stdout="+token: " + secret))
+
+    response = client.post("/diff", json=diff_body())
+
+    assert response.status_code == 403
+    assert response.json()["detail"]["reason"] == "dlp_blocked"
+    assert secret not in response.text

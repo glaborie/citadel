@@ -719,6 +719,8 @@ def test_a_t1_request_is_recorded_for_the_console(monkeypatch: pytest.MonkeyPatc
         rule_id,
         requested_by,
         workflow_id,
+        diff,
+        diff_error,
     ) = db.approvals[0]
     assert (tenant, run_id, tool, agent, tier, rule_id, requested_by) == (
         "lab-a",
@@ -732,6 +734,79 @@ def test_a_t1_request_is_recorded_for_the_console(monkeypatch: pytest.MonkeyPatc
     assert workflow_id == item.workflow_id, "the row must carry the child's own id"
     assert json.loads(arguments) == {"service": "checkout-api"}
     assert json.loads(content_flags) == []
+    assert (diff, diff_error) == (None, None)
+
+
+class _Reply:
+    def __init__(self, body: bytes) -> None:
+        self._body = body
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self) -> _Reply:
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        return None
+
+
+def test_a_branch_approval_carries_the_operators_diff(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The reviewer sees the change the operator read, not the caller's account of it (#90)."""
+    db = FakeDB()
+    impl = build(monkeypatch, db, recorder([]), FakeAudit())
+    decision = Decision("requires_approval", "policy.tier_requires_approval", "approve it", "T1")
+    monkeypatch.setattr(activities, "authorize", lambda *args, **kwargs: decision)
+    _detector(monkeypatch)
+    monkeypatch.setattr(
+        activities,
+        "open_url",
+        lambda _request, timeout=None: _Reply(b'{"diff": "+restart: always\\n"}'),
+    )
+    item = replace(
+        call("open_remediation_pr"),
+        arguments={"repo": "acme/infra", "base": "main", "head": "fix/oom-restart"},
+        workflow_id="run-1-1-open_remediation_pr",
+    )
+
+    assert impl.authorize_tool(item).outcome == "requires_approval"
+    assert db.approvals[0][10] == "+restart: always\n"
+    assert db.approvals[0][11] is None
+
+
+def test_a_failed_diff_is_recorded_and_does_not_withhold_the_approval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Acceptance #90: the failure is shown, and the human can still decide."""
+    db = FakeDB()
+    impl = build(monkeypatch, db, recorder([]), FakeAudit())
+    decision = Decision("requires_approval", "policy.tier_requires_approval", "approve it", "T1")
+    monkeypatch.setattr(activities, "authorize", lambda *args, **kwargs: decision)
+    _detector(monkeypatch)
+
+    def refuse(request: Any, timeout: Any = None) -> Any:
+        raise urllib.error.HTTPError(
+            request.full_url,
+            409,
+            "conflict",
+            Message(),
+            io.BytesIO(
+                json.dumps(
+                    {"detail": {"reason": "GitHub refused the comparison", "rule_id": "x"}}
+                ).encode()
+            ),
+        )
+
+    monkeypatch.setattr(activities, "open_url", refuse)
+    item = replace(
+        call("open_remediation_pr"),
+        arguments={"repo": "acme/infra", "base": "main", "head": "fix/oom-restart"},
+        workflow_id="run-1-1-open_remediation_pr",
+    )
+
+    assert impl.authorize_tool(item).outcome == "requires_approval"
+    assert db.approvals[0][10] is None
+    assert db.approvals[0][11] == "GitHub refused the comparison"
 
 
 def test_a_t1_request_after_a_flagged_observation_persists_the_flags(
@@ -1001,9 +1076,7 @@ def _sampler(
 def test_a_sampled_run_records_one_eval_sample(monkeypatch: pytest.MonkeyPatch) -> None:
     sampler, ledger = _sampler(monkeypatch)
     recorded: list[dict[str, Any]] = []
-    monkeypatch.setattr(
-        eval_online, "offer", lambda *_args, **_kwargs: ({"inputs": {}}, object())
-    )
+    monkeypatch.setattr(eval_online, "offer", lambda *_args, **_kwargs: ({"inputs": {}}, object()))
     monkeypatch.setattr(eval_activities, "_audit_sample", lambda **kwargs: recorded.append(kwargs))
 
     assert sampler.sample_run(EvalSample(run_id="run-1", tenant_id="lab-a")) == "recorded"
@@ -1013,9 +1086,7 @@ def test_a_sampled_run_records_one_eval_sample(monkeypatch: pytest.MonkeyPatch) 
 
 def test_a_run_the_draw_skips_leaves_no_event(monkeypatch: pytest.MonkeyPatch) -> None:
     sampler, ledger = _sampler(monkeypatch, admits=False)
-    monkeypatch.setattr(
-        eval_online, "offer", lambda *_args, **_kwargs: pytest.fail("not offered")
-    )
+    monkeypatch.setattr(eval_online, "offer", lambda *_args, **_kwargs: pytest.fail("not offered"))
 
     assert sampler.sample_run(EvalSample(run_id="run-1", tenant_id="lab-a")) == "not_drawn"
     assert ledger.events == []

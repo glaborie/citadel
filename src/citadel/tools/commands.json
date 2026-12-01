@@ -184,6 +184,24 @@
       "content_note": "Diffs routinely contain credentials and tokens."
     },
     {
+      "id": "gh.api.compare",
+      "agent": "github",
+      "tier": "T0",
+      "argv": [
+        "gh",
+        "api"
+      ],
+      "flags": [],
+      "flags_with_value": [
+        "-H",
+        "--header"
+      ],
+      "max_positional": 1,
+      "output_limit": 524288,
+      "content_risk": "possible",
+      "content_note": "The comparison of two branches is a PR diff: it routinely contains credentials and tokens. Only the operator builds this argv; no catalog tool points at it, so no agent can reach it."
+    },
+    {
       "id": "gh.search.repos",
       "agent": "github",
       "tier": "T0",

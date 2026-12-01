@@ -32,6 +32,7 @@ from citadel.identity.run_token import (
     verify_run_token,
 )
 from citadel.net import open_url
+from citadel.operator.diff import REVIEWABLE
 from citadel.policy import AuthorizationRequest, RelationChecker, RunStore, authorize
 from citadel.policy.catalog import ToolSpec, load_catalog
 from citadel.research import external_flags, label_untrusted
@@ -73,6 +74,19 @@ def _web_payload(content: WebContent, flags: list[str]) -> dict[str, Any]:
         "source": content.source,
         "content_flags": flags,
     }
+
+
+def _refusal_reason(exc: urllib.error.HTTPError) -> str:
+    """The operator's own refusal reason, short and safe to store and display."""
+    try:
+        detail = json.loads(exc.read()).get("detail")
+    except (ValueError, OSError, AttributeError):
+        detail = None
+    if isinstance(detail, dict):
+        detail = detail.get("reason")
+    if isinstance(detail, str) and detail:
+        return detail[:200]
+    return f"the operator refused the diff ({exc.code})"
 
 
 def _identity_refusal(call: ToolCall) -> tuple[str, str]:
@@ -355,7 +369,14 @@ class ToolActivities:
                     ),
                     tier=decision.tier,
                 )
-            record_request(dsn=self._dsn, call=call, tier=decision.tier, rule_id=decision.rule_id)
+            diff, diff_error = self._approval_diff(call)
+            record_request(
+                dsn=self._dsn,
+                call=call,
+                tier=decision.tier,
+                rule_id=decision.rule_id,
+                review=(diff, diff_error),
+            )
 
         return PolicyOutcome(
             outcome=decision.outcome,
@@ -683,6 +704,45 @@ class ToolActivities:
             output_stored=stored,
             content_flags=flags,
         )
+
+    def _approval_diff(self, call: ToolCall) -> tuple[str | None, str | None]:
+        """The operator's diff for this approval, or why there is none (#90).
+
+        The specialist asks the operator because the checkout is the operator's
+        own read of GitHub; the arguments are only names. A failure is a stored
+        reason, never a reason to withhold the approval row: the human can still
+        decide, and the console says the diff is unavailable.
+        """
+        if call.tool != REVIEWABLE:
+            return None, None
+        if not call.run_token:
+            return None, "the run token needed to ask the operator is missing"
+        try:
+            payload = self._diff_payload(call)
+        except urllib.error.HTTPError as exc:
+            return None, _refusal_reason(exc)
+        except (OSError, ValueError):
+            return None, "the operator did not answer, so the diff is unavailable"
+        text = payload.get("diff") if isinstance(payload, dict) else None
+        if not isinstance(text, str):
+            return None, "the operator returned no diff"
+        return text, None
+
+    def _diff_payload(self, call: ToolCall) -> Any:
+        body = json.dumps(
+            {"run_id": call.run_id, "tool": call.tool, "arguments": call.arguments}
+        ).encode()
+        request = Request(
+            f"{self._operator_url}/diff",
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {call.run_token}",
+            },
+            method="POST",
+        )
+        with open_url(request, timeout=60) as response:
+            return json.loads(response.read())
 
     def _invoke_operator(self, call: ToolCall) -> ToolResult:
         if not call.approval_ref:

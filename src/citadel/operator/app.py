@@ -32,6 +32,8 @@ from citadel.identity import IdentityError
 from citadel.identity.bearer import require_run_token
 from citadel.identity.run_token import OPERATOR_AUDIENCE, RunContext, bind_identity
 from citadel.limits import BoundedArguments
+from citadel.operator.diff import REVIEWABLE, DiffUnavailable
+from citadel.operator.diff import review as reviewed_diff
 from citadel.tools import CommandDenied, build_argv, needs_body_file, pr_text
 from citadel.tools import runner as executor
 from citadel.tools.bounds import bound
@@ -55,6 +57,14 @@ class ExecuteRequest(BaseModel):
     # Refused at parse time, before the approval is resolved or DLP sees it.
     arguments: BoundedArguments = {}
     approval_ref: str
+
+
+class DiffRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: str
+    tool: str
+    arguments: BoundedArguments = {}
 
 
 def _dsn() -> str:
@@ -126,9 +136,7 @@ def _body_file(tool: str, run_id: str, arguments: dict[str, Any]) -> Iterator[Pa
 @app.post("/execute")
 def execute(
     request: ExecuteRequest,
-    ctx: Annotated[
-        RunContext, Depends(partial(require_run_token, audience=OPERATOR_AUDIENCE))
-    ],
+    ctx: Annotated[RunContext, Depends(partial(require_run_token, audience=OPERATOR_AUDIENCE))],
 ) -> dict[str, Any]:
     # Identity first: the token decides the tenant and the run, and the body
     # only has to agree with it. Before #237 this route took a credential-free
@@ -203,3 +211,49 @@ def execute(
         "stderr": bound(stderr_checked, limit=OUTPUT_LIMIT).text,
         "dlp": reports,
     }
+
+
+@app.post("/diff")
+def diff(
+    request: DiffRequest,
+    ctx: Annotated[RunContext, Depends(partial(require_run_token, audience=OPERATOR_AUDIENCE))],
+) -> dict[str, str]:
+    """The change the approval names, before the approval is decided (ADR-009).
+
+    The console cannot reach the operator and the caller must not draw the diff,
+    so the specialist asks this service, under its run token, while it records
+    the pending approval. Only a branch-pair approval has one; anything else is
+    refused rather than made to return the arguments again.
+    """
+    try:
+        bind_identity(ctx, run_id=request.run_id)
+    except IdentityError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    if request.tool != REVIEWABLE:
+        raise HTTPException(status_code=400, detail=f"{request.tool} has no diff to review")
+    return {"diff": _scan_diff(_read_diff(request.arguments), ctx, request)}
+
+
+def _read_diff(arguments: dict[str, Any]) -> str:
+    try:
+        return reviewed_diff(arguments)
+    except DiffUnavailable as exc:
+        # Not a 500: the approval is still decidable, and the console shows this
+        # reason in place of a diff rather than pretending the arguments are it.
+        raise HTTPException(
+            status_code=409,
+            detail={"reason": str(exc), "rule_id": "approval.diff_unavailable"},
+        ) from exc
+
+
+def _scan_diff(text: str, ctx: RunContext, request: DiffRequest) -> str:
+    """A redacted diff is not the change under review, so DLP refuses it whole."""
+    text, _ = _guard(
+        text,
+        surface="output",
+        tenant_id=ctx.tenant_id,
+        run_id=request.run_id,
+        tool=request.tool,
+        approver=ctx.user_id,
+    )
+    return text
