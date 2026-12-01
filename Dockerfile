@@ -7,8 +7,17 @@ FROM docker:29-cli@sha256:34507eb5069d8be82c95dd3b6987d4250fd5fee49b82e2509b7d7a
 
 # GitHub CLI, pinned by version and verified against the published checksum.
 FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b AS ghcli
+# The sha256sum pipe below must fail when the download fails: under /bin/sh the
+# exit status is sha256sum's, so a truncated tarball would surface only as a
+# checksum error. bash is present in every Debian base this file uses.
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG GH_VERSION=2.105.0
 ARG GH_SHA256=79e7ab5db738c48777b696e374f8b428f0647debfb424f44d2f426370407fe2f
+# Deliberately unpinned (DL3008). The base image is digest-pinned and gh itself
+# is pinned by version and checksum, so apt is only transport for the download:
+# a `curl=7.*` pin is dropped from bookworm on the next Debian point release and
+# breaks the weekly base-image rebuild without making the layer reproducible.
+# hadolint ignore=DL3008
 RUN apt-get update \
  && apt-get install -y --no-install-recommends curl ca-certificates \
  && curl -fsSL -o /tmp/gh.tgz \
@@ -52,7 +61,10 @@ COPY policy /app/policy
 COPY skills /app/skills
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1
-USER citadel
+# Numeric (DL3066): 10001 is the `citadel` created above, so the id resolves on
+# the host even when the name does not, and docker still reads HOME from the
+# passwd entry.
+USER 10001:10001
 
 # API, approval console and workers: no docker, no gh.
 FROM runtime AS app
@@ -61,24 +73,29 @@ CMD ["uvicorn", "citadel.api.app:create_app", "--factory", "--host", "0.0.0.0", 
 
 # The only T1 writer. Holds the docker and gh CLIs; the write token lives here.
 FROM runtime AS operator
-USER root
+# Numeric per DL3066; 0:0 is root, the only user that may install packages.
+USER 0:0
 # gh shells out to git even when --repo/--base/--head are all explicit. It is
 # only used for that lookup: no checkout exists and `git` is not allowlisted.
+# Deliberately unpinned (DL3008): the base digest pins the OS release and git is
+# used for one lookup with no configuration, so a point pin would break the next
+# Debian rebuild without adding reproducibility.
+# hadolint ignore=DL3008
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=ghcli /usr/local/bin/gh /usr/local/bin/gh
-USER citadel
+USER 10001:10001
 EXPOSE 8030
 CMD ["uvicorn", "citadel.operator.app:app", "--host", "0.0.0.0", "--port", "8030"]
 
 # The sandbox. Both CLIs, no socket, no egress except the proxy.
 FROM runtime AS sandbox
-USER root
+USER 0:0
 COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=ghcli /usr/local/bin/gh /usr/local/bin/gh
-USER citadel
+USER 10001:10001
 EXPOSE 8020
 CMD ["uvicorn", "citadel.tools.runner:app", "--host", "0.0.0.0", "--port", "8020"]
 
