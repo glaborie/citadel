@@ -137,3 +137,36 @@ derived status, and the audit filters. `tests/test_ui.py` was rewritten around a
 `FakeAPI` transport: the same escaping, CSRF, refresh and framing coverage, plus
 the sort-key drift test, with each SQL assertion replaced by an assertion on the
 query the console sent.
+
+## Live check
+
+The stack was rebuilt from `dea4de3` and every service was healthy, then:
+
+1. `POST /runs` as alice (`docker`, tier T1) created run
+   `7394bfe2-c865-4330-9482-94517eb4e285`.
+2. The agent inspected the stack, then proposed `restart_service` with
+   `{"service": "citadel-worker-evals-1"}`; row
+   `57702e73-2f09-4997-99b8-82099f173ab4` went `pending`.
+3. `POST /approvals` as carol (a different approver in the same tenant) answered
+   `200 {"audit_id": "a5275597-…", "approved": true}`.
+4. The run **completed**. The ledger reads `run.start → retrieval.query →
+   retrieval.result → model.call → policy.decision → dlp.event ×3 → tool.call →
+   model.call → policy.decision → approval.decision → dlp.event ×3 → tool.call →
+   model.call → run.end`, `tool_calls` holds `inspect_containers:executed` and
+   `restart_service:executed`, and the row is `approved` with carol's subject in
+   `decided_by` and the reason recorded. The parked child resumed and ran the
+   T1 tool.
+5. The console, run from this branch against that live API with a real approver
+   token, returned 200 for `/runs`, `/runs/{id}`, `/approvals`,
+   `/approvals/{id}` and `/audit`, each showing the run, the ledger event and the
+   approval's arguments.
+
+Two environment drifts surfaced, neither caused by this change:
+
+- The database was behind `migrations/0013` (no `diff` column), which
+  `make migrate` fixed. The old console selected those columns too, so the
+  approval detail view was already broken against that database.
+- `make rebuild` fails on this host because `deb.debian.org` served `.deb` files
+  whose hash did not match (`Hash Sum mismatch`), twice, for different packages.
+  The stack was rebuilt with the build cache (`docker compose build` without
+  `--no-cache`) instead.
