@@ -1823,13 +1823,6 @@
       "name": "Reify Parameters"
     },
     {
-      "fingerprint": "8063c4b19894",
-      "file": "src/citadel/ui/app.py",
-      "pattern": "SC208",
-      "line": 165,
-      "name": "Remove Unused Parameters"
-    },
-    {
       "fingerprint": "e1bed2602b55",
       "file": "src/citadel/ui/app.py",
       "pattern": "SC201",
@@ -2780,6 +2773,13 @@
       "pattern": "SC505",
       "line": 1,
       "name": "Shotgun Surgery"
+    },
+    {
+      "fingerprint": "2b29c8f26a96",
+      "file": "src/citadel/ui/app.py",
+      "pattern": "SC208",
+      "line": 262,
+      "name": "Remove Unused Parameters"
     }
   ]
 }

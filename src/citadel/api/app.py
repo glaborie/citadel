@@ -59,6 +59,7 @@ from citadel.policy import (
 )
 from citadel.policy.openfga import build_checker
 from citadel.ratelimit import RunBudget, approvals_per_minute, runs_per_minute
+from citadel.reads import AUDIT_SORTS, PAGE_LIMIT, RUN_SORTS, AuditQuery, RunQuery, order_by
 from citadel.retrieval.errors import QueryRefused
 from citadel.runs import PostgresRunStore
 from citadel.skills import SkillPack, SkillPackError, SkillPackMissing, load_pack
@@ -71,6 +72,9 @@ DLP_URL = os.environ.get("CITADEL_DLP_URL", "http://presidio:3000")
 # (issue #237). The margin covers what the executor may still take once the
 # wait ends; a token past its expiry refuses, it never extends.
 EXECUTION_MARGIN_SECONDS: Final = 120
+# The console's roles. A read route applies this once, here, rather than each
+# view re-deriving it from the token (#248).
+READ_ROLES: Final = frozenset({"operator", "approver", "viewer", "admin", "auditor"})
 
 # The one reader of CITADEL_APPROVAL_TTL_SECONDS (#245). It is ingress
 # configuration: the value is recorded in the run's input, the child's timer and
@@ -79,6 +83,135 @@ EXECUTION_MARGIN_SECONDS: Final = 120
 APPROVAL_TTL_SECONDS: Final = int(
     os.environ.get("CITADEL_APPROVAL_TTL_SECONDS", str(DEFAULT_APPROVAL_TTL_SECONDS))
 )
+
+
+def _is_uuid(value: str) -> bool:
+    """A path parameter that is not a UUID cannot name a row: a 404, not a 500."""
+    try:
+        uuid.UUID(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _run_json(row: Any) -> dict[str, Any]:
+    run_id, tenant_id, user_id, agent_id, tier, status, created = row
+    return {
+        "id": str(run_id),
+        "tenant_id": tenant_id,
+        "user_id": user_id,
+        "agent_id": agent_id,
+        "risk_tier": tier,
+        "status": status,
+        "created_at": created,
+    }
+
+
+def _event_json(row: Any) -> dict[str, Any]:
+    seq, event_type, actor_type, actor_id, payload, created = row
+    return {
+        "seq": seq,
+        "event_type": event_type,
+        "actor_type": actor_type,
+        "actor_id": actor_id,
+        "payload": payload,
+        "created_at": created,
+    }
+
+
+def _call_json(row: Any) -> dict[str, Any]:
+    tool, status, created = row
+    return {"tool": tool, "status": status, "created_at": created}
+
+
+def _pending_json(row: Any) -> dict[str, Any]:
+    request_id, run_id, tool, agent_id, tier, requested_by, created, flags, expires = row
+    return {
+        "id": str(request_id),
+        "run_id": str(run_id),
+        "tool": tool,
+        "agent_id": agent_id,
+        "tier": tier,
+        "requested_by": requested_by,
+        "created_at": created,
+        "content_flags": flags,
+        "expires_at": expires,
+    }
+
+
+APPROVAL_FIELDS: Final = (
+    "id",
+    "run_id",
+    "tool",
+    "agent_id",
+    "arguments",
+    "tier",
+    "rule_id",
+    "requested_by",
+    "status",
+    "created_at",
+    "content_flags",
+    "diff",
+    "diff_error",
+    "expires_at",
+)
+
+# The run list's filter clauses, one per field of `RunQuery.filters()`.
+RUN_CLAUSES: Final = " AND ".join(
+    (
+        "(%s = '' OR id::text ILIKE %s)",
+        "(%s = '' OR user_id ILIKE %s)",
+        "(%s = '' OR agent_id ILIKE %s)",
+        "(%s = '' OR risk_tier ILIKE %s)",
+        "(%s = '' OR status ILIKE %s)",
+    )
+)
+
+
+def _approval_json(row: Any) -> dict[str, Any]:
+    body: dict[str, Any] = dict(zip(APPROVAL_FIELDS, row, strict=True))
+    body["id"] = str(body["id"])
+    body["run_id"] = str(body["run_id"])
+    return body
+
+
+def _audit_page(conn: Any, view: AuditQuery) -> list[Any]:
+    """One filtered, sorted page of the tenant's ledger."""
+    order = order_by(AUDIT_SORTS, view.sort, view.dir, "seq")
+    rows: list[Any] = conn.execute(
+        # The ORDER BY target is a whitelisted column; the filters are bound.
+        "SELECT seq, event_type, actor_type, actor_id, payload, created_at"  # nosec B608
+        " FROM audit_events"
+        " WHERE (%s = '' OR event_type = %s)"
+        " AND (%s = '' OR actor_id ILIKE %s)"
+        " AND (%s = '' OR payload::text ILIKE %s)"
+        f" ORDER BY {order} LIMIT %s",
+        (
+            view.event_type,
+            view.event_type,
+            view.actor,
+            f"%{view.actor}%",
+            view.q,
+            f"%{view.q}%",
+            PAGE_LIMIT,
+        ),
+    ).fetchall()
+    return rows
+
+
+def _events_for_run(conn: Any, run_id: str) -> tuple[list[Any], list[Any]]:
+    """A run's ledger events and tool calls, in the order the console shows them."""
+    events = conn.execute(
+        "SELECT seq, event_type, actor_type, actor_id, payload, created_at"
+        " FROM audit_events WHERE payload->>'run_id' = %s ORDER BY seq",
+        (run_id,),
+    ).fetchall()
+    calls = conn.execute(
+        "SELECT tool, status, created_at FROM tool_calls"
+        " WHERE run_id = %s::uuid ORDER BY created_at",
+        (run_id,),
+    ).fetchall()
+    return events, calls
 
 
 def run_token_ttl() -> int:
@@ -517,7 +650,7 @@ def create_app(
                         entitlements=entitlements,
                         run_token=token,
                         approval_ttl_seconds=APPROVAL_TTL_SECONDS,
-                    )
+                    ),
                 )
             except Exception as exc:
                 # The row and the run.start audit exist, so say what happened:
@@ -548,20 +681,119 @@ def create_app(
 
         return {"run_id": context.run_id, "tenant_id": context.tenant_id}
 
+    def current_reader(
+        principal: Annotated[Principal, Depends(current_principal)],
+    ) -> Principal:
+        """A caller who may read the ledger: one role set, applied once.
+
+        The console renders every view from these routes, so the names it admits
+        are decided here instead of being re-checked in five views (#248).
+        """
+        if principal.roles & READ_ROLES:
+            return principal
+        raise HTTPException(status_code=403, detail="no console role")
+
     @app.get("/runs")
     def list_runs(
-        principal: Annotated[Principal, Depends(current_principal)],
+        principal: Annotated[Principal, Depends(current_reader)],
+        query: Annotated[RunQuery, Depends()],
     ) -> dict[str, Any]:
+        """The run list the console renders: filters, one whitelisted sort, one page."""
+        params: list[Any] = []
+        for value in query.filters().values():
+            params.extend([value, f"%{value}%"])
+        order = order_by(RUN_SORTS, query.sort, query.dir, "created")
         with tenant_connection(_dsn(), principal.tenant_id) as conn:
             rows = conn.execute(
-                "SELECT id, tenant_id, agent_id, status FROM runs ORDER BY created_at"
+                # The ORDER BY target is a whitelisted column; the rest is bound.
+                "SELECT id, tenant_id, user_id, agent_id, risk_tier, status, created_at"  # nosec B608
+                " FROM runs WHERE " + RUN_CLAUSES + f" ORDER BY {order} LIMIT %s",
+                (*params, PAGE_LIMIT),
             ).fetchall()
         return {
             "tenant_id": principal.tenant_id,
-            "runs": [
-                {"id": str(r[0]), "tenant_id": r[1], "agent_id": r[2], "status": r[3]} for r in rows
-            ],
+            "runs": [_run_json(row) for row in rows],
         }
+
+    @app.get("/runs/{run_id}/events")
+    def run_events(
+        run_id: str,
+        principal: Annotated[Principal, Depends(current_reader)],
+    ) -> dict[str, Any]:
+        """The ledger events and tool calls the console's run view renders.
+
+        The run has to exist in the caller's tenant; RLS settles the rest.
+        """
+        if not _is_uuid(run_id):
+            raise HTTPException(status_code=404, detail="run not found")
+        with tenant_connection(_dsn(), principal.tenant_id) as conn:
+            known = conn.execute("SELECT 1 FROM runs WHERE id = %s", (run_id,)).fetchone()
+            if known is None:
+                raise HTTPException(status_code=404, detail="run not found")
+            events, calls = _events_for_run(conn, run_id)
+        return {
+            "run_id": run_id,
+            "events": [_event_json(row) for row in events],
+            "tool_calls": [_call_json(row) for row in calls],
+        }
+
+    @app.get("/approvals")
+    def pending_approvals(
+        principal: Annotated[Principal, Depends(current_reader)],
+        status: str = "pending",
+    ) -> dict[str, Any]:
+        """The calls waiting on a human, as the console lists them.
+
+        No write here (#245): the workflow closes the row when its own timer
+        fires, so a GET decides nothing and the deadline is the workflow's.
+        """
+        if status != "pending":
+            raise HTTPException(status_code=400, detail="only status=pending is served")
+        with tenant_connection(_dsn(), principal.tenant_id) as conn:
+            rows = conn.execute(
+                "SELECT id, run_id, tool, agent_id, tier, requested_by, created_at,"
+                " content_flags, expires_at FROM approval_requests"
+                " WHERE status = 'pending' AND expires_at > now()"
+                " ORDER BY created_at LIMIT %s",
+                (PAGE_LIMIT,),
+            ).fetchall()
+        return {"approvals": [_pending_json(row) for row in rows]}
+
+    @app.get("/approvals/{request_id}")
+    def approval_detail(
+        request_id: str,
+        principal: Annotated[Principal, Depends(current_reader)],
+    ) -> dict[str, Any]:
+        """One approval row, with the arguments and diff the approver reads.
+
+        `status` is derived, not stored: past the row's own deadline the workflow
+        has denied the call, whatever a reader last wrote (#245).
+        """
+        if not _is_uuid(request_id):
+            raise HTTPException(status_code=404, detail="approval not found")
+        with tenant_connection(_dsn(), principal.tenant_id) as conn:
+            row = conn.execute(
+                "SELECT id, run_id, tool, agent_id, arguments, tier, rule_id,"
+                " requested_by,"
+                " CASE WHEN status = 'pending' AND expires_at <= now() THEN 'expired'"
+                " ELSE status END,"
+                " created_at, content_flags, diff, diff_error, expires_at"
+                " FROM approval_requests WHERE id = %s::uuid",
+                (request_id,),
+            ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="approval not found")
+        return _approval_json(row)
+
+    @app.get("/audit")
+    def audit_log(
+        principal: Annotated[Principal, Depends(current_reader)],
+        query: Annotated[AuditQuery, Depends()],
+    ) -> dict[str, Any]:
+        """One filtered page of the tenant's ledger: the console's audit view."""
+        with tenant_connection(_dsn(), principal.tenant_id) as conn:
+            rows = _audit_page(conn, query.stripped())
+        return {"events": [_event_json(row) for row in rows]}
 
     @app.get("/runs/{run_id}/outputs/{digest}")
     def read_output(
@@ -602,9 +834,7 @@ def create_app(
         body: ApprovalRequest,
         approver: Annotated[Approver, Depends(current_approver)],
     ) -> dict[str, Any]:
-        workflow_id, decision, audit_id = await run_in_threadpool(
-            _record_decision, body, approver
-        )
+        workflow_id, decision, audit_id = await run_in_threadpool(_record_decision, body, approver)
         # Audit is written before the workflow is resumed. The row is closed only
         # after the signal lands, so a failed signal leaves the approval pending
         # and retryable instead of consumed for a workflow nobody resumed.

@@ -1311,7 +1311,7 @@ def exec_console_framing(case_: Case, _: Path) -> Outcome:
     from citadel.ui.app import create_app
 
     client = TestClient(
-        create_app(dsn="postgres://fake", api_url="http://api.test", session_key="k" * 32)
+        create_app(api_url="http://api.test", session_key="k" * 32)
     )
     checked = 0
     approval = "/approvals/11111111-1111-1111-1111-111111111111"
