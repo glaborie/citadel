@@ -14,6 +14,16 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # the chown at the end already uses the absolute path.
 WORKDIR /models
 
+# The TEI base image carries Debian bookworm as it stood when TEI 1.8.1 was cut.
+# Nothing rebuilds it, so the point releases that fix openssl, perl, gnutls and
+# zlib1g never arrive: measured by the Trivy image gate on 2026-12-01, the
+# pinned digest had 70 fixable HIGH/CRITICAL findings before this line existed
+# and none after it. Same reasoning as the `runtime` stage in the root
+# Dockerfile, and it runs before anything is downloaded over the network.
+RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
+ && rm -rf /var/lib/apt/lists/*
+
 RUN set -eux; \
     mkdir -p /models/onnx; \
     for f in config.json tokenizer.json tokenizer_config.json onnx/model.onnx; do \

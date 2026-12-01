@@ -339,8 +339,13 @@ jobs:
           category: trivy-dockerfile
 
   # ────────────────────── Image layer scanning ────────────────────
+  # Every image the stack runs, not just `app` (#388). One job, not a matrix:
+  # `app` builds the runtime that operator, sandbox and fetcher copy layers on
+  # top of, so the builds after the first cost almost nothing in the local layer
+  # cache, and a matrix would land five SARIF uploads within the same few
+  # seconds - the failure #43 recorded for the SAST trio.
   trivy-image:
-    name: Supply Chain · Trivy (app image)
+    name: Supply Chain · Trivy (images)
     needs: [changes]
     if: needs.changes.outputs.deps == 'true'
     runs-on: ubuntu-24.04
@@ -351,15 +356,33 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # One build per run: `app` is the shared runtime plus the API entrypoint,
-      # so it carries what `operator`, `sandbox` and `fetcher` add to it. A
-      # per-target scan is a separate decision (#375).
-      - name: Build the app image
-        run: docker build --target app -t citadel-app:ci .
+      - name: Build every image Compose builds
+        id: build
+        run: |
+          set -euo pipefail
+          # `app` first: the other three targets are this runtime with layers
+          # copied on top, so one apt upgrade and one uv install is all the job
+          # pays for.
+          docker build --target app      -t citadel-app:ci      .
+          docker build --target operator -t citadel-operator:ci .
+          docker build --target sandbox  -t citadel-sandbox:ci  .
+          docker build --target fetcher  -t citadel-fetcher:ci  .
+          # The reranker is TEI with the model baked in: its own Dockerfile.
+          docker build -f docker/reranker.Dockerfile -t citadel-reranker:ci .
+      # One scan per image, `always()` on each: a finding in the app image must
+      # not hide what the operator's apt layer, the fetcher's extra dependencies
+      # or the reranker's base carry. Each image is scanned and uploaded before
+      # the job reports a failure.
+      #
       # ignore-unfixed: a base-image CVE with no published fix would fail every
       # run until the digest is bumped, which is not a gate anyone can pass.
       # HIGH and CRITICAL that *can* be fixed do fail.
-      - name: Scan the image
+      #
+      # A distinct `category` per image, because code scanning replaces the
+      # previous analysis for a category: one shared category would keep only
+      # the last upload.
+      - name: Scan the app image
+        if: always() && steps.build.outcome == 'success'
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
@@ -369,13 +392,85 @@ jobs:
           exit-code: "1"
           limit-severities-for-sarif: true
           format: sarif
-          output: trivy-image.sarif
-      - name: Upload Trivy image SARIF
-        if: always()
+          output: trivy-image-app.sarif
+      - name: Upload the app image SARIF
+        if: always() && steps.build.outcome == 'success'
         uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
         with:
-          sarif_file: trivy-image.sarif
-          category: trivy-image
+          sarif_file: trivy-image-app.sarif
+          category: trivy-image-app
+      - name: Scan the operator image
+        if: always() && steps.build.outcome == 'success'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: citadel-operator:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          limit-severities-for-sarif: true
+          format: sarif
+          output: trivy-image-operator.sarif
+      - name: Upload the operator image SARIF
+        if: always() && steps.build.outcome == 'success'
+        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        with:
+          sarif_file: trivy-image-operator.sarif
+          category: trivy-image-operator
+      - name: Scan the sandbox image
+        if: always() && steps.build.outcome == 'success'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: citadel-sandbox:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          limit-severities-for-sarif: true
+          format: sarif
+          output: trivy-image-sandbox.sarif
+      - name: Upload the sandbox image SARIF
+        if: always() && steps.build.outcome == 'success'
+        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        with:
+          sarif_file: trivy-image-sandbox.sarif
+          category: trivy-image-sandbox
+      - name: Scan the fetcher image
+        if: always() && steps.build.outcome == 'success'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: citadel-fetcher:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          limit-severities-for-sarif: true
+          format: sarif
+          output: trivy-image-fetcher.sarif
+      - name: Upload the fetcher image SARIF
+        if: always() && steps.build.outcome == 'success'
+        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        with:
+          sarif_file: trivy-image-fetcher.sarif
+          category: trivy-image-fetcher
+      - name: Scan the reranker image
+        if: always() && steps.build.outcome == 'success'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: citadel-reranker:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          limit-severities-for-sarif: true
+          format: sarif
+          output: trivy-image-reranker.sarif
+      - name: Upload the reranker image SARIF
+        if: always() && steps.build.outcome == 'success'
+        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        with:
+          sarif_file: trivy-image-reranker.sarif
+          category: trivy-image-reranker
           
   # ─────────────────────────── Gate ──────────────────────────────
   security-check:
