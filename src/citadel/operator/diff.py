@@ -72,6 +72,9 @@ def compare_argv(arguments: Mapping[str, Any]) -> list[str]:
 
 def review(arguments: Mapping[str, Any]) -> str:
     """The unified diff for the branch pair, bounded; raises `DiffUnavailable`."""
+    # shortcut: this is the change at proposal time. A force-push between the
+    # approval and /execute is not detected; bind the approved head SHA and
+    # verify it at execution when the two must be the same commit.
     command, completed = _compare(arguments)
     if completed.returncode != 0:
         # gh's stderr is not served: it is unexamined text from a third party
