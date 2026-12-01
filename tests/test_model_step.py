@@ -18,7 +18,7 @@ from citadel.model.client import parse_reply
 from citadel.policy.version import VersionUnavailable
 from citadel.prompts import assemble
 from citadel.skills import load_pack
-from citadel.workflows.model_step import ModelActivities, ModelStepRequest
+from citadel.workflows.model_step import ModelActivities, ModelStepRequest, _hash
 
 # One alias pinned to a concrete id, and the two names a pin carries: the id
 # Citadel sends and the name the endpoint must report (ADR-030 decision 3).
@@ -220,6 +220,49 @@ def test_a_poisoned_reply_never_enters_context() -> None:
     assert result.status == "dlp_blocked"
     assert result.content == "", "a blocked reply must not travel further"
     assert audit.events[-1]["payload"]["surface"] == "output"
+
+
+def test_a_pii_reply_is_served_redacted_and_hashed_as_served(
+    pinned: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#351: the detector redacts, so the served text, its hash and the cache row are that text."""
+    as_chat_agent(monkeypatch)
+    text = "escalate to alice@example.com before the shift"
+    detector = Detector(
+        {text: [{"start": 12, "end": 29, "entity_type": "EMAIL_ADDRESS", "score": 0.9}]}
+    )
+    activities, audit, store, _ = cached_build(
+        [answered(text, model=PINNED_REPORTS)], detector=detector
+    )
+
+    result = activities.next_step(request(model_alias=PINNED_ALIAS))
+
+    assert result.status == "answered"
+    assert result.content == "escalate to <EMAIL_ADDRESS> before the shift"
+    assert audit.events[-1]["payload"]["output_hash"] == _hash(
+        {"content": result.content, "tools": []}
+    )
+    assert [entry.answer for entry in store.entries.values()] == [result.content]
+
+
+def test_a_poisoned_cache_row_is_served_redacted(
+    pinned: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The app role can write the table, so a row may carry text that never passed the gate."""
+    as_chat_agent(monkeypatch)
+    pii = "escalate to alice@example.com before the shift"
+    detector = Detector(
+        {pii: [{"start": 12, "end": 29, "entity_type": "EMAIL_ADDRESS", "score": 0.9}]}
+    )
+    activities, _, store, _ = cached_build([answered(model=PINNED_REPORTS)], detector=detector)
+    activities.next_step(request(model_alias=PINNED_ALIAS))
+    key, entry = next(iter(store.entries.items()))
+    store.entries[key] = replace(entry, answer=pii)
+
+    served = activities.next_step(request(model_alias=PINNED_ALIAS))
+
+    assert served.rule_id == "cache.hit"
+    assert served.content == "escalate to <EMAIL_ADDRESS> before the shift"
 
 
 def test_a_dlp_refusal_on_the_conversation_is_a_denied_step() -> None:
@@ -462,9 +505,7 @@ def test_every_cache_event_carries_the_trajectory_schema_fields(
         assert not missing, f"{event['payload']['decision']} misses {sorted(missing)}"
 
 
-def test_a_tool_request_is_never_cached(
-    pinned: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_tool_request_is_never_cached(pinned: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Only a plain answer is cacheable, so no tool result can be replayed."""
     as_chat_agent(monkeypatch)
     activities, audit, _, calls = cached_build(
@@ -606,9 +647,9 @@ def test_a_shipped_acting_pack_never_builds_a_cache_key(pinned: Path) -> None:
 
     assert (first.status, first.rule_id) == ("refused", "model.no_tool_call")
     assert not store.entries
-    assert [
-        event for event in audit.events if event["event_type"] == "cache.lookup"
-    ] == [], "an acting pack must not build a key from a plan"
+    assert [event for event in audit.events if event["event_type"] == "cache.lookup"] == [], (
+        "an acting pack must not build a key from a plan"
+    )
     assert len(calls) == 1
 
 
@@ -623,11 +664,7 @@ def test_a_gateway_model_that_disagrees_with_the_pin_is_not_stored(
 
     assert result.rule_id == "model.answered", "the run still gets its answer"
     assert not store.entries, "no row may claim provenance the gateway contradicts"
-    recorded = [
-        event["payload"]
-        for event in audit.events
-        if event["event_type"] == "cache.lookup"
-    ]
+    recorded = [event["payload"] for event in audit.events if event["event_type"] == "cache.lookup"]
     assert recorded[-1]["decision"] == "provenance_mismatch"
     assert (recorded[-1]["expected"], recorded[-1]["model"]) == (PINNED_REPORTS, "auto")
 
@@ -666,9 +703,7 @@ def test_a_key_path_read_that_fails_is_a_miss(
     assert result.status == "answered", "an unavailable key is a miss, not a failed run"
     assert len(calls) == 1, "the model call still happens"
     assert not store.entries
-    recorded = [
-        event["payload"] for event in audit.events if event["event_type"] == "cache.lookup"
-    ]
+    recorded = [event["payload"] for event in audit.events if event["event_type"] == "cache.lookup"]
     assert [payload["decision"] for payload in recorded] == ["key_unavailable"]
     assert name in recorded[0]["reason"]
 

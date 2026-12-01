@@ -13,7 +13,7 @@ import hashlib
 import json
 import os
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from temporalio import activity
@@ -176,13 +176,19 @@ class ModelActivities:
         self._analyzer = analyzer
         self._cache = cache
 
-    def _gate(self, text: str, *, surface: str) -> dict[str, Any] | None:
-        """Returns the refusal report, or None when the text may proceed."""
+    def _gate(self, text: str, *, surface: str) -> tuple[str, dict[str, Any] | None]:
+        """Returns the text to serve and the refusal report, None when it may proceed.
+
+        `dlp.gate` redacts on the way through (#351): its first element is the
+        only form of the text a caller may serve, record or cache.
+        """
         try:
-            _, report = dlp.gate(text, surface=surface, analyzer_url=DLP_URL, opener=self._analyzer)
+            safe, report = dlp.gate(
+                text, surface=surface, analyzer_url=DLP_URL, opener=self._analyzer
+            )
         except dlp.DlpBlocked as exc:
-            return dict(exc.report)
-        return None
+            return "", dict(exc.report)
+        return safe, None
 
     def _record(self, request: ModelStepRequest, payload: dict[str, Any]) -> Any:
         # The trajectory schema requires the provenance fields on every
@@ -293,14 +299,14 @@ class ModelActivities:
     ) -> ModelStepResult:
         # Re-gate on serve: the entry passed when it was stored, but the table is
         # writable by the app role, so a poisoned row must not skip the detector.
-        blocked = self._gate(hit.answer, surface="output")
+        safe, blocked = self._gate(hit.answer, surface="output")
         if blocked is not None:
             return self._refuse_cached(request, blocked, prompt)
         return ModelStepResult(
             status="answered",
             rule_id="cache.hit",
             detail=f"{hit.match} hit score={hit.score:.3f}",
-            content=hit.answer,
+            content=safe,
             prompt_digest=prompt.digest,
             prompt_pack=prompt.pack_id,
             # A hit spent nothing, and that is known: `Usage.zero()` semantics,
@@ -353,7 +359,7 @@ class ModelActivities:
                 detail=f"run names {request.pack_version}, disk has {prompt.pack_id}",
             )
 
-        blocked = self._gate(request.task, surface="input")
+        _, blocked = self._gate(request.task, surface="input")
         if blocked is not None:
             self._record(request, {"status": "dlp_blocked", "surface": "input", **blocked})
             return ModelStepResult(
@@ -419,7 +425,7 @@ class ModelActivities:
                 model=reply.model,
             )
             cache_key = None
-        blocked = self._gate(reply.content, surface="output")
+        safe, blocked = self._gate(reply.content, surface="output")
         if blocked is not None:
             self._record(
                 request,
@@ -440,6 +446,9 @@ class ModelActivities:
                 prompt_pack=prompt.pack_id,
             )
 
+        # The gate redacts in place (#351): what is served, hashed and cached below
+        # must be the safe form, never the string the gateway returned.
+        reply = replace(reply, content=safe)
         tool = reply.tools[0] if reply.tools else None
         # An upstream that does not translate the pack's tools answers in prose
         # with its native markup. Treating that as an answer ends the run having
