@@ -8,6 +8,10 @@ __pycache__/
 *.py[cod]
 .venv/
 .pytest_cache/
+# pytest-cov output; CI writes coverage.xml and uploads it to Codecov
+.coverage
+.coverage.*
+coverage.xml
 .mypy_cache/
 .ruff_cache/
 dist/
@@ -37,3 +41,4 @@ secrets/*
 mlflow.db
 .cybedefend/config.json
 .windsurfrules
+.cybedefend/

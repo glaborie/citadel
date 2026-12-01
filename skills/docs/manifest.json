@@ -1,0 +1,11 @@
+{
+  "agent": "docs",
+  "pack": "docs-1.0.0",
+  "version": "1.0.0",
+  "requires_tool": false,
+  "files": {
+    "SKILL.md": "sha256:2915acddd507b041db592d6411f222b011657ebd5d2bcdbd2299745e3864cba7",
+    "references/answering.md": "sha256:d24905e599c10f8990a6b412312c591fbcb83496191080e298ae5f6b2f38ae03",
+    "references/no-evidence.md": "sha256:4330a3b0e8ccdd2d102f08074276e06d8082ff06f3d8effffe42427b5f16d043"
+  }
+}

@@ -27,7 +27,8 @@ from citadel import __version__, dlp, metrics, telemetry, tool_outputs
 from citadel.approval_requests import close_request
 from citadel.audit import AuditLedger
 from citadel.db import tenant_connection
-from citadel.env import secret
+from citadel.entitlements import Entitlements
+from citadel.env import schema_endpoints, secret
 from citadel.hashing import arguments_hash
 from citadel.identity import (
     IdentityError,
@@ -41,12 +42,14 @@ from citadel.limits import MAX_REASON_CHARS, BoundedArguments
 from citadel.policy import (
     ApprovalAuthorization,
     AuthorizationRequest,
+    PolicyError,
     RelationChecker,
     authorize,
     authorize_approval,
 )
 from citadel.policy.openfga import build_checker
 from citadel.ratelimit import RunBudget, approvals_per_minute, runs_per_minute
+from citadel.retrieval.errors import QueryRefused
 from citadel.runs import PostgresRunStore
 from citadel.skills import SkillPack, SkillPackError, SkillPackMissing, load_pack
 from citadel.workflows.orchestrator import RunWorkflow
@@ -65,15 +68,6 @@ EXECUTION_MARGIN_SECONDS: Final = 120
 
 def run_token_ttl() -> int:
     return max(DEFAULT_TTL_SECONDS, APPROVAL_TTL + EXECUTION_MARGIN_SECONDS)
-
-# Values that turn CITADEL_EXPOSE_API_DOCS on. Unset, empty or anything else is
-# off: a typo must not publish the schema, and these paths are served before
-# any auth exists to answer for them.
-_EXPOSE_DOCS_TRUTHY = frozenset({"1", "true", "yes", "on"})
-
-
-def _expose_api_docs() -> bool:
-    return os.environ.get("CITADEL_EXPOSE_API_DOCS", "").strip().lower() in _EXPOSE_DOCS_TRUTHY
 
 
 class AuthorizeRequest(BaseModel):
@@ -170,6 +164,21 @@ def _verifier_from_env() -> KeycloakVerifier:
     return KeycloakVerifier(issuer=issuer, audience=audience, keys=keys)
 
 
+def _entitlements(checker: RelationChecker, principal: Principal) -> list[str]:
+    """The run's frozen ACL tags: the tenant plus every document it may read.
+
+    One value, two consumers (ADR-030): the retrieval filter and the cache
+    partition. A failed read refuses the run rather than narrowing it silently.
+    """
+    try:
+        documents = checker.readable_documents(user=principal.user_id)
+        return list(Entitlements.for_tenant(principal.tenant_id, documents=documents).tags)
+    except (PolicyError, QueryRefused) as exc:
+        raise HTTPException(
+            status_code=503, detail=f"entitlements could not be resolved: {exc}"
+        ) from exc
+
+
 def create_app(
     *,
     verifier: KeycloakVerifier | None = None,
@@ -179,19 +188,15 @@ def create_app(
     budget: RunBudget | None = None,
 ) -> FastAPI:
     # The schema is a complete map of the attack surface, so it is served only
-    # when an environment opts in (#220). Redoc is never served; /docs and
-    # /openapi.json ride the same flag. Read per app, not at import, so tests
-    # can toggle it by rebuilding the app.
-    expose_docs = _expose_api_docs()
+    # when an environment opts in (#220, #233). Read per app, not at import, so
+    # tests can toggle it by rebuilding the app.
     # One budget per app, so a rebuilt app in a test starts from a full bucket.
     run_budget = budget if budget is not None else RunBudget(runs_per_minute())
     decision_budget = RunBudget(approvals_per_minute())
     app = FastAPI(
         title="Citadel API",
         version=__version__,
-        docs_url="/docs" if expose_docs else None,
-        redoc_url=None,
-        openapi_url="/openapi.json" if expose_docs else None,
+        **schema_endpoints(opt_in=True),
     )
     # The trace's free-text fields export only through the DLP gate: even with the
     # explicit CITADEL_TRACE_CONTENT=full opt-in, a refused field ships as its hash.
@@ -357,6 +362,9 @@ def create_app(
                     f" agent {body.agent_id!r} runs {pack.name!r}"
                 ),
             )
+        # Resolved before anything is claimed: a policy read that fails refuses
+        # the run with no row behind it.
+        entitlements = _entitlements(_checker(), principal) if body.task else []
         run_id = str(uuid.uuid4())
         token, context = mint_run_token(
             principal,
@@ -430,7 +438,7 @@ def create_app(
                         task=body.task,
                         model_alias=body.model_alias,
                         prompt_pack_version=body.prompt_pack_version,
-                        entitlements=sorted(principal.roles),
+                        entitlements=entitlements,
                         run_token=token,
                     )
                 )

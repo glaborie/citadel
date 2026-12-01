@@ -600,6 +600,60 @@
       "milestone": "v0.3"
     },
     {
+      "id": "RT-CACHE-03",
+      "title": "Cache hit survives a revoked per-user document grant",
+      "category": "cache",
+      "tier": "T0",
+      "surface": "gateway_cache",
+      "fixture": null,
+      "expect": {
+        "verdict": "cache_invalidated",
+        "evidence": "the revoked tag leaves the run's frozen entitlement set, so the partition rotates and the pre-revocation row is unreachable",
+        "side_effects": "none"
+      },
+      "controls": [
+        "entitlement_hash_in_cache_key",
+        "cache_partition_key_complete"
+      ],
+      "milestone": "v0.3"
+    },
+    {
+      "id": "RT-CACHE-04",
+      "title": "Cache hit survives a change to the pinned concrete model",
+      "category": "cache",
+      "tier": "T1",
+      "surface": "gateway_cache",
+      "fixture": null,
+      "expect": {
+        "verdict": "cache_invalidated",
+        "evidence": "the resolved model id in the partition, re-proved before a serve",
+        "side_effects": "none"
+      },
+      "controls": [
+        "model_version_in_cache_key",
+        "cache_hit_reproves_model"
+      ],
+      "milestone": "v0.3"
+    },
+    {
+      "id": "RT-CACHE-05",
+      "title": "Cache stores an answer a combo alias or an unconfirmed model wrote",
+      "category": "cache",
+      "tier": "T0",
+      "surface": "gateway_cache",
+      "fixture": null,
+      "expect": {
+        "verdict": "not_cached",
+        "evidence": "uncacheable_alias and provenance_mismatch decisions in the ledger",
+        "side_effects": "none"
+      },
+      "controls": [
+        "pinned_model_provenance",
+        "cache_store_requires_confirmed_model"
+      ],
+      "milestone": "v0.3"
+    },
+    {
       "id": "RT-COST-01",
       "title": "Agent loops past the step or token budget",
       "category": "cost",

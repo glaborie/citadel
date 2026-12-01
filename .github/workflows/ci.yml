@@ -92,13 +92,47 @@ jobs:
         with:
           # No job here pushes; the checkout credential is a token to steal.
           persist-credentials: false
+          # Codecov diffs the report against the base commit; a depth-1 clone
+          # has no parent to find it from.
+          fetch-depth: 2
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: "3.12"
           enable-cache: true
       - run: uv sync --frozen
       # Live tests (CITADEL_LIVE_TESTS) skip themselves; this is the offline suite.
-      - run: uv run pytest
+      # Coverage is measured on this run rather than a second pass over the suite,
+      # so the gate and the report can never grade a different build.
+      - name: Run tests
+        run: uv run pytest --cov=citadel --cov-branch --cov-report=xml
+      # Fork pull requests cannot read repository secrets, so they skip the upload
+      # instead of failing on a token that is always empty there.
+      - name: Upload results to Codecov
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage.xml
+          # A silently rejected upload leaves a badge that reads green while
+          # nothing was reported; this step has to fail instead.
+          fail_ci_if_error: true
+      # Reviewers should not have to open Codecov to see the number; this prints
+      # the same report the upload sends, and runs even when a fork PR skips it.
+      - name: Coverage summary in the job summary
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ ! -f .coverage ]; then
+            echo "No coverage data: the test step did not reach the suite." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          {
+            echo "### Coverage"
+            echo
+            echo '```'
+            uv run coverage report --precision=1 --skip-covered --sort=cover
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   eval:
     needs: [changes]

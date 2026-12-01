@@ -79,6 +79,9 @@ class _Checker:
     def can_approve(self, *, agent: str, obj: str) -> bool:
         return self.allowed
 
+    def readable_documents(self, *, user: str) -> list[str]:
+        return []
+
 
 class _Runs:
     def exists(self, *, tenant_id: str, run_id: str) -> bool:

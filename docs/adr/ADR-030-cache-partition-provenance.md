@@ -1,7 +1,8 @@
 # ADR-030: Cache partitions key on resolved provenance
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-11-30
+**Last modified:** 2026-11-30
 **Amends:** ADR-018 (decisions 1 and 2)
 **Issue:** #246
 
@@ -133,6 +134,109 @@ design has to live with it instead of assuming around it.
    pre-change row can match a post-change key even where components coincide.
    Old rows become unreachable and expire by TTL; no backfill is needed.
 
+### Amendment 2026-11-30 (phase 2) — the pin records the name the endpoint reports
+
+Decision 3 said `reply.model` must equal the pinned id. Measured on the running
+stack during implementation, that is only true of the *reported* name: a request
+for `openrouter/inclusionai/lingsante-3.1-air-vl` answers
+`body.model: inclusionai/lingsante-3.1-air-vl` with `strategy=single`. Comparing
+the reply to the request id would therefore make every pinned call uncacheable.
+The pin now records both strings per alias — `request` (what Citadel sends) and
+`reports` (what must come back) — and the post-call check compares `reply.model`
+to `reports`. A pin whose `reports` is `auto` is refused, because that is the
+combo marker and names no member.
+
+Decision 6's partition bump is taken again for this phase (`v: 3`): phase 1 keyed
+the model component on the alias, phase 2 keys it on the resolved id, so no `v: 2`
+row may match a key built now. A hit also re-proves
+`answer_model == model_version` inside its own partition, for exact and semantic
+lookups alike.
+
+### Amendment 2026-11-30 (phase 3) — the enforcing model id, read or a miss
+
+Decision 4's model-id component lands here. The worker reads the enforcing id
+from the same authenticated surface `citadel.policy.drift` uses (`GET /stores`,
+then `/stores/{id}/authorization-models?page_size=1`) and holds it for
+`AUTHZ_MODEL_TTL_SECONDS = 60`. A schema swap therefore rotates partitions
+within a minute; until then a key may name the model that was enforcing when it
+was built. That window exists for staleness, not cost: on the local stack
+(2026-11-30) the store list took 4-8 ms warm (78 ms on the first call) and the
+model read 5-8 ms, against a 2 s timeout, so the read fits the run budget. The
+reader itself, run inside `worker-docker` against the live store, took 28.6 ms
+for the first read and 0.01 ms inside the window.
+
+`CacheKey.authorization_model_id` is required and `partition()` moves to
+`v: 4`; no `v: 3` row can match a key built now. Every read on the key path -
+`policy_version`, `tool_context_version`, `authorization_model_id`, the run's
+`Entitlements` and any `CacheUnavailable` - maps to a miss, recorded as
+`cache.lookup decision=key_unavailable` with a bounded reason. An unavailable
+key path never fails the activity: the model call proceeds with the cache off.
+
+### Amendment 2026-12-01 (phase 5) — the document relation ships
+
+Decision 2's seam now reads the policy store. `policy/model.fga` adds
+`type document` with `tenant`, `reader` and `can_read: reader or member from
+tenant`; `make policy-bootstrap` derives one `document:<uri>` object per corpus
+file from the same walk `retrieval/ingest.py` uses, so the object name and the
+`doc:` tag on every chunk are the same string by construction. `POST /runs`
+calls `ListObjects(user, can_read, document)` before it writes anything, and the
+URIs come back as `doc:` tags beside the tenant tag in the run's frozen set. A
+read that fails refuses the run with 503 and leaves no row (#358).
+
+Two limits, stated rather than implied:
+
+- `document_tuples()` walks the **filesystem** corpus only. A deployment that
+  ingests `CITADEL_INGEST_REPOS` GitHub sources has no tuple for those URIs, so
+  those chunks are outside every subject's set until an operator grants them.
+  That narrows a partition, never widens one.
+- Every set keeps the tenant tag, so retrieval behaviour is unchanged: every
+  chunk in a tenant's collection carries it. What the document tags add is the
+  rotation — two people with equal roles and different grants now key different
+  cache rows (RT-CACHE-03).
+
+Measured on the running stack (2026-12-01): `ListObjects` answers in 4.3-6.4 ms
+warm (18.4 ms on the first call), and a whole `_entitlements` call — checker
+construction included — is 26-29 ms steady state (700 ms on the first call in a
+fresh process, which is SDK client warm-up). No per-user tag cache is needed.
+
+Two validation facts came from the store rather than from the edge-case table:
+
+- Object ids may not contain `:` or `@`. `document:fs:runbooks/x.md` is refused
+  with `invalid 'object' field format`, so the id is the URI base64url-encoded
+  (`citadel.policy.documents`) and the tag stays `doc:<uri>`.
+- `ListObjects.user` must be an object (`user:<sub>`), not a bare subject; the
+  bare form is refused with `invalid 'user' value`.
+
+Also resolved: verification item 4 below, measured on the running stack.
+
+### Amendment 2026-11-30 (phase 4) — a tool-less pack gives the cache a caller
+
+Phases 1-3 were implemented and tested but unreachable in a shipped deployment:
+every pack the repository shipped set `requires_tool: true`, so
+`_cache_key_for_call` refused a first-step answer and no run ever built a key
+(measured 2026-11-30 on run `b90a4adc-e058-4957-8c9f-fa9cdb200e1c`, #343).
+
+`skills/docs` (`docs-1.0.0`) is now the deployment's documentation specialist: it
+answers from the evidence the orchestrator retrieves and declares
+`requires_tool: false`. Its first reply is an answer, so the cache has a live
+caller as soon as an operator pins a concrete model id (decision 3).
+
+What did not change:
+
+- The acting rule stands. `docker`, `github` and `researcher` still declare
+  `requires_tool: true`, so a first-step plan is still refused as
+  `model.no_tool_call` and still builds no key.
+- The pack grants nothing. It carries no tool manifest and names no catalog
+  tool, and a tool request from it is denied by the orchestrator as
+  `delegation.unknown_agent`: the docs agent has no specialist worker, so there
+  is nowhere to delegate to. Fail-closed, as before.
+- The combo default still caches nothing (#338); pinning a concrete id remains
+  the operator's choice, with failover moving to them.
+
+Consequence to state plainly: the cache's live caller is the documentation
+specialist, not every run. That is the v0.3 exit-review reading, not a claim that
+the stock deployment caches answers.
+
 ## Consequences
 
 - **Pros**: the cache partition and the retrieval filter are the same fact, so a
@@ -144,7 +248,12 @@ design has to live with it instead of assuming around it.
   `auto/best-fast`, a combo, so until an operator pins a concrete id (accepting
   that failover moves to them) the cache is off. That is the honest reading of a
   gateway that reports `model: "auto"`, and it must appear in the v0.3 exit
-  review (#338) rather than being discovered as a missing optimisation. Also: one
+  review (#338) rather than being discovered as a missing optimisation. A second,
+  independent reason survived pinning: every shipped pack set
+  `requires_tool: true`, so a first-step answer was never cacheable even with a
+  concrete id (measured 2026-11-30, #343). Phase 4 ships one pack that answers
+  without a tool call, so the cache has a caller where an operator pins an id.
+  Also: one
   OpenFGA resolution per submitted run; the pin needs a liveness check because a
   pinned id can be withdrawn upstream; tenant-wide rotation after a grant change
   trades hit rate for safety.
@@ -197,7 +306,15 @@ design has to live with it instead of assuming around it.
    `x-omniroute-fallback-attempts` header named in
    `docs/implementation-notes/v0.1-verification.md` is absent in 3.8.54, so the
    attempt count is not observable either.
-3. Can the OpenFGA SDK read the enforcing authorization model id within the run
-   budget, or does the worker cache it with a stated staleness window?
-4. Can the OpenFGA SDK enumerate a subject's `can_read` document tuples within
-   the run budget, or does the resolved tag set need caching per user?
+3. **Resolved (phase 3).** The worker reads the enforcing model id over the
+   authenticated HTTP surface in 5-8 ms (store list 4-8 ms warm, 78 ms cold)
+   and holds it for 60 s, so the staleness window is stated rather than hidden.
+   See the phase 3 amendment.
+4. **Resolved (phase 5).** Yes: 4.3-6.4 ms warm for `ListObjects`, 26-29 ms for
+   the whole resolution including the checker, so the set is resolved per run
+   with no per-user cache. See the phase 5 amendment.
+5. **Resolved (phase 2).** The pin has to record the name the endpoint reports,
+   not the id it was asked for: `openrouter/inclusionai/lingsante-3.1-air-vl`
+   answers `inclusionai/lingsante-3.1-air-vl` with `strategy=single` (measured
+   2026-11-30). See the amendment above for the two-string pin and the `v: 3`
+   partition.

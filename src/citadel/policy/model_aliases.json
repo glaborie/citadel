@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "comment": "Pinned alias -> concrete model map for the answer cache (ADR-030 decision 3). 'request' is the id Citadel sends to OmniRoute and 'reports' is the model name the endpoint must report back; they differ for a concrete provider id, which answers with the upstream's own name (measured 2026-11-30: openrouter/inclusionai/lingsante-3.1-air-vl answers inclusionai/lingsante-3.1-air-vl). An alias that is absent, mapped to null or malformed is uncacheable: the run proceeds through OmniRoute exactly as today and nothing is stored. The auto/* ids are combos, they report 'auto' whatever member answered, so they cannot be pinned. Pin an alias only after checking that its concrete id answers, because failover then belongs to the operator (#338). CITADEL_MODEL_ALIASES overrides this path.",
+  "aliases": {
+    "auto/best-fast": null,
+    "openrouter/auto": null
+  }
+}

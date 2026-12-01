@@ -333,6 +333,9 @@ class _ApprovalChecker:
         self.agents.append((agent, obj))
         return self.allowed
 
+    def readable_documents(self, *, user: str) -> list[str]:
+        return []
+
 
 @pytest.fixture
 def agent_env(

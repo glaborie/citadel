@@ -20,16 +20,21 @@ from temporalio import activity
 
 from citadel import dlp, metrics
 from citadel.audit import AuditLedger
-from citadel.cache import AnswerCache, CacheHit, CacheKey, entitlement_hash
+from citadel.cache import AnswerCache, CacheHit, CacheKey, CacheUnavailable
+from citadel.entitlements import Entitlements
 from citadel.env import optional_secret
 from citadel.model import ModelUnavailable, OmniRouteClient, contains_tool_markup
 from citadel.policy.version import (
+    PinnedModel,
     VersionUnavailable,
+    authorization_model_id,
+    pinned_model,
     policy_version,
     tool_context_version,
 )
 from citadel.prompts import Prompt, assemble
 from citadel.research.labels import UNTRUSTED
+from citadel.retrieval.errors import QueryRefused
 from citadel.telemetry import record_span
 
 DLP_URL = os.environ.get("CITADEL_DLP_URL", "http://presidio:3000")
@@ -45,6 +50,58 @@ def _client(alias: str) -> OmniRouteClient:
         analyzer_url=DLP_URL,
         alias=alias,
     )
+
+
+def _alias(request: ModelStepRequest) -> str:
+    return request.model_alias or DEFAULT_ALIAS
+
+
+def _cache_key(request: ModelStepRequest, prompt: Prompt, pin: PinnedModel) -> CacheKey:
+    """One key from one set of run facts, named by the model the pin expects.
+
+    The key never names the alias: a partition built from `auto/best-fast` could
+    be shared by every model the router might choose (ADR-030 decision 3).
+    """
+    # The same rule the retrieval activity applies, so the filter and the
+    # partition describe one entitlement set.
+    entitlements = Entitlements.for_run(request.entitlements, request.tenant_id)
+    return CacheKey(
+        tenant_id=request.tenant_id,
+        entitlement_hash=entitlements.filter_set_hash,
+        agent_id=request.agent_id,
+        prompt_pack_version=prompt.pack_id,
+        model_version=pin.reports,
+        model_alias=pin.alias,
+        tool_context_version=tool_context_version(),
+        policy_version=policy_version(),
+        authorization_model_id=authorization_model_id(),
+    )
+
+
+def _key_miss(pin: PinnedModel, prompt_digest: str, exc: Exception) -> dict[str, Any]:
+    """What a key-path read failure records: bounded, no credential, no text."""
+    return {
+        "alias": pin.alias,
+        "prompt_digest": prompt_digest,
+        "reason": f"{type(exc).__name__}: {exc}"[:200],
+    }
+
+
+def _cache_payload(
+    request: ModelStepRequest, decision: str, facts: dict[str, Any]
+) -> dict[str, Any]:
+    """The complete `cache.lookup` payload, with the schema's fields defaulted."""
+    return {
+        "run_id": request.run_id,
+        "decision": decision,
+        "alias": _alias(request),
+        "model": "",
+        "expected": "",
+        "partition_key": "",
+        "prompt_digest": "",
+        "score": 0.0,
+        **facts,
+    }
 
 
 def _cache_metric(decision: str) -> None:
@@ -132,7 +189,7 @@ class ModelActivities:
         # `model.call`, refusals included: a run that spent nothing still has to
         # say which prompt was attempted. Call sites override what they know.
         body: dict[str, Any] = {
-            "alias": request.model_alias or DEFAULT_ALIAS,
+            "alias": _alias(request),
             "provider": "omniroute",
             "tokens": 0,
             "cost": None,
@@ -155,36 +212,45 @@ class ModelActivities:
         self._record(request, {"status": status, "rule_id": rule_id, "detail": detail[:200]})
         return ModelStepResult(status=status, rule_id=rule_id, detail=detail)
 
-    def _cache_key(self, request: ModelStepRequest, prompt: Prompt, alias: str) -> CacheKey | None:
-        """No cache, or no trustworthy version, means no lookup: never a hit.
+    def _cache_key_for_call(
+        self,
+        request: ModelStepRequest,
+        prompt: Prompt,
+        pin: PinnedModel | None,
+        *,
+        prompt_digest: str,
+    ) -> CacheKey | None:
+        """The key, or None with the reason recorded.
 
-        An acting pack gets no key at all: only a first-step answer is cacheable,
-        and such an answer has no tool observation behind it, so serving one would
-        report a plan as a result - including rows stored before this rule existed.
+        Only a first-step answer may be cached; an uncacheable alias is recorded.
         """
-        if self._cache is None or prompt.requires_tool:
+        if request.history or self._cache is None or prompt.requires_tool:
+            return None
+        if pin is None:
+            self._record_cache(
+                request, "uncacheable_alias", alias=_alias(request), prompt_digest=prompt_digest
+            )
             return None
         try:
-            return CacheKey(
-                tenant_id=request.tenant_id,
-                entitlement_hash=entitlement_hash(request.entitlements),
-                agent_id=request.agent_id,
-                prompt_pack_version=prompt.pack_id,
-                model=alias,
-                tool_context_version=tool_context_version(),
-                policy_version=policy_version(),
-            )
-        except (OSError, ValueError, VersionUnavailable):
+            return _cache_key(request, prompt, pin)
+        except (CacheUnavailable, OSError, QueryRefused, ValueError, VersionUnavailable) as exc:
+            # A key that cannot be built is a miss, never a failed step.
+            self._record_cache(request, "key_unavailable", **_key_miss(pin, prompt_digest, exc))
             return None
 
-    def _record_cache(self, request: ModelStepRequest, payload: dict[str, Any]) -> None:
-        _cache_metric(str(payload.get("decision", "other")))
+    def _record_cache(self, request: ModelStepRequest, decision: str, **facts: Any) -> None:
+        """Every cache event carries the trajectory schema's fields, defaults included.
+
+        Without the defaults a miss is complete in the ledger but incomplete to the
+        exporter, which then refuses the whole sampled run.
+        """
+        _cache_metric(decision)
         self._audit.append(
             tenant_id=request.tenant_id,
             event_type="cache.lookup",
             actor_type="agent",
             actor_id=request.agent_id,
-            payload={"run_id": request.run_id, **payload},
+            payload=_cache_payload(request, decision, facts),
         )
 
     def _cached(
@@ -201,13 +267,11 @@ class ModelActivities:
         if hit is None:
             self._record_cache(
                 request,
-                {
-                    "decision": "miss",
-                    "partition_key": cache_key.partition(),
-                    "prompt_digest": prompt_digest,
-                    "score": 0.0,
-                    "model": "",
-                },
+                "miss",
+                partition_key=cache_key.partition(),
+                prompt_digest=prompt_digest,
+                score=0.0,
+                model="",
             )
             return None
         self._record_hit(request, hit)
@@ -216,13 +280,12 @@ class ModelActivities:
     def _record_hit(self, request: ModelStepRequest, hit: CacheHit) -> None:
         self._record_cache(
             request,
-            {
-                "decision": hit.match,
-                "partition_key": hit.partition_key,
-                "prompt_digest": hit.prompt_digest,
-                "score": round(hit.score, 6),
-                "model": hit.model,
-            },
+            hit.match,
+            alias=hit.model_alias,
+            partition_key=hit.partition_key,
+            prompt_digest=hit.prompt_digest,
+            score=round(hit.score, 6),
+            model=hit.model,
         )
 
     def _from_cache(
@@ -262,19 +325,11 @@ class ModelActivities:
         )
 
     def _store_cache(
-        self,
-        cache_key: CacheKey | None,
-        *,
-        prompt_digest: str,
-        task: str,
-        answer: str,
-        model: str,
+        self, cache_key: CacheKey | None, *, prompt_digest: str, task: str, answer: str
     ) -> None:
         if cache_key is None or self._cache is None:
             return
-        self._cache.store(
-            cache_key, prompt_digest=prompt_digest, task=task, answer=answer, model=model
-        )
+        self._cache.store(cache_key, prompt_digest=prompt_digest, task=task, answer=answer)
 
     @activity.defn
     def next_step(self, request: ModelStepRequest) -> ModelStepResult:
@@ -309,17 +364,20 @@ class ModelActivities:
                 prompt_pack=prompt.pack_id,
             )
 
-        alias = request.model_alias or DEFAULT_ALIAS
+        alias = _alias(request)
+        # The pin decides whether this call may be cached and which concrete id
+        # it sends; an alias on its own names no model the gateway will confirm.
+        pin = pinned_model(alias)
         messages = _messages(request, prompt.system)
         prompt_digest = _hash(messages)
-        # Only the first step is cacheable: with no history the answer cannot
-        # contain a tool result, so no T1/T2 effect can be replayed from here.
-        cache_key = self._cache_key(request, prompt, alias) if not request.history else None
+        cache_key = self._cache_key_for_call(request, prompt, pin, prompt_digest=prompt_digest)
         if cache_key is not None:
             cached = self._cached(request, prompt, prompt_digest, cache_key)
             if cached is not None:
                 return cached
-        client = self._client_factory(alias)
+        # A pinned alias sends the concrete id, not the alias: a call that sends
+        # `auto/best-fast` can never prove which model wrote the text.
+        client = self._client_factory(pin.request if pin is not None else alias)
         try:
             reply = client.complete(messages=messages, tools=prompt.tools)
         except dlp.DlpBlocked as exc:
@@ -348,6 +406,19 @@ class ModelActivities:
             )
 
         _model_metric("ok", reply.usage)
+        if pin is not None and reply.model != pin.reports:
+            # The pin is authority and the gateway is evidence. A disagreement is
+            # still answered to this run, but no row may claim its provenance.
+            self._record_cache(
+                request,
+                "provenance_mismatch",
+                alias=alias,
+                expected=pin.reports,
+                partition_key=cache_key.partition() if cache_key is not None else "",
+                prompt_digest=prompt_digest,
+                model=reply.model,
+            )
+            cache_key = None
         blocked = self._gate(reply.content, surface="output")
         if blocked is not None:
             self._record(
@@ -425,7 +496,6 @@ class ModelActivities:
                 prompt_digest=prompt_digest,
                 task=request.task,
                 answer=reply.content,
-                model=reply.model or alias,
             )
         record_span(
             "model.call",

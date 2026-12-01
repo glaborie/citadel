@@ -29,7 +29,8 @@ from citadel.retrieval import ingest
 from citadel.retrieval.activities import RetrievalActivities
 from citadel.workflows.model_step import ModelStepRequest, ModelStepResult
 from citadel.workflows.orchestrator import RunWorkflow
-from citadel.workflows.types import RunEnd, RunInput, ToolResult
+from citadel.workflows.types import EVAL_QUEUE, RunEnd, RunInput, ToolResult
+from tests.eval_sample_stub import StubEvalSampleWorkflow
 
 QUEUE = "orchestrator"
 TENANTS = ("lab-a", "lab-b", "lab-c")
@@ -94,7 +95,7 @@ def _input(tenant: str) -> RunInput:
         tool="",
         task="alpha checkout runbook",
         max_steps=1,
-        entitlements=["viewer"],
+        entitlements=[f"tenant:{tenant}"],
     )
 
 
@@ -130,12 +131,20 @@ async def _run(
     env = await WorkflowEnvironment.start_time_skipping()
     executor = ThreadPoolExecutor(max_workers=4)
     try:
-        async with Worker(
-            env.client,
-            task_queue=QUEUE,
-            workflows=[RunWorkflow],
-            activities=[retrieval.retrieve, stub_next_step, stub_finish_run],
-            activity_executor=executor,
+        async with (
+            Worker(
+                env.client,
+                task_queue=QUEUE,
+                workflows=[RunWorkflow],
+                activities=[retrieval.retrieve, stub_next_step, stub_finish_run],
+                activity_executor=executor,
+            ),
+            Worker(
+                env.client,
+                task_queue=EVAL_QUEUE,
+                workflows=[StubEvalSampleWorkflow],
+                activity_executor=executor,
+            ),
         ):
             handle = await env.client.start_workflow(
                 RunWorkflow.run, _input(tenant), id=f"run-{tenant}", task_queue=QUEUE
@@ -190,6 +199,9 @@ def test_a_task_run_retrieves_evidence_and_records_both_events(
 
     assert (result.status, result.rule_id) == ("executed", "model.answered")
     assert len(requests) == 1
+    assert requests[0].entitlements == ["tenant:lab-a"], (
+        "the model step keys on the run's frozen tag set, never the submitter's roles"
+    )
     assert "fs:lab-a/runbook.md" in requests[0].task
     assert "alpha checkout runbook" in requests[0].task
     assert UNTRUSTED in requests[0].task, "a retrieved chunk is labelled before the model sees it"

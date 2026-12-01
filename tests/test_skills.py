@@ -16,13 +16,18 @@ import pytest
 
 from citadel import skills
 from citadel.policy import load_catalog
+from citadel.prompts import tool_manifest
 
 ROOT = Path(skills.__file__).resolve().parents[2] / "skills"
-AGENTS = ("docker", "github", "researcher")
+AGENTS = ("docker", "github", "researcher", "docs")
 
 # A pack version is bumped by hand when its text changes, so a test that read it from disk
 # would agree with itself. Named here, it fails until the bump is deliberate.
-PACK_VERSIONS = {"docker": "1.1.0", "github": "1.0.0", "researcher": "1.0.0"}
+PACK_VERSIONS = {"docker": "1.1.0", "github": "1.0.0", "researcher": "1.0.0", "docs": "1.0.0"}
+
+# `docs` answers from retrieved context, so its first reply is an answer. Every
+# other pack acts, and a plan from one of them is not a result (#343).
+ANSWERING = {"docs"}
 
 
 @pytest.mark.parametrize("agent", AGENTS)
@@ -32,7 +37,10 @@ def test_every_pack_loads_and_matches_its_manifest(agent: str) -> None:
     assert pack.name == f"{agent}-{PACK_VERSIONS[agent]}"
     assert pack.index.startswith("#")
     assert pack.references, "a pack with no reference cannot disclose progressively"
-    assert pack.requires_tool is True, "every shipped agent acts; a plan is not a result"
+    assert pack.requires_tool is (agent not in ANSWERING), (
+        "an acting pack's plan is not a result; the documentation pack is the one"
+        " that may answer without a tool call (#343)"
+    )
 
 
 def test_the_index_alone_is_the_default() -> None:
@@ -230,3 +238,25 @@ def test_a_pack_only_names_tools_its_agent_actually_has(agent: str) -> None:
         if any(name in text for text in [pack.index, *pack.references.values()])
     }
     assert {name for name in named if catalog[name].agent == agent} == named
+
+
+def test_only_the_documentation_pack_may_answer_without_a_tool() -> None:
+    """#343: exactly one non-acting pack, and it is the one the cache can store for.
+
+    The acting flag is what made ADR-030's cache unreachable in a shipped
+    deployment; a second non-acting pack would be a scope change, so it is named
+    here rather than discovered in a diff.
+    """
+    answering = sorted(
+        agent for agent in AGENTS if not skills.load_pack(agent, directory=ROOT).requires_tool
+    )
+    assert answering == ["docs"]
+
+
+def test_the_documentation_pack_names_no_tool() -> None:
+    """A tool-less pack that names a tool is a docs bug: there is nothing to call."""
+    pack = skills.load_pack("docs", directory=ROOT)
+    text = "\n".join([pack.index, *pack.references.values()])
+
+    assert [name for name in load_catalog() if name in text] == []
+    assert tool_manifest("docs") == ()
