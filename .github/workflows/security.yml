@@ -271,7 +271,7 @@ jobs:
           persist-credentials: false
 
       - name: Generate SBOM with Syft
-        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610  # v0.24.0
+        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c  # v0.24.3
         with:
           format: spdx-json
           artifact-name: citadel-sbom.spdx.json
@@ -297,11 +297,85 @@ jobs:
         with:
           sarif_file: ${{ steps.grype.outputs.sarif }}
           category: grype-weekly
+
+  # ──────────────── Dockerfile configuration ──────────────────────
+  # Trivy has no Compose scanner; the Compose hardening (cap_drop,
+  # no-new-privileges, published ports) is asserted by
+  # tests/test_compose_hardening.py instead.
+  trivy-dockerfile:
+    name: Supply Chain · Trivy (Dockerfiles)
+    # Same trigger as the SBOM: what is scanned here is the definition, not the
+    # Python the other jobs read.
+    needs: [changes]
+    if: needs.changes.outputs.deps == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      security-events: write   # upload-sarif writes here, and nowhere else
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Running as root, an unpinned apt package, a leaked build arg: the
+      # hardening decisions taken by hand in this repository, checked as code.
+      - name: Scan the Dockerfiles
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: .
+          severity: HIGH,CRITICAL
+          exit-code: "1"          # a HIGH finding fails the run, like Grype
+          format: sarif
+          output: trivy-dockerfile.sarif
+      - name: Upload Trivy config SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        with:
+          sarif_file: trivy-dockerfile.sarif
+          category: trivy-dockerfile
+
+  # ────────────────────── Image layer scanning ────────────────────
+  trivy-image:
+    name: Supply Chain · Trivy (app image)
+    needs: [changes]
+    if: needs.changes.outputs.deps == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      security-events: write   # upload-sarif writes here, and nowhere else
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # One build per run: `app` is the shared runtime plus the API entrypoint,
+      # so it carries what `operator`, `sandbox` and `fetcher` add to it. A
+      # per-target scan is a separate decision (#375).
+      - name: Build the app image
+        run: docker build --target app -t citadel-app:ci .
+      # ignore-unfixed: a base-image CVE with no published fix would fail every
+      # run until the digest is bumped, which is not a gate anyone can pass.
+      # HIGH and CRITICAL that *can* be fixed do fail.
+      - name: Scan the image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: citadel-app:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          format: sarif
+          output: trivy-image.sarif
+      - name: Upload Trivy image SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        with:
+          sarif_file: trivy-image.sarif
+          category: trivy-image
           
   # ─────────────────────────── Gate ──────────────────────────────
   security-check:
     name: Security · Gate
-    needs: [changes, bandit, semgrep, codeql, pip-audit, gitleaks, zizmor, sbom, grype-weekly]
+    needs: [changes, bandit, semgrep, codeql, pip-audit, gitleaks, zizmor, sbom, grype-weekly, trivy-dockerfile, trivy-image]
     if: always()
     runs-on: ubuntu-24.04
     steps:

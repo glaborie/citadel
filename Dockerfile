@@ -38,6 +38,13 @@ RUN uv sync --frozen --no-dev --no-editable --extra fetcher
 
 # Shared runtime. Deliberately carries no CLI binaries.
 FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b AS runtime
+# The digest pins the OS, not its patch level: the Debian point releases that
+# fix libzstd1 and zlib1g land between base-image rebuilds, and the Trivy gate
+# in security.yml fails on them. Every shipped target is built from this stage,
+# so the upgrade happens once. `--no-install-recommends` keeps it to upgrades.
+RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
+ && rm -rf /var/lib/apt/lists/*
 RUN useradd --create-home --uid 10001 citadel
 WORKDIR /app
 COPY --from=build /app/.venv /app/.venv
