@@ -104,3 +104,31 @@ def test_only_the_missing_tuples_are_written() -> None:
 
     already_there = existing | {("agent:lab-a/docker", "agent", "tool:lab-a/compose_config")}
     assert bootstrap.new_tuples(desired, already_there) == []
+
+
+def test_the_corpus_walk_skips_dotfiles(tmp_path: pathlib.Path) -> None:
+    """Repository furniture is not a document, and a `.gitkeep` grant is noise."""
+    (tmp_path / "a.md").write_text("a", encoding="utf-8")
+    (tmp_path / ".gitkeep").write_text("", encoding="utf-8")
+
+    assert bootstrap._document_uris(tmp_path) == ["fs:a.md"]
+
+
+def test_tuples_for_covers_membership_tools_and_documents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The versioned set is what `policy-drift` compares the store against."""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        bootstrap, "load_catalog", lambda: {"restart_service": SimpleNamespace(agent="docker")}
+    )
+    subs = {"alice": "sub-alice", "carol": "sub-carol", "bob": "sub-bob"}
+
+    triples = {(t.user, t.relation, t.object) for t in bootstrap.tuples_for(subs)}
+
+    assert ("user:sub-alice", "member", "tenant:lab-a") in triples
+    assert ("tenant:lab-a", "tenant", "agent:lab-a/docker") in triples
+    assert ("tenant:lab-a", "tenant", "tool:lab-a/restart_service") in triples
+    assert ("agent:lab-a/docker", "agent", "tool:lab-a/restart_service") in triples
+    assert ("user:sub-bob", "member", "tenant:lab-b") in triples

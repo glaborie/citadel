@@ -9,7 +9,8 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -283,3 +284,41 @@ def test_a_document_object_round_trips_a_corpus_uri() -> None:
         assert documents.uri_of(documents.object_id(uri)) == uri
     assert documents.object_id("fs:runbooks/x.md").startswith("document:")
     assert ":" not in documents.object_id("fs:runbooks/x.md")[len("document:") :]
+
+
+class _ListObjectsClient:
+    """The one SDK call the checker makes, without OpenFGA."""
+
+    def __init__(self, objects: list[str] | None = None, error: Exception | None = None) -> None:
+        self.objects = objects or []
+        self.error = error
+        self.request: Any = None
+
+    def list_objects(self, request: Any) -> SimpleNamespace:
+        self.request = request
+        if self.error is not None:
+            raise self.error
+        return SimpleNamespace(objects=self.objects)
+
+
+def test_readable_documents_returns_bare_corpus_uris() -> None:
+    """The object id is opaque; the tag the chunks carry is the URI."""
+    from citadel.policy.openfga import OpenFgaChecker
+
+    client = _ListObjectsClient(
+        [documents.object_id("fs:a.md"), documents.object_id("gh:o/r@m:p.md")]
+    )
+    checker = OpenFgaChecker(cast("Any", client))
+    assert checker.readable_documents(user="sub-a") == ["fs:a.md", "gh:o/r@m:p.md"]
+    assert client.request.user == "user:sub-a", "OpenFGA wants an object, not a bare subject"
+    assert (client.request.relation, client.request.type) == ("can_read", "document")
+
+
+def test_readable_documents_fails_closed() -> None:
+    """An empty list would narrow a run silently; the read must raise instead."""
+    from citadel.policy import PolicyError
+    from citadel.policy.openfga import OpenFgaChecker
+
+    checker = OpenFgaChecker(cast("Any", _ListObjectsClient(error=RuntimeError("down"))))
+    with pytest.raises(PolicyError, match="list-objects failed"):
+        checker.readable_documents(user="sub-a")
