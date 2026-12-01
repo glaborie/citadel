@@ -36,10 +36,30 @@ class FakeLedger:
         return SimpleNamespace(audit_id=f"audit-{len(self.events)}")
 
 
-@pytest.fixture
-def client(
-    monkeypatch: pytest.MonkeyPatch, rsa_key: rsa.RSAPrivateKey
-) -> tuple[TestClient, FakeLedger]:
+class FakeChecker:
+    """The policy seam: what a subject may read, or the failure to say."""
+
+    def __init__(self, documents: list[str] | None = None, error: Exception | None = None) -> None:
+        self.documents = documents or []
+        self.error = error
+
+    def can_call(self, *, user: str, obj: str) -> bool:
+        return True
+
+    def can_approve(self, *, agent: str, obj: str) -> bool:
+        return True
+
+    def readable_documents(self, *, user: str) -> list[str]:
+        if self.error is not None:
+            raise self.error
+        return self.documents
+
+
+def _app(
+    monkeypatch: pytest.MonkeyPatch,
+    rsa_key: rsa.RSAPrivateKey,
+    checker: FakeChecker,
+) -> tuple[TestClient, FakeLedger, list[str]]:
     ledger = FakeLedger()
     statements: list[str] = []
 
@@ -50,12 +70,23 @@ def client(
     monkeypatch.setattr(api_app, "tenant_connection", connect)
     monkeypatch.setattr(api_app, "AuditLedger", lambda _dsn: ledger)
     verifier = KeycloakVerifier(ISSUER, AUDIENCE, StaticKeys(rsa_key.public_key()))
-    return (
-        TestClient(
-            create_app(verifier=verifier, dsn="unused", private_key=Ed25519PrivateKey.generate())
-        ),
-        ledger,
+    client = TestClient(
+        create_app(
+            verifier=verifier,
+            dsn="unused",
+            private_key=Ed25519PrivateKey.generate(),
+            checker=checker,
+        )
     )
+    return client, ledger, statements
+
+
+@pytest.fixture
+def client(
+    monkeypatch: pytest.MonkeyPatch, rsa_key: rsa.RSAPrivateKey
+) -> tuple[TestClient, FakeLedger]:
+    http, ledger, _ = _app(monkeypatch, rsa_key, FakeChecker())
+    return http, ledger
 
 
 # Read from disk: a pack bump is one edit in one place, not four lines in this file.
@@ -173,6 +204,54 @@ def test_a_workflow_that_does_not_start_is_not_reported_as_started(
     assert "temporal is down" not in response.json()["detail"]
     assert [event["event_type"] for event in ledger.events] == ["run.start", "run.end"]
     assert ledger.events[1]["payload"]["safety_flags"] == ["workflow_not_started"]
+
+
+def test_a_run_carries_the_documents_the_subject_may_read(
+    monkeypatch: pytest.MonkeyPatch, rsa_key: rsa.RSAPrivateKey
+) -> None:
+    """The policy store decides the evidence set, and the cache partitions on it."""
+    submitted: list[Any] = []
+
+    async def fake_start(item: Any) -> None:
+        submitted.append(item)
+
+    http, _, _ = _app(monkeypatch, rsa_key, FakeChecker(documents=["fs:runbooks/x.md"]))
+    monkeypatch.setattr(api_app, "start_run", fake_start)
+    token = user_token(rsa_key, tenant="lab-a")
+
+    response = http.post(
+        "/runs",
+        json=_body() | {"task": "what does the runbook say?"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 201, response.text
+    assert submitted[0].entitlements == ["doc:fs:runbooks/x.md", "tenant:lab-a"], (
+        "the run's frozen set carries the tenant and every document grant"
+    )
+
+
+def test_a_policy_failure_refuses_the_run_before_anything_is_claimed(
+    monkeypatch: pytest.MonkeyPatch, rsa_key: rsa.RSAPrivateKey
+) -> None:
+    """Red team: a policy read that fails must not leave a run behind (#358)."""
+    from citadel.policy import PolicyError
+
+    http, ledger, statements = _app(
+        monkeypatch, rsa_key, FakeChecker(error=PolicyError("openfga down"))
+    )
+    token = user_token(rsa_key, tenant="lab-a")
+
+    response = http.post(
+        "/runs",
+        json=_body() | {"task": "what does the runbook say?"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 503
+    assert "entitlements could not be resolved" in response.json()["detail"]
+    assert statements == [], "no run row may be written when the ACL tags are unknown"
+    assert ledger.events == [], "no run.start event behind a run that does not exist"
 
 
 def test_a_body_cannot_widen_scopes_or_name_an_unranked_tier(

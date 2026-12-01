@@ -42,6 +42,7 @@ from citadel.limits import MAX_REASON_CHARS, BoundedArguments
 from citadel.policy import (
     ApprovalAuthorization,
     AuthorizationRequest,
+    PolicyError,
     RelationChecker,
     authorize,
     authorize_approval,
@@ -161,6 +162,21 @@ def _verifier_from_env() -> KeycloakVerifier:
     jwks_url = os.environ.get("KEYCLOAK_JWKS_URL", f"{issuer}/protocol/openid-connect/certs")
     keys = jwt.PyJWKClient(jwks_url, cache_keys=True)
     return KeycloakVerifier(issuer=issuer, audience=audience, keys=keys)
+
+
+def _entitlements(checker: RelationChecker, principal: Principal) -> list[str]:
+    """The run's frozen ACL tags: the tenant plus every document it may read.
+
+    One value, two consumers (ADR-030): the retrieval filter and the cache
+    partition. A failed read refuses the run rather than narrowing it silently.
+    """
+    try:
+        documents = checker.readable_documents(user=principal.user_id)
+        return list(Entitlements.for_tenant(principal.tenant_id, documents=documents).tags)
+    except (PolicyError, QueryRefused) as exc:
+        raise HTTPException(
+            status_code=503, detail=f"entitlements could not be resolved: {exc}"
+        ) from exc
 
 
 def create_app(
@@ -346,6 +362,9 @@ def create_app(
                     f" agent {body.agent_id!r} runs {pack.name!r}"
                 ),
             )
+        # Resolved before anything is claimed: a policy read that fails refuses
+        # the run with no row behind it.
+        entitlements = _entitlements(_checker(), principal) if body.task else []
         run_id = str(uuid.uuid4())
         token, context = mint_run_token(
             principal,
@@ -408,14 +427,6 @@ def create_app(
             inputs={**trace_inputs, "task": body.task or ""},
         )
         if body.task:
-            # The run's ACL tag set, resolved once at ingress (ADR-030). Roles are
-            # not an ACL: partitioning on them described a set retrieval never used.
-            try:
-                entitlements = list(Entitlements.for_tenant(principal.tenant_id).tags)
-            except QueryRefused as exc:
-                raise HTTPException(
-                    status_code=503, detail=f"entitlements could not be resolved: {exc}"
-                ) from exc
             try:
                 await start_run(
                     RunInput(

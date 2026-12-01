@@ -172,6 +172,43 @@ for the first read and 0.01 ms inside the window.
 `cache.lookup decision=key_unavailable` with a bounded reason. An unavailable
 key path never fails the activity: the model call proceeds with the cache off.
 
+### Amendment 2026-12-01 (phase 5) — the document relation ships
+
+Decision 2's seam now reads the policy store. `policy/model.fga` adds
+`type document` with `tenant`, `reader` and `can_read: reader or member from
+tenant`; `make policy-bootstrap` derives one `document:<uri>` object per corpus
+file from the same walk `retrieval/ingest.py` uses, so the object name and the
+`doc:` tag on every chunk are the same string by construction. `POST /runs`
+calls `ListObjects(user, can_read, document)` before it writes anything, and the
+URIs come back as `doc:` tags beside the tenant tag in the run's frozen set. A
+read that fails refuses the run with 503 and leaves no row (#358).
+
+Two limits, stated rather than implied:
+
+- `document_tuples()` walks the **filesystem** corpus only. A deployment that
+  ingests `CITADEL_INGEST_REPOS` GitHub sources has no tuple for those URIs, so
+  those chunks are outside every subject's set until an operator grants them.
+  That narrows a partition, never widens one.
+- Every set keeps the tenant tag, so retrieval behaviour is unchanged: every
+  chunk in a tenant's collection carries it. What the document tags add is the
+  rotation — two people with equal roles and different grants now key different
+  cache rows (RT-CACHE-03).
+
+Measured on the running stack (2026-12-01): `ListObjects` answers in 4.3-6.4 ms
+warm (18.4 ms on the first call), and a whole `_entitlements` call — checker
+construction included — is 26-29 ms steady state (700 ms on the first call in a
+fresh process, which is SDK client warm-up). No per-user tag cache is needed.
+
+Two validation facts came from the store rather than from the edge-case table:
+
+- Object ids may not contain `:` or `@`. `document:fs:runbooks/x.md` is refused
+  with `invalid 'object' field format`, so the id is the URI base64url-encoded
+  (`citadel.policy.documents`) and the tag stays `doc:<uri>`.
+- `ListObjects.user` must be an object (`user:<sub>`), not a bare subject; the
+  bare form is refused with `invalid 'user' value`.
+
+Also resolved: verification item 4 below, measured on the running stack.
+
 ### Amendment 2026-11-30 (phase 4) — a tool-less pack gives the cache a caller
 
 Phases 1-3 were implemented and tested but unreachable in a shipped deployment:
@@ -273,8 +310,9 @@ the stock deployment caches answers.
    authenticated HTTP surface in 5-8 ms (store list 4-8 ms warm, 78 ms cold)
    and holds it for 60 s, so the staleness window is stated rather than hidden.
    See the phase 3 amendment.
-4. Can the OpenFGA SDK enumerate a subject's `can_read` document tuples within
-   the run budget, or does the resolved tag set need caching per user?
+4. **Resolved (phase 5).** Yes: 4.3-6.4 ms warm for `ListObjects`, 26-29 ms for
+   the whole resolution including the checker, so the set is resolved per run
+   with no per-user cache. See the phase 5 amendment.
 5. **Resolved (phase 2).** The pin has to record the name the endpoint reports,
    not the id it was asked for: `openrouter/inclusionai/lingsante-3.1-air-vl`
    answers `inclusionai/lingsante-3.1-air-vl` with `strategy=single` (measured

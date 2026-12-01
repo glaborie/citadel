@@ -278,6 +278,11 @@ class FakeChecker:
             raise self.error
         return self.allowed
 
+    def readable_documents(self, *, user: str) -> list[str]:
+        if self.error is not None:
+            raise self.error
+        return []
+
 
 @dataclass
 class FakeRunStore:

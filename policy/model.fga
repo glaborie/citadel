@@ -21,3 +21,15 @@ type tool
     define can_call: [user] or invoker from agent
     # Which agent may approve this tool's T1 call. No tuple means human-only.
     define can_approve: [agent]
+
+# A knowledge document, named by the same URI the chunks carry (`fs:runbooks/x.md`).
+# Grants live here rather than in a second table, so the ACL tags resolved at
+# `POST /runs` and the cache partition come from one policy store.
+type document
+  relations
+    # The tenant whose corpus holds this document.
+    define tenant: [tenant]
+    # A direct grant to one person: this is what separates two users with equal
+    # roles but different documents.
+    define reader: [user]
+    define can_read: reader or member from tenant
