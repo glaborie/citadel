@@ -13,8 +13,18 @@ permissions:
 
 jobs:
   smell-check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
+      # Both the workflow file and the source it scans come from the pull request.
+      # Only the wheel hosts are allowed out; GitHub's checkout endpoints are
+      # implicit in harden-runner, so they need no entry here.
+      - name: Harden the runner (PyPI only)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            files.pythonhosted.org:443
+            pypi.org:443
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
