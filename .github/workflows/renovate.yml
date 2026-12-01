@@ -52,7 +52,9 @@ jobs:
         id: app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ vars.RENOVATE_APP_ID }}
+          # client-id is what v3 asks for; app-id still works but warns on
+          # every run that it is deprecated.
+          client-id: ${{ vars.RENOVATE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
@@ -71,3 +73,6 @@ jobs:
           token: ${{ steps.app-token.outputs.token }}
         env:
           LOG_LEVEL: 'info'
+          # Without this the job scans nothing and exits 0: every scheduled run
+          # so far logged "No repositories found". A list, not a flag.
+          RENOVATE_REPOSITORIES: ${{ github.repository }}

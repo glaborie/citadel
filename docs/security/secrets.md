@@ -190,7 +190,7 @@ no SOPS entry: the token lives for the run. Set it up once:
    & write** (Renovate bumps the SHAs pinned in `.github/workflows/*.yml`, which
    a token without that permission cannot do) and **Metadata: Read**.
 2. Install it on `glaborie/citadel` only.
-3. Add `RENOVATE_APP_ID` as a repository **variable** and the generated private
+3. Add `RENOVATE_APP_CLIENT_ID` (the app page's Client ID) as a repository **variable** and the generated private
    key as the secret `RENOVATE_APP_PRIVATE_KEY`.
 4. Delete the `RENOVATE_TOKEN` secret.
 
