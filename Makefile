@@ -226,7 +226,7 @@ calibration-judge:  ## Judge the sample (needs the stack up; records scores, not
 		-v $(CURDIR):/repo \
 		-e PYTHONPATH=/repo/src \
 		worker-orchestrator python /repo/scripts/judge-sample.py \
-		--alias $${JUDGE_ALIAS:-auto/best-reasoning} --version $(VERSION)
+		--alias $${JUDGE_ALIAS:-openrouter/deepseek/deepseek-v4.1-flash-1017} --version $(VERSION)
 
 .PHONY: calibration-kappa
 calibration-kappa:  ## Pair labels with scores and measure kappa per dimension
