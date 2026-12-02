@@ -86,8 +86,12 @@ jobs:
       - name: Run Bandit
         # adjust `src` if your package layout differs
         run: uv run --with 'bandit[sarif]' bandit -r src -ll -ii -f sarif -o bandit.sarif
+      # A pull request from a fork runs with a read-only token: security-events
+      # is not granted to it, so the upload fails and fails Security · Gate
+      # over a finding nobody can fix from the fork. The scan above still runs
+      # and still reports; only the upload is skipped.
       - name: Upload Bandit SARIF
-        if: always()
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: bandit.sarif
@@ -132,8 +136,9 @@ jobs:
       - name: Drop the results Semgrep suppressed in source
         if: always()
         run: python3 scripts/strip-suppressed-sarif.py semgrep.sarif
+      # A fork's pull request gets a read-only token, so this upload is skipped.
       - name: Upload Semgrep SARIF
-        if: always()
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: semgrep.sarif
@@ -291,8 +296,10 @@ jobs:
           severity-cutoff: high           # ← High or Critical will break the build
           # only-fixed: true              # optional: ignore CVEs without a fix
 
+      # The weekly trigger already excludes pull requests; the guard is here so
+      # a trigger added later cannot reintroduce the fork failure.
       - name: Upload Grype SARIF
-        if: always()                     # upload even if the scan failed, so you can see why
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)   # upload even if the scan failed, so you can see why
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: ${{ steps.grype.outputs.sarif }}
@@ -331,8 +338,9 @@ jobs:
           limit-severities-for-sarif: true
           format: sarif
           output: trivy-dockerfile.sarif
+      # A fork's pull request gets a read-only token, so this upload is skipped.
       - name: Upload Trivy config SARIF
-        if: always()
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: trivy-dockerfile.sarif
@@ -393,8 +401,9 @@ jobs:
           limit-severities-for-sarif: true
           format: sarif
           output: trivy-image-app.sarif
+      # A fork's pull request gets a read-only token, so this upload is skipped.
       - name: Upload the app image SARIF
-        if: always() && steps.build.outcome == 'success'
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && steps.build.outcome == 'success'
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: trivy-image-app.sarif
@@ -411,8 +420,9 @@ jobs:
           limit-severities-for-sarif: true
           format: sarif
           output: trivy-image-operator.sarif
+      # A fork's pull request gets a read-only token, so this upload is skipped.
       - name: Upload the operator image SARIF
-        if: always() && steps.build.outcome == 'success'
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && steps.build.outcome == 'success'
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: trivy-image-operator.sarif
@@ -429,8 +439,9 @@ jobs:
           limit-severities-for-sarif: true
           format: sarif
           output: trivy-image-sandbox.sarif
+      # A fork's pull request gets a read-only token, so this upload is skipped.
       - name: Upload the sandbox image SARIF
-        if: always() && steps.build.outcome == 'success'
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && steps.build.outcome == 'success'
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: trivy-image-sandbox.sarif
@@ -447,8 +458,9 @@ jobs:
           limit-severities-for-sarif: true
           format: sarif
           output: trivy-image-fetcher.sarif
+      # A fork's pull request gets a read-only token, so this upload is skipped.
       - name: Upload the fetcher image SARIF
-        if: always() && steps.build.outcome == 'success'
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && steps.build.outcome == 'success'
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: trivy-image-fetcher.sarif
@@ -465,8 +477,9 @@ jobs:
           limit-severities-for-sarif: true
           format: sarif
           output: trivy-image-reranker.sarif
+      # A fork's pull request gets a read-only token, so this upload is skipped.
       - name: Upload the reranker image SARIF
-        if: always() && steps.build.outcome == 'success'
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && steps.build.outcome == 'success'
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: trivy-image-reranker.sarif

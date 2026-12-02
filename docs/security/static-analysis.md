@@ -96,3 +96,14 @@ the SARIF uploaded is the set of findings the scan stands behind.
 
 A green CLI count and a green Security tab are two different claims. The one that reaches
 code scanning is the file, not the exit code.
+
+## Why a fork's pull request skips the upload
+
+`security-events: write` is not granted to a pull request from a fork: that run holds a
+read-only token whatever the job declares. So `upload-sarif` failed there on every push
+and failed `Security · Gate` with it, over a finding no change from the fork could clear
+(#460). Each upload step now carries the same guard, `github.event_name != 'pull_request'
+|| github.event.pull_request.head.repo.full_name == github.repository`, so the scan still
+runs and still reports in the log while the upload is skipped. The guard is asserted for
+every `upload-sarif` step by `tests/test_workflow_hardening.py`, so a new upload that
+forgets it fails the suite rather than the gate.

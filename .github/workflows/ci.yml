@@ -196,15 +196,13 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-24.04
-    # The upload below authenticates with GitHub's OIDC token rather than a
-    # Codecov secret; that is the only thing this permission is for.
-    permissions:
-      contents: read
-      id-token: write
+    # No id-token: this job runs the pull request's code, and a token it can
+    # mint is a token that code can read. The upload that needs one is the
+    # `coverage` job below, which executes nothing from the pull request.
     steps:
-      # More than the lint jobs: Codecov's action fetches its CLI, uploads the
-      # report, and GitHub mints the OIDC token from *.actions.githubusercontent.com.
-      - name: Harden the runner (checkout, PyPI, cache, Codecov upload)
+      # More than the lint jobs: the artifact service takes the coverage
+      # report this job publishes for that upload.
+      - name: Harden the runner (checkout, PyPI, cache, artifact upload)
         uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
           egress-policy: block
@@ -212,11 +210,8 @@ jobs:
             *.actions.githubusercontent.com:443
             api.github.com:443
             codeload.github.com:443
-            cli.codecov.io:443
-            codecov.io:443
             files.pythonhosted.org:443
             github.com:443
-            ingress.codecov.io:443
             objects.githubusercontent.com:443
             pypi.org:443
             raw.githubusercontent.com:443
@@ -225,9 +220,6 @@ jobs:
         with:
           # No job here pushes; the checkout credential is a token to steal.
           persist-credentials: false
-          # Codecov diffs the report against the base commit; a depth-1 clone
-          # has no parent to find it from.
-          fetch-depth: 2
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: "3.12"
@@ -238,20 +230,18 @@ jobs:
       # so the gate and the report can never grade a different build.
       - name: Run tests
         run: uv run pytest --cov=citadel --cov-branch --cov-report=xml
-      # Tokenless: the action authenticates with the job's OIDC token, so there
-      # is no CODECOV_TOKEN to store or leak. Fork runs stay skipped because the
-      # OIDC identity is this repository's, not the contributor's: an upload
-      # from an unreviewed PR is not something to accept, and a Codecov hiccup
-      # there would fail a gate nobody can fix from the fork.
-      - name: Upload results to Codecov
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5
+      # The report leaves this job as an artifact rather than as an upload: the
+      # upload needs a token, and this job is where the pull request's code ran.
+      - name: Coverage report as an artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          use_oidc: true
-          files: coverage.xml
-          # A silently rejected upload leaves a badge that reads green while
-          # nothing was reported; this step has to fail instead.
-          fail_ci_if_error: true
+          name: coverage-xml
+          path: coverage.xml
+          # A failed test run writes no report; the summary below says so, and
+          # the upload job skips itself through `needs` instead of failing.
+          if-no-files-found: ignore
+          retention-days: 1
       # Reviewers should not have to open Codecov to see the number; this prints
       # the same report the upload sends, and runs even when a fork PR skips it.
       - name: Coverage summary in the job summary
@@ -269,6 +259,66 @@ jobs:
             uv run coverage report --precision=1 --skip-covered --sort=cover
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # The only job in this workflow that can mint an OIDC token, and the reason
+  # the token is no longer in `test`: no step here executes the pull request.
+  # Everything below is a pinned action - a checkout, which writes files and
+  # runs none of them, an artifact download, and Codecov's upload. A `run:`
+  # step added here would hand the token to whatever the pull request wrote,
+  # so this job has to stay a list of actions.
+  coverage:
+    name: Coverage upload
+    # A suite that failed or never ran has no report to send.
+    needs: [changes, test]
+    if: needs.test.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # The checkout and the artifact download both go through GitHub, the CLI
+      # comes from cli.codecov.io, and the token is minted from
+      # *.actions.githubusercontent.com.
+      - name: Harden the runner (checkout, artifact download, Codecov upload)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            *.actions.githubusercontent.com:443
+            api.github.com:443
+            cli.codecov.io:443
+            codeload.github.com:443
+            codecov.io:443
+            github.com:443
+            ingress.codecov.io:443
+            objects.githubusercontent.com:443
+            raw.githubusercontent.com:443
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No job here pushes; the checkout credential is a token to steal.
+          persist-credentials: false
+          # Codecov diffs the report against the base commit; a depth-1 clone
+          # has no parent to find it from.
+          fetch-depth: 2
+      # The reader of the artifact `test` uploads, on the same major version
+      # as the pinned writer, so both sides speak one artifact API.
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: coverage-xml
+      # Tokenless: the action authenticates with this job's OIDC token, so there
+      # is no CODECOV_TOKEN to store or leak. Fork runs stay skipped because the
+      # OIDC identity is this repository's, not the contributor's: an upload
+      # from an unreviewed PR is not something to accept, and a Codecov hiccup
+      # there would fail a gate nobody can fix from the fork.
+      - name: Upload results to Codecov
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5
+        with:
+          use_oidc: true
+          files: coverage.xml
+          # A silently rejected upload leaves a badge that reads green while
+          # nothing was reported; this step has to fail instead.
+          fail_ci_if_error: true
 
   eval:
     needs: [changes]
@@ -319,7 +369,7 @@ jobs:
         run: uv run python -m citadel.evals --gate
 
   check:
-    needs: [changes, dockerfile, lint, typecheck, test, eval, docs]
+    needs: [changes, dockerfile, lint, typecheck, test, coverage, eval, docs]
     if: always()
     runs-on: ubuntu-24.04
     steps:
