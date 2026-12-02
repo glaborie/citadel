@@ -122,12 +122,14 @@ flowchart TD
 
 Assumed in scope:
 
-- **C1 — LAN peer.** Any host on `172.28.26.0/20` can reach every published
-  port. Four of the five are bound to all interfaces (`compose.yaml` 96, 246,
-  532, 568), so Keycloak, the API, the approval console and OmniRoute answer a
-  LAN peer directly (#219, #221, #222). The owner has since stated that the LAN
-  is trusted (A1, 2026-11-27): the capability stands, its abuse paths are
-  ranked as accepted risk rather than treated as open exposure.
+- **C1 — LAN peer.** Any host on `172.28.26.0/20` can reach the host. No
+  published service answers it: every published port binds `127.0.0.1`
+  (#219, #221), and the four that were once open to the LAN are also dropped on
+  `eth0`/`tailscale0` in the host `INPUT` chain (#223, #226). The owner states
+  that the LAN is trusted (A1, 2026-11-27), so a peer still counts as a
+  capability once it reaches the host; the open findings are host-level, not
+  service exposure, and are tracked in
+  [operations/host-firewall.md](../operations/host-firewall.md).
 - **C2 — Anyone who reads a retrieved document, PR body or tool output.** The
   attacker controls text, never code paths: this is the injection surface.
 - **C3 — A compromised dependency or model artefact.** Supply-chain attacker.
@@ -159,7 +161,7 @@ Explicitly not assumed:
 | AP9 | Sandbox escape via a tool argument | Low | High | Medium | argv list with `shell=False`, metacharacter rejection, read-only rootfs, `cap_drop: ALL`, no socket, socket proxy `POST=0` | ADR-023 items 3-5; `compose.yaml` `tool-runner` | gVisor unavailable on this host (ADR-012), so the container boundary is the kernel boundary |
 | AP10 | Local user escalates to root and reads the secret files | Medium | High | Medium | file custody only; `secrets/` is mode 0644 by design | #223; `docs/security/secrets.md` | #223 stays open as a host defect (passwordless `sudo`, `INPUT ACCEPT`); trusting the LAN lowers the likelihood, not the impact |
 | AP11 | Cost exhaustion through repeated runs | Medium | Low | Low | `max_steps` 6, `max_tokens` 8000, workflow timeouts, approval TTL | `src/citadel/model/types.py:68-69`, `src/citadel/workflows/orchestrator.py:177`, `src/citadel/ratelimit.py` | closed by #256: a per-credential token bucket charged before the request reaches the database. What remains is in-process state, so a second `api` replica would need a shared store |
-| AP12 | Compromised reranker process | Low | Medium | Low | internal-only, no published port | `compose.yaml` `reranker` | runs as root with default caps and no pid/memory limit; the owner confirmed this is an oversight to fix, not an accepted constraint (#227) |
+| AP12 | Compromised reranker process | Low | Medium | Low | internal-only, no published port | `compose.yaml` `reranker` | closed by #227: non-root `user: 10001:10001`, `read_only`, `cap_drop: ALL`, `no-new-privileges`, `pids_limit` and `mem_limit`; `tests/test_reranker_exposure.py` guards the flags |
 | AP13 | A peer on the `research` network uses the fetcher as a public-web proxy | Low | Medium | Low | fetcher joins `research` and `web` only, never `internal` or `edge`; URL guard refuses private targets | `compose.yaml` `fetcher` networks; `src/citadel/research/urlguard.py` | the only other members are the worker (which is meant to call it) and SearXNG (which already fetches the web), so a run token on `/fetch` would add nothing today (#305) |
 
 ## 6. Mitigations, in order
@@ -179,15 +181,19 @@ first two items are the ones that survive that decision unchanged.
    console retry loop cannot grow the ledger without limit (#304). The one thing
    to keep true: the buckets are in-process, so they need a shared store the day
    a second `api` replica exists.
-4. **AP12 — apply the ADR-012 flag set to the reranker image.** Non-root user,
-   `cap_drop: ALL`, `no-new-privileges`, pid and memory limits. Confirmed as a
-   fix rather than an accepted upstream constraint; filed as #227.
+4. **AP12 — the ADR-012 flag set is applied to the reranker image (#227).**
+   Non-root user, `read_only`, `cap_drop: ALL`, `no-new-privileges`, pid and
+   memory limits. The one thing to keep true: a TEI upgrade must keep the
+   unprivileged user and port 8080, because the image no longer runs as root
+   (`tests/test_reranker_exposure.py`).
 5. **AP1/AP10 — bind the four published ports to loopback and fix the host.**
    Accepted risk while the LAN is trusted, not dropped: this is the item that
    becomes urgent the moment a peer is untrusted, a port is forwarded, or the
    tailnet-only path is completed. Loopback binds plus `tailscale serve` make
    the tailnet the only remote path; `DOCKER-USER` rules are required because
-   Docker DNAT bypasses `ufw`. Tracked as #219 and #223.
+   Docker DNAT bypasses `ufw`. #219 landed the loopback bind, so the
+   host `DOCKER-USER` rules are what remain of the fix: #223, with the
+   reboot gap as #226.
 
 ## 7. Assumptions and the owner's answers
 
@@ -217,7 +223,8 @@ Answers from the owner (2026-11-27), and what each one changed:
    quota is not the intended control, so the API got its own budget: #256,
    which closes AP11 and moves LLM10 to Covered.
 3. **Is the reranker's root user deliberate?** No. It is an oversight, so #227
-   is a fix to make rather than a constraint to record.
+   was a fix to make rather than a constraint to record; it landed as the
+   hardened `reranker` service.
 
 ## 8. Quality check
 
