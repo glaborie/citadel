@@ -36,7 +36,7 @@ def test_a_pinned_alias_names_the_id_sent_and_the_name_reported(
 
 
 def test_the_shipped_map_pins_nothing() -> None:
-    """The default `auto/best-fast` is a combo, so v0.3 caches nothing by default."""
+    """The shipped map pins no alias, so v0.3 caches nothing by default."""
     assert pinned_model("auto/best-fast") is None
     assert pinned_model("openrouter/auto") is None
     assert pinned_model("an-unknown-alias") is None

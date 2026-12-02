@@ -811,7 +811,7 @@ services:
       # detector and the gateway. It is the only worker that talks to a model.
       CITADEL_SKILLS_DIR: /app/skills
       CITADEL_DLP_URL: http://presidio:3000
-      CITADEL_MODEL: ${CITADEL_MODEL:-auto/best-fast}
+      CITADEL_MODEL: ${CITADEL_MODEL:-openrouter/deepseek/deepseek-v4.1-flash-1017}
       OMNIROUTE_URL: ${OMNIROUTE_URL:-http://omniroute:20128/v1}
       OMNIROUTE_API_KEY_FILE: /run/secrets/omniroute_api_key
       # Retrieval runs in this worker; an empty embedding alias refuses the

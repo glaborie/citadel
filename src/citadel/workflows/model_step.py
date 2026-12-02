@@ -43,7 +43,7 @@ from citadel.workflows.payloads import (
 )
 
 DLP_URL = os.environ.get("CITADEL_DLP_URL", "http://presidio:3000")
-DEFAULT_ALIAS = os.environ.get("CITADEL_MODEL", "auto/best-fast")
+DEFAULT_ALIAS = os.environ.get("CITADEL_MODEL", "openrouter/deepseek/deepseek-v4.1-flash-1017")
 
 ClientFactory = Callable[[str], Any]
 
@@ -64,7 +64,7 @@ def _alias(request: ModelStepRequest) -> str:
 def _cache_key(request: ModelStepRequest, prompt: Prompt, pin: PinnedModel) -> CacheKey:
     """One key from one set of run facts, named by the model the pin expects.
 
-    The key never names the alias: a partition built from `auto/best-fast` could
+    The key never names the alias: a partition built from a routing combo could
     be shared by every model the router might choose (ADR-030 decision 3).
     """
     # The same rule the retrieval activity applies, so the filter and the
@@ -356,7 +356,7 @@ class ModelActivities:
             if cached is not None:
                 return cached
         # A pinned alias sends the concrete id, not the alias: a call that sends
-        # `auto/best-fast` can never prove which model wrote the text.
+        # A routing combo can never prove which model wrote the text.
         client = self._client_factory(pin.request if pin is not None else alias)
         try:
             reply = client.complete(messages=messages, tools=prompt.tools)
