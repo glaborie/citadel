@@ -155,9 +155,10 @@ check:  ## Run the CI gates locally before a push
 # Markdown link resolves. Offline, no extra dependency.
 .PHONY: docs-check
 
-docs-check:  ## Check the README counts and the relative Markdown links
+docs-check:  ## Check the README counts, the docs index and the relative Markdown links
 	uv run python scripts/check-readme-counts.py
 	uv run python scripts/check-doc-links.py
+	uv run python scripts/check-docs-index.py
 
 .PHONY: ci
 
