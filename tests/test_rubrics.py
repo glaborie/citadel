@@ -313,3 +313,30 @@ def test_a_judged_case_without_an_answer_is_a_dataset_error(tmp_path: Path) -> N
 
     with pytest.raises(DatasetError, match="need an answer"):
         load_cases(path)
+
+
+# ------------------------------------------------------------------ instrument
+
+
+class _RecordingClient:
+    """A gateway that answers once and keeps the request it was given."""
+
+    def __init__(self) -> None:
+        self.kwargs: dict[str, object] = {}
+
+    def complete(self, **kwargs: object) -> object:
+        self.kwargs = kwargs
+        from types import SimpleNamespace
+
+        return SimpleNamespace(content='{"score": 3, "rationale": "clear enough"}')
+
+
+def test_the_judge_asks_for_a_deterministic_answer(rubric: Rubric) -> None:
+    """Two runs over the same items disagreed at kappa 0.57-0.77; a judge that samples
+    cannot be calibrated, so the instrument pins the temperature."""
+    from citadel.evals.rubric import OmniJudge
+
+    client = _RecordingClient()
+    OmniJudge(client, alias="some/model").score(rubric, "evidence")
+
+    assert client.kwargs["temperature"] == 0.0
