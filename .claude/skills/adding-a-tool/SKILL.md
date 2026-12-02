@@ -26,8 +26,10 @@ Add an entry under `tools`:
 - `tier`: `T0` / `T1` / `T2` from step 1.
 - `agent`: exactly one of `docker`, `github`, `researcher`. Ownership is the
   agent-mismatch control.
-- `command`: the allowlist id from step 3, or `null` if the tool is only a
-  design placeholder (like `search_code`).
+- `command`: the allowlist id from step 3, or `null` only for a T2 entry that
+  is listed so the model can see it is denied (like `delete_volume`). A T0/T1
+  tool with `command: null` is advertised and always refused; the manifest test
+  in `tests/test_invoke.py` fails on it.
 - `params`: only what the caller may supply. Each is `name`, `in`, optional
   `flag`, `required`, `max_length`. Kinds: `positional`, `flag`, `text`
   (one printable line; a positional when it has no flag), `comparison`
