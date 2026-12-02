@@ -6,7 +6,8 @@ Citadel grades **agent trajectories**, not just final text. The unit of evaluati
 
 | Event | Required fields | Notes |
 |---|---|---|
-| `run.start` | run_id, tenant_id, user_id, agent_id, prompt_pack_version, model_alias, risk_tier | Root span |
+| `run.start` | run_id, tenant_id, user_id, agent_id, prompt_pack_version, model_alias, risk_tier | Root span. `agent_id` is the pack that ran, whether the caller named it or the router selected it |
+| `routing.decision` | run_id, source, decision, agent_id, matched_rule_ids, matched_agents, table_sha256, task_sha256, audit_id | Written by the API at submit, before the token is minted. `source` is `override` or `intent`; `decision` is `selected`, `ambiguous` or `fallback`. No task text, no rule pattern text |
 | `model.call` | run_id, alias, provider, model, input/output hashes, tokens, cost, latency, audit_id | No raw secrets |
 | `retrieval.query` | run_id, tenant_id, filter_set_hash, top_k, collection, audit_id | ACL filter set is recorded, not inferred |
 | `retrieval.result` | run_id, chunk_ids, source_uris, revisions, scores | Post-redaction metadata only |
@@ -27,6 +28,7 @@ a trajectory that claims it came from a run is wrong.
 | Event | Producer | Status |
 |---|---|---|
 | `run.start` | the API's run-submit route | live |
+| `routing.decision` | the API's run-submit route | not yet - ADR-031, no producer yet |
 | `model.call` | `ModelActivities._record`, refusals included | live |
 | `retrieval.query` | `RetrievalActivities.retrieve`, called once by the orchestrator's task run | live |
 | `retrieval.result` | `RetrievalActivities.retrieve`, called once by the orchestrator's task run | live |

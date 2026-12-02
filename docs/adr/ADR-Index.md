@@ -34,6 +34,7 @@ Citadel records one ADR per architectural decision. Numbers are sequential; ADR-
 | [028](ADR-028.md) | Content taint travels with the tool call and refuses an agent approver | Accepted |
 | [029](ADR-029.md) | The sandbox shares no network with a control-plane store | Accepted |
 | [030](ADR-030-cache-partition-provenance.md) | Cache partitions key on resolved provenance | Accepted |
+| [031](ADR-031-specialist-selection.md) | The API selects the specialist before it mints the run token | Accepted |
 
 ## ADR-008 evolution roadmap
 
@@ -41,7 +42,7 @@ Citadel records one ADR per architectural decision. Numbers are sequential; ADR-
 |---|---|---|
 | v0.1 | Secure vertical slice | 001, 002, 003, 004, 005, 006, 007, 009, 010, 011, 012, 013, 014, 015, 019 |
 | v0.2 | Knowledge and real credentials | 016, 017, 019, 020, 025 |
-| v0.3 | Evaluation and cache | 017, 018 |
+| v0.3 | Evaluation and cache | 017, 018, 031 |
 | v0.4 | Protocols and routing | 018, 021 |
 
 Keep this table reconciled with `docs/milestones.md` at every milestone exit review.

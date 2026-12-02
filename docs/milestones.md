@@ -54,6 +54,7 @@ Design confirmed 2026-11-23. Four milestones, each with a demonstrable exit test
 - Exact + semantic cache with partition key `(tenant, entitlement_hash, agent, prompt_pack_version, model_version, tool_context_version, policy_version, authorization_model_id)`, where `model_version` is a concrete, pin-confirmed model and never an alias (ADR-030).
 - Tenant/permission change invalidation; red-team cross-tenant cache prompt test.
 - A documentation specialist that answers from retrieved context with no tool call, so the cache has a live caller instead of being implemented and unreachable (#343).
+- The API selects the specialist before it mints the run token: a reviewed intent table, `agent_id` as an override, and an ambiguous or unmatched task routed to the tool-less documentation pack. Recorded as `routing.decision` (ADR-031, #317).
 - Prometheus metrics (optional Grafana).
 
 **Exit criteria**
