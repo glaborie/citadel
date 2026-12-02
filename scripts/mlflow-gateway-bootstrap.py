@@ -182,7 +182,7 @@ def secret_key() -> str:
 def main() -> int:
     api_key = secret_key()
     api_base = os.environ.get("OMNIROUTE_BASE_URL", "http://omniroute:20128/v1")
-    model_name = os.environ.get("MODEL_ALIAS_FAST", "auto/best-fast")
+    model_name = os.environ.get("MODEL_ALIAS_FAST", "openrouter/deepseek/deepseek-v4.1-flash-1017")
     if not api_key:
         print(
             f"no OmniRoute key: set OMNIROUTE_API_KEY or mount {DEFAULT_KEY_FILE}",
