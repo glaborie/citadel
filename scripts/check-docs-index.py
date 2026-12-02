@@ -18,6 +18,8 @@ Run from the repository root (or through `make docs-check`):
 
 from __future__ import annotations
 
+import difflib
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -90,6 +92,42 @@ def is_index_page(path: Path) -> bool:
     return name == "readme.md" or path.stem.lower().endswith("index")
 
 
+NUMBERED = re.compile(r"^(?P<prefix>[a-z]+-?)(?P<number>\d+)", re.IGNORECASE)
+
+
+def similarity(page: Path, other: Path) -> float:
+    """How close two pages are, by path, and by number for a numbered series."""
+    left, right = NUMBERED.match(page.stem), NUMBERED.match(other.stem)
+    if left and right and left.group("prefix").lower() == right.group("prefix").lower():
+        distance = abs(int(left.group("number")) - int(right.group("number")))
+        return 1.0 / (1.0 + distance)
+    return difflib.SequenceMatcher(None, display(page).lower(), display(other).lower()).ratio()
+
+
+def closest_row(page: Path, rows: dict[Path, Path]) -> tuple[Path, Path] | None:
+    """The indexed page nearest `page`, and the index that rows it.
+
+    A missing page is often a rename, a typo or a page filed in the wrong
+    directory, so the nearest row is the one the author probably meant to edit.
+    """
+    candidates = {row: index for row, index in rows.items() if not is_index_page(row)}
+    if not candidates:
+        candidates = rows
+    if numbered := NUMBERED.match(page.stem):
+        siblings = [
+            candidate
+            for candidate in candidates
+            if (match := NUMBERED.match(candidate.stem))
+            and match.group("prefix").lower() == numbered.group("prefix").lower()
+        ]
+        if siblings:
+            candidates = {candidate: candidates[candidate] for candidate in siblings}
+    if not candidates:
+        return None
+    nearest = max(candidates, key=lambda candidate: similarity(page, candidate))
+    return nearest, candidates[nearest]
+
+
 def main() -> int:
     if not INDEX.is_file():
         print(f"check-docs-index: {display(INDEX)} is missing", file=sys.stderr)
@@ -106,13 +144,14 @@ def main() -> int:
         elif resolved.is_file():
             direct.add(resolved)
 
-    covered = set(direct)
+    rows: dict[Path, Path] = {page: INDEX for page in direct}
     for page in sorted(direct):
         if page.suffix == ".md" and is_index_page(page):
             for href in links(page.read_text(encoding="utf-8")):
                 child = resolve(page, href)
                 if child is not None and child.is_file():
-                    covered.add(child)
+                    rows.setdefault(child, page)
+    covered = set(rows)
 
     pages = [page for page in docs_pages() if page != INDEX]
     uncovered = [
@@ -127,6 +166,10 @@ def main() -> int:
         )
         for page in sorted(uncovered):
             print(f"  {display(page)}", file=sys.stderr)
+            nearest = closest_row(page, rows)
+            if nearest is not None:
+                row, index = nearest
+                print(f"    closest row: {display(row)} (in {display(index)})", file=sys.stderr)
         print(
             "Add a row to docs/README.md, or row the page in its directory's index.",
             file=sys.stderr,
