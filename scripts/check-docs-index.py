@@ -135,6 +135,7 @@ def main() -> int:
 
     direct: set[Path] = set()
     directories: set[Path] = set()
+    stale: dict[Path, Path] = {}
     for href in links(INDEX.read_text(encoding="utf-8")):
         resolved = resolve(INDEX, href)
         if resolved is None:
@@ -143,15 +144,24 @@ def main() -> int:
             directories.add(resolved)
         elif resolved.is_file():
             direct.add(resolved)
+        elif resolved.suffix == ".md":
+            # A row whose page is gone is usually a rename the author has not
+            # finished. Keep it as a suggestion, never as coverage.
+            stale.setdefault(resolved, INDEX)
 
     rows: dict[Path, Path] = {page: INDEX for page in direct}
     for page in sorted(direct):
         if page.suffix == ".md" and is_index_page(page):
             for href in links(page.read_text(encoding="utf-8")):
                 child = resolve(page, href)
-                if child is not None and child.is_file():
+                if child is None:
+                    continue
+                if child.is_file():
                     rows.setdefault(child, page)
+                elif child.suffix == ".md":
+                    stale.setdefault(child, page)
     covered = set(rows)
+    suggestions = {**stale, **rows}
 
     pages = [page for page in docs_pages() if page != INDEX]
     uncovered = [
@@ -166,7 +176,7 @@ def main() -> int:
         )
         for page in sorted(uncovered):
             print(f"  {display(page)}", file=sys.stderr)
-            nearest = closest_row(page, rows)
+            nearest = closest_row(page, suggestions)
             if nearest is not None:
                 row, index = nearest
                 print(f"    closest row: {display(row)} (in {display(index)})", file=sys.stderr)
