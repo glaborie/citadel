@@ -51,10 +51,10 @@ DLP looks for secrets, not for orders, so an origin that third parties can write
 needs a second control. Each catalog entry carries `content_origin`:
 `internal` output is the tenant's own infrastructure answering - container state,
 compose files, a write's receipt - and `external` output carries text outside
-parties chose. `read_logs`, `get_pr_status`, `search_repos`, `pr_diff`,
-`search_web` and `fetch_page` are external: a log line is written by whoever the
-service talks to, and a PR title, body or diff is written by whoever opened it
-(#240).
+parties chose. `read_logs`, `get_pr_status`, `search_repos`, `search_code`,
+`pr_diff`, `search_web` and `fetch_page` are external: a log line is written by
+whoever the service talks to, and a PR title, body, diff or code snippet is
+written by whoever authored it (#240).
 
 External output is handled exactly like fetched web content, on both execution
 paths: the sandbox result labels the text `untrusted_external` in place (before
@@ -100,6 +100,12 @@ marks `content_origin: external`, so the same labels apply: the text is prefixed
 `prompt_injection` to the trajectory, and the flags ride on `tool.call` and
 `run.end`. Its pinned `--json` fields and `--limit` fix the result shape and page
 size; the caller supplies the query and an optional numeric star filter.
+
+`search_code` is the same shape: `gh search code` in the sandbox, pinned `--json`
+fields and `--limit`, caller-supplied query and optional repository. The match
+snippets are code other people wrote, so the output carries the same
+`untrusted_external` label and injection scan, and goes through the same DLP gate
+because a snippet may contain a secret committed by mistake.
 
 ## T1 — Reversible write
 

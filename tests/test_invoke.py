@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 
 from citadel.policy import load_catalog
+from citadel.policy.catalog import ToolSpec
+from citadel.prompts import tool_manifest
 from citadel.tools import CommandDenied, build_argv, load_allowlist
 
 
@@ -60,10 +62,45 @@ def test_search_repos_refuses_an_unbounded_star_filter(stars: str) -> None:
         build_argv("search_repos", {"query": "trending", "stars": stars})
 
 
-def test_tools_without_a_command_cannot_execute() -> None:
-    for tool in ("search_code",):
-        with pytest.raises(CommandDenied, match="no allowlisted command"):
-            build_argv(tool, {})
+def test_search_code_builds_a_bounded_code_search() -> None:
+    """The caller chooses the query and the repository; the catalog pins the rest."""
+    argv, command = build_argv("search_code", {"query": "def main", "repo": "acme/infra"})
+
+    assert argv == [
+        "gh",
+        "search",
+        "code",
+        "--json",
+        "repository,path,url,textMatches",
+        "--limit",
+        "10",
+        "def main",
+        "--repo",
+        "acme/infra",
+    ]
+    assert command.id == "gh.search.code"
+
+
+def test_a_tool_without_a_command_cannot_execute() -> None:
+    placeholder = ToolSpec(name="placeholder", tier="T0", agent="docker")
+    with pytest.raises(CommandDenied, match="no allowlisted command"):
+        build_argv("placeholder", {}, catalog={"placeholder": placeholder})
+
+
+def test_every_advertised_tool_can_actually_be_built() -> None:
+    """What the manifest offers must not be a guaranteed 403 (#353)."""
+    catalog = load_catalog()
+    for agent in sorted({spec.agent for spec in catalog.values()}):
+        for entry in tool_manifest(agent):
+            spec = catalog[entry["name"]]
+            if spec.tier == "T2":
+                continue  # advertised so the model can see it is denied; never executes
+            if spec.transport == "http":
+                assert spec.service, f"{spec.name} calls no service"
+                continue
+            arguments = {param.name: "x" for param in spec.params if param.required}
+            argv, _ = build_argv(spec.name, arguments, body_path=BODY, catalog=catalog)
+            assert argv
 
 
 def test_open_remediation_pr_builds_a_draft_pr_from_a_branch() -> None:

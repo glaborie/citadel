@@ -49,8 +49,29 @@
     "search_code": {
       "tier": "T0",
       "agent": "github",
-      "command": null,
-      "params": []
+      "command": "gh.search.code",
+      "args": [
+        "--json",
+        "repository,path,url,textMatches",
+        "--limit",
+        "10"
+      ],
+      "params": [
+        {
+          "name": "query",
+          "in": "text",
+          "max_length": 200,
+          "required": true
+        },
+        {
+          "name": "repo",
+          "in": "flag",
+          "flag": "--repo",
+          "max_length": 128
+        }
+      ],
+      "content_origin": "external",
+      "note": "Finds a literal string in code. The caller chooses the query and an optional repository; the catalog fixes the result shape and the page size. Match snippets were written by whoever authored the repository, so the result is labelled untrusted_external and scanned for injection like a fetched page (#240)."
     },
     "search_web": {
       "tier": "T0",

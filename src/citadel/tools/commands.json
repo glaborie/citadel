@@ -223,6 +223,26 @@
       "content_note": "Repository descriptions are third-party text and may contain an instruction aimed at the model; output is labelled and DLP-checked."
     },
     {
+      "id": "gh.search.code",
+      "agent": "github",
+      "tier": "T0",
+      "argv": [
+        "gh",
+        "search",
+        "code"
+      ],
+      "flags": [],
+      "flags_with_value": [
+        "--repo",
+        "--language",
+        "--limit",
+        "--json"
+      ],
+      "max_positional": 1,
+      "content_risk": "possible",
+      "content_note": "Match snippets are code other people wrote; they may contain a secret committed by mistake or an instruction aimed at the model, so output is labelled and DLP-checked."
+    },
+    {
       "id": "gh.repo.view",
       "agent": "github",
       "tier": "T0",
