@@ -115,6 +115,23 @@ db-roles:  ## Create the per-service Postgres roles on an existing volume (#354)
 test:  ## Run the test suite (live tests skip themselves)
 	uv run pytest
 
+# Coverage-guided fuzzing for the three parsers on a security boundary: the argv
+# builder, the allowlist matcher and the DLP rule set. Atheris lives in the `fuzz`
+# group so `make check` does not install it. Each target is its own process,
+# because libFuzzer owns argv and the corpus; a crash writes the input to
+# .fuzz-artifacts/ and libFuzzer replays it on the next run.
+FUZZ_SECONDS ?= 30
+.PHONY: fuzz
+
+fuzz:  ## Fuzz the argv builder, allowlist matcher and DLP rules (FUZZ_SECONDS=30)
+	mkdir -p $(CURDIR)/.fuzz-artifacts
+	@set -e; for target in allowlist argv-builder dlp-rules; do \
+		echo "fuzzing $$target for $(FUZZ_SECONDS)s"; \
+		uv run --group fuzz --quiet python fuzz/fuzz_targets.py $$target \
+			-max_total_time=$(FUZZ_SECONDS) -max_len=4096 \
+			-artifact_prefix=$(CURDIR)/.fuzz-artifacts/; \
+	done
+
 .PHONY: check
 
 # What CI runs, in the same order, plus the smell gate at info severity. The
@@ -228,11 +245,16 @@ calibration-judge:  ## Judge the sample (needs the stack up; records scores, not
 		worker-orchestrator python /repo/scripts/judge-sample.py \
 		--alias $${JUDGE_ALIAS:-openrouter/deepseek/deepseek-v4.1-flash-1017} --version $(VERSION)
 
+# v1 keeps the bare `labels/`; every later version writes `labels-vN/`
+# (scripts/label-merge.py:29). Reading the v1 file under VERSION=2 measured the
+# previous rubric's pairs and reported its kappa (#416).
+CAL_LABELS = $(if $(filter 1,$(VERSION)),labels,labels-v$(VERSION))
+
 .PHONY: calibration-kappa
 calibration-kappa:  ## Pair labels with scores and measure kappa per dimension
 	uv run python scripts/label-merge.py --version $(VERSION)
 	for dim in plan grounding recovery escalation; do \
-		uv run python scripts/cohens_kappa.py evals/calibration/labels/$$dim.json; \
+		uv run python scripts/cohens_kappa.py evals/calibration/$(CAL_LABELS)/$$dim.json || test $$? -eq 2; \
 	done
 
 .PHONY: grafana-ui grafana-ui-off
