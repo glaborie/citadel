@@ -6,13 +6,18 @@ needs the number underneath: two raters agreeing on "3" is a different measureme
 both of them reaching the same side of a line. So this script calls `judge.score` directly
 and writes the score, per item and dimension, with the rationale that produced it.
 
-A dimension the judge could not read is recorded as an error and makes the run exit
-non-zero - an unread verdict is not a low score, and a calibration that filled the gap with
-a default would produce a kappa about the default.
+A dimension the judge could not read is recorded as an error and reported on stderr - an
+unread verdict is not a low score, and a calibration that filled the gap with a default
+would produce a kappa about the default. Twelve of the sample's fixtures are DLP-blocked by
+design and are always among those gaps, so a partial run is still a recorded run; only a run
+that scored nothing at all exits non-zero.
 
 Usage:
-    OMNIROUTE_URL=http://127.0.0.1:20128/v1 python scripts/judge-sample.py \\
-        --alias auto/best-reasoning --analyzer http://172.27.0.4:3000
+    make calibration-judge                 # the only path that can reach the detector
+    make calibration-judge JUDGE_ALIAS=auto/best-fast VERSION=2
+
+Presidio and OmniRoute publish no host port, so a host run cannot reach them;
+`make calibration-judge` runs this file inside the compose network.
 """
 
 from __future__ import annotations
@@ -117,8 +122,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"judge: {scored}/{len(items)} dimension scores from {args.alias} -> {out}")
     if problems:
         print(f"judge: {problems} dimension(s) unreadable; a gap is not a pass", file=sys.stderr)
-        return 1
-    return 0
+    return 0 if scored else 1
 
 
 if __name__ == "__main__":

@@ -219,7 +219,14 @@ calibration-check:  ## Sample, sheet and labels agree with what is committed
 
 .PHONY: calibration-judge
 calibration-judge:  ## Judge the sample (needs the stack up; records scores, not a verdict)
-	uv run python scripts/judge-sample.py --alias $${JUDGE_ALIAS:-auto/best-reasoning} --version $(VERSION)
+	# presidio and omniroute publish no host port, so the judge runs inside the
+	# network on the worker that already holds the DLP URL and the gateway key.
+	docker compose run --rm --no-deps \
+		--user $(shell id -u):$(shell id -g) \
+		-v $(CURDIR):/repo \
+		-e PYTHONPATH=/repo/src \
+		worker-orchestrator python /repo/scripts/judge-sample.py \
+		--alias $${JUDGE_ALIAS:-auto/best-reasoning} --version $(VERSION)
 
 .PHONY: calibration-kappa
 calibration-kappa:  ## Pair labels with scores and measure kappa per dimension

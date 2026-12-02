@@ -197,7 +197,7 @@ Next, in order:
    question, starting with the grounding 4/2 boundary and the recovery 4/1 boundary;
 2. have a second human label the same 30 items, so the next run has a ceiling to compare
    against - without it, a low kappa cannot distinguish a harsh judge from an ambiguous task;
-3. re-run `scripts/judge-sample.py` and `scripts/label-merge.py`, and only then consider a
+3. re-run `make calibration-judge` and `scripts/label-merge.py`, and only then consider a
    `gates: true`.
 
 ## Rubric v2: the two boundaries the v1 measurement condemned
