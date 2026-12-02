@@ -290,11 +290,12 @@ class RunRequest(BaseModel):
     # the belief that it could (#305). The tier is written to the ledger and the
     # trace, so an unranked value would mislabel the audit record.
     risk_tier: Literal["T0", "T1", "T2"] = "T0"
-    # Provenance the trajectory needs; an unspecified pack or alias is not
-    # reproducible, so the caller has to name them. The pack travels with the
-    # agent: before selection a caller cannot name the pack that will run.
+    # Provenance the trajectory needs. An absent alias means the worker routes
+    # the tier over the DLP-gated task (ADR-018 decision 4); a present one is an
+    # explicit override, like agent_id, for tests and operators who know the
+    # model they want (ADR-031 decision 2).
     prompt_pack_version: str | None = Field(default=None, min_length=1)
-    model_alias: str = Field(min_length=1)
+    model_alias: str | None = Field(default=None, min_length=1)
     # A task turns the run into a model-driven one and starts its workflow. No
     # task means the API only records the run, which is what the tenancy and
     # policy tests rely on.
@@ -734,6 +735,9 @@ def create_app(
         # Resolved before anything is claimed: a policy read that fails refuses
         # the run with no row behind it.
         entitlements = _entitlements(_checker(), principal) if body.task else []
+        # Empty means the worker routes the tier; the decided model comes back in
+        # `routing.model_decision` before the first call (ADR-018 decision 4).
+        model_alias = body.model_alias or ""
         run_id = str(uuid.uuid4())
         run_tokens = _mint_tokens(principal, run_id, selection, body.risk_tier)
         with tenant_connection(_dsn(), principal.tenant_id) as conn:
@@ -758,7 +762,7 @@ def create_app(
             "task_chars": len(body.task or ""),
             "tenant_id": principal.tenant_id,
             "agent_id": selection.primary,
-            "model_alias": body.model_alias,
+            "model_alias": model_alias,
             "risk_tier": body.risk_tier,
         }
         ref = AuditLedger(_dsn()).append(
@@ -772,7 +776,7 @@ def create_app(
                 "user_id": principal.user_id,
                 "agent_id": selection.primary,
                 "prompt_pack_version": prompt_pack_version,
-                "model_alias": body.model_alias,
+                "model_alias": model_alias,
                 "risk_tier": body.risk_tier,
                 "task_sha256": trace_inputs["task_sha256"],
                 "task_chars": trace_inputs["task_chars"],
@@ -787,7 +791,7 @@ def create_app(
             agent_id=selection.primary,
             risk_tier=body.risk_tier,
             prompt_pack_version=prompt_pack_version,
-            model_alias=body.model_alias,
+            model_alias=model_alias,
             # The text goes to the span, never to the ledger: the ledger keeps the hash.
             # In full mode the process's gate (configure below) screens it first; a
             # refused field ships as its hash.
@@ -812,7 +816,7 @@ def create_app(
                     agent_id=selection.primary,
                     tool="",
                     task=body.task,
-                    model_alias=body.model_alias,
+                    model_alias=model_alias,
                     prompt_pack_version=prompt_pack_version,
                     entitlements=entitlements,
                     run_tokens=run_tokens,

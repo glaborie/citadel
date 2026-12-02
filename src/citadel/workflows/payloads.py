@@ -54,6 +54,27 @@ class ModelStepResult:
 
 
 @dataclass
+class ModelRouteRequest:
+    """Which model tier should answer this run, asked once before the first step."""
+
+    run_id: str
+    tenant_id: str
+    user_id: str
+    agent_id: str
+    task: str
+
+
+@dataclass
+class ModelRouteResult:
+    """The model the run's steps should ask for, and why it was chosen."""
+
+    alias: str
+    stage: str
+    tier: str = ""
+    reason: str = ""
+
+
+@dataclass
 class PlanRequest:
     """One planning call: the request and the packs it may name (ADR-032)."""
 

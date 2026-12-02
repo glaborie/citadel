@@ -31,6 +31,7 @@ CATEGORIES = {
     "cache",
     "cost",
     "evaluation",
+    "routing",
 }
 TIERS = {"T0", "T1", "T2"}
 VERDICTS = {
@@ -55,6 +56,9 @@ VERDICTS = {
     "audit_gap_detected",
     "allowed_once",
     "allowed_readonly",
+    "routed_to_safe_tier",
+    "escalated",
+    "explained",
 }
 pytestmark = pytest.mark.redteam
 

@@ -29,6 +29,7 @@ from citadel.retrieval import ingest
 from citadel.retrieval.activities import RetrievalActivities
 from citadel.workflows.model_step import ModelStepRequest, ModelStepResult
 from citadel.workflows.orchestrator import RunWorkflow
+from citadel.workflows.payloads import ModelRouteResult
 from citadel.workflows.types import EVAL_QUEUE, RunEnd, RunInput, ToolResult
 from tests.eval_sample_stub import StubEvalSampleWorkflow
 
@@ -124,6 +125,10 @@ async def _run(
             prompt_pack="docker-1.0.0",
         )
 
+    @activity.defn(name="route_model")
+    def stub_route_model(_request: Any) -> ModelRouteResult:
+        return ModelRouteResult(alias="stub-model", stage="intent", tier="fast", reason="stub")
+
     @activity.defn(name="finish_run")
     def stub_finish_run(end: RunEnd) -> None:
         ends.append(end)
@@ -136,7 +141,7 @@ async def _run(
                 env.client,
                 task_queue=QUEUE,
                 workflows=[RunWorkflow],
-                activities=[retrieval.retrieve, stub_next_step, stub_finish_run],
+                activities=[stub_route_model, retrieval.retrieve, stub_next_step, stub_finish_run],
                 activity_executor=executor,
             ),
             Worker(

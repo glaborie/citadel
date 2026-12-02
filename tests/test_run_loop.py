@@ -27,6 +27,7 @@ from citadel.workflows.model_step import (
     ModelStepResult,
 )
 from citadel.workflows.orchestrator import RunWorkflow, child_workflow_id
+from citadel.workflows.payloads import ModelRouteResult
 from citadel.workflows.specialist import SpecialistWorkflow
 from citadel.workflows.types import (
     EVAL_QUEUE,
@@ -143,6 +144,10 @@ async def run_task(
             return next_step(request)
         return queue.pop(0) if len(queue) > 1 else queue[0]
 
+    @activity.defn(name="route_model")
+    def stub_route_model(_request: Any) -> ModelRouteResult:
+        return ModelRouteResult(alias="stub-model", stage="intent", tier="fast", reason="stub")
+
     @activity.defn(name="retrieve")
     def stub_retrieve(_request: RetrievalRequest) -> RetrievalOutcome:
         return RetrievalOutcome(status="refused", rule_id="retrieval.stubbed", detail="no evidence")
@@ -174,7 +179,7 @@ async def run_task(
                 env.client,
                 task_queue=QUEUE,
                 workflows=[RunWorkflow],
-                activities=[stub_retrieve, stub_next_step, stub_finish_run],
+                activities=[stub_route_model, stub_retrieve, stub_next_step, stub_finish_run],
                 activity_executor=executor,
             ),
             Worker(

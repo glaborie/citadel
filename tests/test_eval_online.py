@@ -379,3 +379,15 @@ def test_the_dataset_id_is_recovered_from_the_ledger() -> None:
     assert online.dataset_id_from(rows) == "d-newest"
     assert online.dataset_id_from([]) is None
     assert online.dataset_id_from([(1, json.dumps({"dataset_id": "d-json"}))]) == "d-json"
+
+
+def test_a_routed_run_takes_its_model_from_the_decision_event() -> None:
+    """A run that names no alias still keys its sample on what answered."""
+    from citadel.workflows.eval_activities import _sample_meta
+
+    events = [
+        {"type": "run.start", "model_alias": "", "prompt_pack_version": "docker-1.0.0"},
+        {"type": "routing.model_decision", "model": "openrouter/fast-id"},
+    ]
+
+    assert _sample_meta(events).model_alias == "openrouter/fast-id"

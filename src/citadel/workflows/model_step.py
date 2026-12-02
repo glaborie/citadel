@@ -24,6 +24,7 @@ from citadel.cache import AnswerCache, CacheHit, CacheKey, CacheUnavailable
 from citadel.entitlements import Entitlements
 from citadel.env import optional_secret
 from citadel.model import ModelUnavailable, OmniRouteClient, Reply, contains_tool_markup
+from citadel.model_routing import ModelDecision, Seams, TierError, choose_model, load_tiers
 from citadel.plans import Plan, PlanError, parse_plan
 from citadel.policy.version import (
     PinnedModel,
@@ -41,6 +42,12 @@ from citadel.workflows.payloads import (
 )
 from citadel.workflows.payloads import (
     GateResult as GateResult,
+)
+from citadel.workflows.payloads import (
+    ModelRouteRequest as ModelRouteRequest,
+)
+from citadel.workflows.payloads import (
+    ModelRouteResult as ModelRouteResult,
 )
 from citadel.workflows.payloads import (
     ModelStepRequest as ModelStepRequest,
@@ -1033,6 +1040,59 @@ class ModelActivities:
         )
 
 
+class RouteActivities:
+    """The one tier decision per run: nothing here calls the model."""
+
+    def __init__(self, *, audit: AuditLedger, embedder: Any = None, analyzer: Any = None) -> None:
+        self._audit = audit
+        self._embedder = embedder
+        self._analyzer = analyzer
+
+    def _record(self, request: ModelRouteRequest, decision: ModelDecision) -> None:
+        """The stage, tier, model and reason: a stage-1 match is explainable here."""
+        event = self._audit.append(
+            tenant_id=request.tenant_id,
+            event_type="routing.model_decision",
+            actor_type="agent",
+            actor_id=request.agent_id,
+            payload=_model_decision_payload(request, decision),
+        )
+        record_span(
+            "routing.model_decision",
+            run_id=request.run_id,
+            audit_id=getattr(event, "audit_id", ""),
+            stage=decision.stage,
+            model_tier=decision.tier,
+            model=decision.model,
+        )
+
+    @activity.defn
+    def route_model(self, request: ModelRouteRequest) -> ModelRouteResult:
+        """One tier decision per run, before the first step spends money.
+
+        A table fault is passed into the decision rather than raised: the run
+        keeps the deployment's default model, and the failure is in the ledger.
+        """
+        failure = ""
+        try:
+            table = load_tiers()
+        except TierError as exc:
+            table, failure = None, f"table: {exc}"
+        decision = choose_model(
+            request.task,
+            table=table,
+            failure=failure,
+            seams=Seams(embedder=self._embedder, opener=self._analyzer),
+        )
+        self._record(request, decision)
+        return ModelRouteResult(
+            alias=decision.alias,
+            stage=decision.stage,
+            tier=decision.tier,
+            reason=decision.reason,
+        )
+
+
 @dataclass(frozen=True)
 class _PlanRefusal:
     """Why a plan was not produced, in the shape both the ledger and the caller need."""
@@ -1142,6 +1202,24 @@ def _synthesis_body(request: SynthesisRequest) -> str:
     if request.artefacts:
         lines.append("Artefacts:\n" + "\n".join(request.artefacts))
     return "\n\n".join(lines)
+
+
+def _model_decision_payload(request: ModelRouteRequest, decision: ModelDecision) -> dict[str, Any]:
+    """The event the ledger keeps: no task text, the rule ids prove the stage."""
+    return {
+        "run_id": request.run_id,
+        "stage": decision.stage,
+        "model_tier": decision.tier,
+        "model_alias": decision.alias,
+        "model": decision.model,
+        "reports": decision.reports,
+        "reason": decision.reason,
+        "matched_rule_ids": list(decision.matched_rule_ids),
+        "score": round(decision.score, 6),
+        "failure": decision.failure,
+        "table_sha256": decision.table_sha256,
+        "task_sha256": hashlib.sha256(request.task.encode()).hexdigest(),
+    }
 
 
 def _call_payload(status: str, prompt: Prompt, prompt_digest: str, reply: Reply) -> dict[str, Any]:

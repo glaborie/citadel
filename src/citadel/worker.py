@@ -148,9 +148,11 @@ def _orchestrator_activities(dsn: str, audit: AuditLedger) -> list[Any]:
     model_activities = model_step.ModelActivities(
         dsn=dsn, audit=audit, cache=_answer_cache(dsn, embedder)
     )
+    route_activities = model_step.RouteActivities(audit=audit, embedder=embedder)
     return [
         run_activities.finish_run,
         run_activities.record_plan_step,
+        route_activities.route_model,
         model_activities.next_step,
         model_activities.plan_task,
         model_activities.gate_node,

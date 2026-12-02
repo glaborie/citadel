@@ -22,6 +22,7 @@ from citadel.workflows.orchestrator import RunWorkflow, _outcome
 from citadel.workflows.payloads import (
     GateRequest,
     GateResult,
+    ModelRouteResult,
     ModelStepRequest,
     ModelStepResult,
     PlanRequest,
@@ -230,6 +231,10 @@ def build(script: Script) -> list[Any]:
     def record_plan_step(step: PlanStep) -> None:
         script.steps.append(step)
 
+    @activity.defn(name="route_model")
+    def route_model(_request: Any) -> ModelRouteResult:
+        return ModelRouteResult(alias="stub-model", stage="intent", tier="fast", reason="stub")
+
     @activity.defn(name="finish_run")
     def finish_run(end: RunEnd) -> None:
         script.ends.append(end)
@@ -254,7 +259,16 @@ def build(script: Script) -> list[Any]:
             output={"stdout": stdout},
         )
 
-    return [retrieve, plan_task, gate_node, synthesise, next_step, record_plan_step, finish_run]
+    return [
+        route_model,
+        retrieve,
+        plan_task,
+        gate_node,
+        synthesise,
+        next_step,
+        record_plan_step,
+        finish_run,
+    ]
 
 
 async def run(
