@@ -14,6 +14,9 @@ __pycache__/
 coverage.xml
 .mypy_cache/
 .ruff_cache/
+# Hypothesis' example database and the Atheris crash corpus (make fuzz)
+.hypothesis/
+.fuzz-artifacts/
 dist/
 build/
 
