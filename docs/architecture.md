@@ -133,7 +133,8 @@ Failure policy: DLP detector unavailable, a detector answer the reader cannot pa
 - **Docker specialist** — read-only host inspection; `restart_service` only as a T1 write.
 - **GitHub specialist** — read repository/docs; `open_remediation_pr` only as a T1 write.
 - **Researcher** — `search_web` and `fetch_page` only; produces cited findings and recommendations, never executes infrastructure actions.
-- **Documentation specialist** — answers from the tenant's retrieved corpus and has no tool at all. It is the one pack that declares `requires_tool: false`, so its first reply is an answer and the only first step the answer cache may store (#343). It has no worker: a tool request from it denies as `delegation.unknown_agent`.
+- **Documentation specialist** — answers from the tenant's retrieved corpus and has no tool at all. It declares `requires_tool: false`, so its first reply is an answer and the only first step the answer cache may store (#343). It has no worker: a tool request from it denies as `delegation.unknown_agent`.
+- **Planner** — decomposes a compound request into specialist nodes and judges the conditional ones; it has no worker and no tools, and its reply is validated data, never authority (ADR-032).
 
 Each acting specialist is a child workflow with its own versioned `SKILL.md` pack; the documentation specialist answers on the orchestrator's model loop. Skills are documentation with progressive disclosure — an index first, full text on demand. They cannot declare tools, widen allowlists or override policy. Tool permissions live in OpenFGA and manifests.
 

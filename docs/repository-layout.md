@@ -23,7 +23,7 @@ the answer for "what exactly is in there".
 | `scripts/` | Operator and one-shot scripts; most `make` targets call one |
 | `secrets/citadel.env` | SOPS+age ciphertext. Plaintext is never tracked |
 | `.sops.yaml` | The age recipient that file is encrypted to |
-| `skills/` | The four hash-pinned packs (`docker`, `docs`, `github`, `researcher`) and their manifest |
+| `skills/` | The five hash-pinned packs (`docker`, `docs`, `github`, `planner`, `researcher`) and their manifest |
 | `squid/github-egress.conf` | The sandbox's only egress allowlist |
 | `knowledge/` | The operator corpus mounted into ingest; only `.gitkeep` is tracked |
 | `evals/` | Golden trajectories, calibration data and `baseline.json` |

@@ -32,8 +32,8 @@ a trajectory that claims it came from a run is wrong.
 |---|---|---|
 | `run.start` | the API's run-submit route | live |
 | `routing.decision` | the API's run-submit route | live |
-| `plan.created` | the orchestrator's `plan_task` activity | not yet - ADR-032, no producer yet |
-| `plan.rejected` | the orchestrator's `plan_task` activity | not yet - ADR-032, no producer yet |
+| `plan.created` | `ModelActivities.plan_task` | not yet - ADR-032, no run calls it yet |
+| `plan.rejected` | `ModelActivities.plan_task` | not yet - ADR-032, no run calls it yet |
 | `plan.gate` | the orchestrator's gate step | not yet - ADR-032, no producer yet |
 | `plan.step` | the orchestrator's node runner | not yet - ADR-032, no producer yet |
 | `model.call` | `ModelActivities._record`, refusals included | live |

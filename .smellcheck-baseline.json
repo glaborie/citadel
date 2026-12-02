@@ -2787,6 +2787,20 @@
       "pattern": "SC803",
       "line": 1,
       "name": "Excessive Fan-Out"
+    },
+    {
+      "fingerprint": "84a4dfbb5081",
+      "file": "src/citadel/workflows/model_step.py",
+      "pattern": "SC301",
+      "line": 146,
+      "name": "Extract Class"
+    },
+    {
+      "fingerprint": "4263fb94e99c",
+      "file": "src/citadel/workflows/model_step.py",
+      "pattern": "SC804",
+      "line": 146,
+      "name": "High Response for Class"
     }
   ]
 }
