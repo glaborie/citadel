@@ -188,7 +188,7 @@ class RunWorkflow:
             agent_id=item.agent_id,
             tool=item.tool,
             arguments=item.arguments,
-            run_token=item.run_token,
+            run_token=item.run_tokens.get(item.agent_id, ""),
             approval_ttl_seconds=item.approval_ttl_seconds,
         )
         return await workflow.execute_child_workflow(
@@ -298,7 +298,7 @@ class RunWorkflow:
                 tool=step.tool,
                 arguments=step.arguments,
                 content_flags=sorted(flags),
-                run_token=item.run_token,
+                run_token=item.run_tokens.get(item.agent_id, ""),
                 approval_ttl_seconds=item.approval_ttl_seconds,
             )
             tool_result = await workflow.execute_child_workflow(

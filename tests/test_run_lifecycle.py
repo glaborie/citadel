@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any
 
+import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -18,6 +19,7 @@ from citadel.api import app as api_app
 from citadel.api.app import create_app
 from citadel.contracts import (
     APPROVE_SIGNAL,
+    MAX_PLAN_NODES,
     ORCHESTRATOR_QUEUE,
     RUN_WORKFLOW,
     ApprovalDecision,
@@ -120,7 +122,7 @@ def test_run_start_records_pinned_provenance(
     response = http.post("/runs", json=_body(), headers={"Authorization": f"Bearer {token}"})
 
     assert response.status_code == 201, response.text
-    assert len(ledger.events) == 1
+    assert [item["event_type"] for item in ledger.events] == ["run.start", "routing.decision"]
     event = ledger.events[0]
     assert event["event_type"] == "run.start"
     assert event["payload"]["prompt_pack_version"] == PACK
@@ -211,8 +213,12 @@ def test_a_workflow_that_does_not_start_is_not_reported_as_started(
     assert "was recorded but its workflow did not start" in response.json()["detail"]
     # The transport's own text is logged, never echoed to the caller (#305).
     assert "temporal is down" not in response.json()["detail"]
-    assert [event["event_type"] for event in ledger.events] == ["run.start", "run.end"]
-    assert ledger.events[1]["payload"]["safety_flags"] == ["workflow_not_started"]
+    assert [event["event_type"] for event in ledger.events] == [
+        "run.start",
+        "routing.decision",
+        "run.end",
+    ]
+    assert ledger.events[2]["payload"]["safety_flags"] == ["workflow_not_started"]
 
 
 def test_a_run_carries_the_documents_the_subject_may_read(
@@ -317,9 +323,7 @@ class _FakeTemporal:
         self.started: list[tuple[str, Any, str, str]] = []
         self.signalled: list[tuple[str, str, Any]] = []
 
-    async def start_workflow(
-        self, name: str, item: Any, *, id: str, task_queue: str
-    ) -> None:
+    async def start_workflow(self, name: str, item: Any, *, id: str, task_queue: str) -> None:
         self.started.append((name, item, id, task_queue))
 
     def get_workflow_handle(self, workflow_id: str) -> _FakeHandle:
@@ -361,3 +365,151 @@ def test_the_api_holds_one_connection_and_uses_the_registered_names() -> None:
     assert app.state.temporal is client, "a second request must reuse the connection"
     assert client.started == [(RUN_WORKFLOW, item, f"run-{item.run_id}", ORCHESTRATOR_QUEUE)]
     assert client.signalled == [("run-1-0-restart_service", APPROVE_SIGNAL, decision)]
+
+
+ROUTED_TASK = (
+    "look at what is wrong with container checkout-api, then log an issue in github if needed"
+)
+
+
+def _routed_body() -> dict[str, Any]:
+    return {"risk_tier": "T0", "model_alias": "auto/best-fast", "task": ROUTED_TASK}
+
+
+def test_a_task_without_an_agent_is_routed_and_minted_per_candidate(
+    client: tuple[TestClient, FakeLedger],
+    rsa_key: rsa.RSAPrivateKey,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ADR-032: the router's candidates are the packs the run may use, and each gets a token."""
+    http, ledger = client
+    token = user_token(rsa_key, tenant="lab-a")
+    submitted: list[Any] = []
+
+    async def fake_start(_app: Any, item: Any) -> None:
+        submitted.append(item)
+
+    monkeypatch.setattr(api_app, "start_run", fake_start)
+
+    response = http.post("/runs", json=_routed_body(), headers={"Authorization": f"Bearer {token}"})
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["agent_id"] == "github", "the request asks for an issue to be logged"
+    assert body["candidates"] == ["docker", "github"]
+    item = submitted[0]
+    assert item.agent_id == "github"
+    assert item.prompt_pack_version == load_pack("github").name
+    assert set(item.run_tokens) == {"docker", "github"}
+    for agent, run_token in item.run_tokens.items():
+        claims = jwt.decode(run_token, options={"verify_signature": False})
+        assert claims["agent"] == agent, "a candidate's token names only itself (ADR-027)"
+        assert claims["run_id"] == item.run_id
+
+    decision = ledger.events[1]["payload"]
+    assert decision["source"] == "intent"
+    assert decision["decision"] == "planned"
+    assert decision["agent_id"] == "github"
+    assert decision["candidates"] == ["docker", "github"]
+    assert decision["table_sha256"].startswith("sha256:")
+    assert decision["task_sha256"] == ledger.events[0]["payload"]["task_sha256"]
+    assert ROUTED_TASK not in str(ledger.events), "the ledger keeps the hash, never the text"
+
+
+def test_a_fallback_task_runs_the_tool_less_pack(
+    client: tuple[TestClient, FakeLedger],
+    rsa_key: rsa.RSAPrivateKey,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    http, ledger = client
+    token = user_token(rsa_key, tenant="lab-a")
+    submitted: list[Any] = []
+
+    async def fake_start(_app: Any, item: Any) -> None:
+        submitted.append(item)
+
+    monkeypatch.setattr(api_app, "start_run", fake_start)
+
+    response = http.post(
+        "/runs",
+        json={"risk_tier": "T0", "model_alias": "auto/best-fast", "task": "write me a poem"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["candidates"] == ["docs"]
+    assert submitted[0].agent_id == "docs"
+    assert set(submitted[0].run_tokens) == {"docs"}
+    assert ledger.events[1]["payload"]["decision"] == "fallback"
+
+
+def test_an_override_is_recorded_as_the_decision_it_bypassed(
+    client: tuple[TestClient, FakeLedger],
+    rsa_key: rsa.RSAPrivateKey,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    http, ledger = client
+    token = user_token(rsa_key, tenant="lab-a")
+
+    async def fake_start(_app: Any, item: Any) -> None:
+        return None
+
+    monkeypatch.setattr(api_app, "start_run", fake_start)
+
+    response = http.post(
+        "/runs",
+        json=_body() | {"task": "which containers are running?"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 201, response.text
+    decision = ledger.events[1]["payload"]
+    assert decision["source"] == "override"
+    assert decision["decision"] == "selected"
+    assert decision["candidates"] == ["docker"]
+    assert decision["table_sha256"] == "", "an override never consulted the table"
+
+
+@pytest.mark.parametrize("dropped", ["agent_id", "prompt_pack_version"])
+def test_the_agent_and_the_pack_travel_together(
+    client: tuple[TestClient, FakeLedger],
+    rsa_key: rsa.RSAPrivateKey,
+    dropped: str,
+) -> None:
+    http, ledger = client
+    body = _body() | {"task": "which containers are running?"}
+    del body[dropped]
+
+    response = http.post(
+        "/runs", json=body, headers={"Authorization": f"Bearer {user_token(rsa_key)}"}
+    )
+
+    assert response.status_code == 400
+    assert (
+        "travel together" in response.json()["detail"]
+        or "send agent_id" in response.json()["detail"]
+    )
+    assert ledger.events == []
+
+
+def test_a_run_without_a_task_must_name_an_agent(
+    client: tuple[TestClient, FakeLedger], rsa_key: rsa.RSAPrivateKey
+) -> None:
+    http, ledger = client
+    body = {"risk_tier": "T0", "model_alias": "auto/best-fast"}
+
+    response = http.post(
+        "/runs", json=body, headers={"Authorization": f"Bearer {user_token(rsa_key)}"}
+    )
+
+    assert response.status_code == 400
+    assert "must name an agent" in response.json()["detail"]
+    assert ledger.events == []
+
+
+def test_the_token_ttl_covers_one_approval_per_candidate() -> None:
+    one = max(300, api_app.APPROVAL_TTL_SECONDS + api_app.EXECUTION_MARGIN_SECONDS)
+    two = max(300, 2 * api_app.APPROVAL_TTL_SECONDS + api_app.EXECUTION_MARGIN_SECONDS)
+    assert api_app.run_token_ttl(1) == one
+    assert api_app.run_token_ttl(2) == two
+    assert api_app.run_token_ttl(99) == api_app.run_token_ttl(MAX_PLAN_NODES)

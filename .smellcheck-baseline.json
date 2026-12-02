@@ -2780,6 +2780,13 @@
       "pattern": "SC505",
       "line": 1,
       "name": "Shotgun Surgery"
+    },
+    {
+      "fingerprint": "ca6211794563",
+      "file": "src/citadel/api/app.py",
+      "pattern": "SC803",
+      "line": 1,
+      "name": "Excessive Fan-Out"
     }
   ]
 }

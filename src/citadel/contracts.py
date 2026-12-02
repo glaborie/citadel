@@ -51,6 +51,10 @@ WORKER_QUEUES: Final = {**TASK_QUEUES, "evals": EVAL_QUEUE}
 # the value used when nothing supplies one, matching ADR-009's five minutes.
 DEFAULT_APPROVAL_TTL_SECONDS: Final = 300
 MAX_ATTEMPTS: Final = 3
+# A planned run may gate at most this many specialist nodes (ADR-032). It bounds
+# the plan schema and the run token's lifetime: every node may spend one approval
+# wait, so the API mints a TTL that covers the worst case.
+MAX_PLAN_NODES: Final = 4
 
 
 @dataclass
@@ -150,9 +154,11 @@ class RunInput:
     # three T0 tools spends every step on them and never gets one to answer,
     # ending `budget_exceeded` with no answer and no policy violation (#274).
     max_steps: int = 6
-    # Minted by the API at POST /runs. Every sandbox call re-presents it, so a
-    # workload on the internal network cannot act as an agent it has no token for.
-    run_token: str = ""
+    # Minted by the API at POST /runs, one per routed candidate (ADR-032). Every
+    # sandbox call re-presents the token for its own agent, so a workload on the
+    # internal network cannot act as an agent it has no token for. A single-pack
+    # run is a one-entry map.
+    run_tokens: dict[str, str] = field(default_factory=dict)
     # Set once by the API from CITADEL_APPROVAL_TTL_SECONDS, then carried to every
     # `ToolCall` this run proposes (#245).
     approval_ttl_seconds: int = DEFAULT_APPROVAL_TTL_SECONDS

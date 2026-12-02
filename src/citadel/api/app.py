@@ -31,6 +31,7 @@ from citadel.audit import AuditLedger
 from citadel.contracts import (
     APPROVE_SIGNAL,
     DEFAULT_APPROVAL_TTL_SECONDS,
+    MAX_PLAN_NODES,
     ORCHESTRATOR_QUEUE,
     RUN_WORKFLOW,
     ApprovalDecision,
@@ -61,6 +62,8 @@ from citadel.policy.openfga import build_checker
 from citadel.ratelimit import RunBudget, approvals_per_minute, runs_per_minute
 from citadel.reads import AUDIT_SORTS, PAGE_LIMIT, RUN_SORTS, AuditQuery, RunQuery, order_by
 from citadel.retrieval.errors import QueryRefused
+from citadel.routing import SELECTED, Route, RoutingError, load_table
+from citadel.routing import route as select_specialists
 from citadel.runs import PostgresRunStore
 from citadel.skills import SkillPack, SkillPackError, SkillPackMissing, load_pack
 
@@ -214,8 +217,15 @@ def _events_for_run(conn: Any, run_id: str) -> tuple[list[Any], list[Any]]:
     return events, calls
 
 
-def run_token_ttl() -> int:
-    return max(DEFAULT_TTL_SECONDS, APPROVAL_TTL_SECONDS + EXECUTION_MARGIN_SECONDS)
+def run_token_ttl(candidates: int = 1) -> int:
+    # A planned run can spend one approval wait per node (ADR-032), and a node can
+    # only run a candidate's pack, so the candidate count bounds the worst case.
+    # A single-pack run keeps today's TTL; a compound one gets what it needs.
+    nodes = max(1, min(candidates, MAX_PLAN_NODES))
+    return max(
+        DEFAULT_TTL_SECONDS,
+        nodes * APPROVAL_TTL_SECONDS + EXECUTION_MARGIN_SECONDS,
+    )
 
 
 class AuthorizeRequest(BaseModel):
@@ -243,6 +253,16 @@ class ApprovalRequest(BaseModel):
 
 
 @dataclass(frozen=True)
+class RoutingRecord:
+    """One selection, as the ledger and the trace record it."""
+
+    selection: Route
+    source: str
+    table_digest: str
+    task_sha256: str
+
+
+@dataclass(frozen=True)
 class Approver:
     """A verified decision-maker: a Keycloak user or a run-token agent.
 
@@ -262,15 +282,18 @@ class RunRequest(BaseModel):
     # A client must not be able to smuggle a tenant or user into the body.
     model_config = ConfigDict(extra="forbid")
 
-    agent_id: str = Field(min_length=1)
+    # Absent means the router selects (ADR-031). It stays an explicit override for
+    # tests, the red-team harness and operators who know the pack they want (#446).
+    agent_id: str | None = Field(default=None, min_length=1)
     # No scopes field: the run carries the caller's verified Keycloak roles, so
     # a body cannot widen its own authority, and accepting the key only invited
     # the belief that it could (#305). The tier is written to the ledger and the
     # trace, so an unranked value would mislabel the audit record.
     risk_tier: Literal["T0", "T1", "T2"] = "T0"
     # Provenance the trajectory needs; an unspecified pack or alias is not
-    # reproducible, so the caller has to name them.
-    prompt_pack_version: str = Field(min_length=1)
+    # reproducible, so the caller has to name them. The pack travels with the
+    # agent: before selection a caller cannot name the pack that will run.
+    prompt_pack_version: str | None = Field(default=None, min_length=1)
     model_alias: str = Field(min_length=1)
     # A task turns the run into a model-driven one and starts its workflow. No
     # task means the API only records the run, which is what the tenancy and
@@ -555,50 +578,186 @@ def create_app(
             # The deployment is broken, the request is not: do not invite a retry.
             raise HTTPException(status_code=503, detail=f"skill pack unusable: {exc}") from exc
 
-    @app.post("/runs", status_code=201)
-    async def create_run(
-        body: RunRequest, principal: Annotated[Principal, Depends(budgeted_principal)]
-    ) -> dict[str, Any]:
-        # Provenance is only reproducible if it names content this deployment
-        # actually has, so the caller's label is checked, never trusted.
-        pack = _pack(body.agent_id)
-        if body.prompt_pack_version != pack.name:
+    def _override(agent: str, body: RunRequest) -> tuple[Route, str]:
+        if body.prompt_pack_version is None:
+            raise HTTPException(
+                status_code=400,
+                detail="agent_id and prompt_pack_version travel together; send both or neither",
+            )
+        return (
+            Route(
+                candidates=(agent,),
+                primary=agent,
+                matched_rule_ids=(),
+                decision=SELECTED,
+            ),
+            "",
+        )
+
+    def _routed(body: RunRequest) -> tuple[Route, str]:
+        if body.prompt_pack_version is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="prompt_pack_version names a pack; send agent_id with it, or neither",
+            )
+        if not body.task:
+            raise HTTPException(status_code=400, detail="a run with no task must name an agent")
+        try:
+            table = load_table()
+        except RoutingError as exc:
+            raise HTTPException(
+                status_code=503, detail=f"routing table unusable: {exc}"
+            ) from exc
+        return select_specialists(body.task, table), table.digest
+
+    def _select(body: RunRequest) -> tuple[Route, str, str]:
+        """The candidates, the table digest and where the choice came from.
+
+        An override is the caller's explicit choice and is still validated. A
+        routed run cannot outrun the table, and a table the deployment cannot
+        trust is a 503: the request is fine, the deployment is not.
+        """
+        if body.agent_id is not None:
+            selection, digest = _override(body.agent_id, body)
+            return selection, digest, "override"
+        selection, digest = _routed(body)
+        return selection, digest, "intent"
+
+    def _primary_pack(selection: Route, body: RunRequest) -> SkillPack:
+        """Load the primary pack and check the caller's label against it."""
+        pack = _pack(selection.primary)
+        if body.prompt_pack_version is not None and body.prompt_pack_version != pack.name:
             raise HTTPException(
                 status_code=400,
                 detail=(
                     f"unknown prompt_pack_version {body.prompt_pack_version!r};"
-                    f" agent {body.agent_id!r} runs {pack.name!r}"
+                    f" agent {selection.primary!r} runs {pack.name!r}"
                 ),
             )
+        return pack
+
+    def _mint_tokens(
+        principal: Principal, run_id: str, selection: Route, risk_tier: str
+    ) -> dict[str, str]:
+        """One token per routed candidate: a plan may only run a pack it holds."""
+        key = _key()
+        ttl = run_token_ttl(len(selection.candidates))
+        return {
+            candidate: mint_run_token(
+                principal,
+                agent_id=candidate,
+                scopes=frozenset(principal.roles),
+                risk_tier=risk_tier,
+                private_key=key,
+                run_id=run_id,
+                ttl_seconds=ttl,
+            )[0]
+            for candidate in selection.candidates
+        }
+
+    def _routing_payload(run_id: str, record: RoutingRecord) -> dict[str, Any]:
+        """No task text, no rule pattern, and the digest proves which table chose."""
+        selection = record.selection
+        return {
+            "run_id": run_id,
+            "source": record.source,
+            "decision": selection.decision,
+            "agent_id": selection.primary,
+            "candidates": list(selection.candidates),
+            "matched_rule_ids": list(selection.matched_rule_ids),
+            "table_sha256": record.table_digest,
+            "task_sha256": record.task_sha256,
+        }
+
+    def _record_routing(run_id: str, principal: Principal, record: RoutingRecord) -> None:
+        selection = record.selection
+        ref = AuditLedger(_dsn()).append(
+            tenant_id=principal.tenant_id,
+            event_type="routing.decision",
+            actor_type="user",
+            actor_id=principal.user_id,
+            payload=_routing_payload(run_id, record),
+        )
+        telemetry.record_span(
+            "routing.decision",
+            run_id=run_id,
+            audit_id=ref.audit_id,
+            tenant_id=principal.tenant_id,
+            agent_id=selection.primary,
+            source=record.source,
+            decision=selection.decision,
+            candidates=list(selection.candidates),
+        )
+
+    def _abandon(run_id: str, principal: Principal, exc: Exception) -> None:
+        """The workflow did not start: close the run and keep the failure visible."""
+        with tenant_connection(_dsn(), principal.tenant_id) as conn:
+            conn.execute("UPDATE runs SET status = 'failed' WHERE id = %s", (run_id,))
+        AuditLedger(_dsn()).append(
+            tenant_id=principal.tenant_id,
+            event_type="run.end",
+            actor_type="user",
+            actor_id=principal.user_id,
+            payload={
+                "run_id": run_id,
+                "outcome": "failed",
+                "citation_ids": [],
+                "safety_flags": ["workflow_not_started"],
+            },
+        )
+        # The transport error can name a host, a namespace or a token:
+        # it goes to the log, and the caller is told only what happened.
+        logging.getLogger(__name__).warning(
+            "run %s recorded but its workflow did not start: %s", run_id, exc
+        )
+        raise HTTPException(
+            status_code=503,
+            detail=f"run {run_id} was recorded but its workflow did not start",
+        ) from exc
+
+    async def _submit(item: RunInput, run_id: str, principal: Principal) -> None:
+        try:
+            await start_run(app, item)
+        except Exception as exc:
+            _abandon(run_id, principal, exc)
+
+    @app.post("/runs", status_code=201)
+    async def create_run(
+        body: RunRequest, principal: Annotated[Principal, Depends(budgeted_principal)]
+    ) -> dict[str, Any]:
+        selection, table_digest, source = _select(body)
+        # Provenance is only reproducible if it names content this deployment
+        # actually has, so the pack is loaded, never trusted. A routed run
+        # records the primary pack; a plan records each node's own pack when it
+        # exists (ADR-032).
+        prompt_pack_version = _primary_pack(selection, body).name
         # Resolved before anything is claimed: a policy read that fails refuses
         # the run with no row behind it.
         entitlements = _entitlements(_checker(), principal) if body.task else []
         run_id = str(uuid.uuid4())
-        token, context = mint_run_token(
-            principal,
-            agent_id=body.agent_id,
-            scopes=frozenset(principal.roles),
-            risk_tier=body.risk_tier,
-            private_key=_key(),
-            run_id=run_id,
-            ttl_seconds=run_token_ttl(),
-        )
+        run_tokens = _mint_tokens(principal, run_id, selection, body.risk_tier)
         with tenant_connection(_dsn(), principal.tenant_id) as conn:
             conn.execute(
                 "INSERT INTO runs (id, tenant_id, user_id, agent_id, risk_tier)"
                 " VALUES (%s, %s, %s, %s, %s)",
-                (run_id, principal.tenant_id, principal.user_id, body.agent_id, body.risk_tier),
+                (
+                    run_id,
+                    principal.tenant_id,
+                    principal.user_id,
+                    selection.primary,
+                    body.risk_tier,
+                ),
             )
         # Written after the row exists, so a recorded trajectory always names a
         # real run. If this fails the request fails and no run is claimed.
         # What the trace's root span carries. The task text stays out of both stores; the
         # hash proves which text ran. The worker re-sends this dict when it closes the span,
         # because a second write to a span id replaces the first rather than merging.
-        trace_inputs = {
+        trace_inputs: dict[str, Any] = {
             "task_sha256": hashlib.sha256(body.task.encode()).hexdigest() if body.task else "",
             "task_chars": len(body.task or ""),
             "tenant_id": principal.tenant_id,
-            "agent_id": body.agent_id,
+            "agent_id": selection.primary,
             "model_alias": body.model_alias,
             "risk_tier": body.risk_tier,
         }
@@ -611,8 +770,8 @@ def create_app(
                 "run_id": run_id,
                 "tenant_id": principal.tenant_id,
                 "user_id": principal.user_id,
-                "agent_id": body.agent_id,
-                "prompt_pack_version": body.prompt_pack_version,
+                "agent_id": selection.primary,
+                "prompt_pack_version": prompt_pack_version,
                 "model_alias": body.model_alias,
                 "risk_tier": body.risk_tier,
                 "task_sha256": trace_inputs["task_sha256"],
@@ -625,61 +784,50 @@ def create_app(
             run_id=run_id,
             audit_id=ref.audit_id,
             tenant_id=principal.tenant_id,
-            agent_id=body.agent_id,
+            agent_id=selection.primary,
             risk_tier=body.risk_tier,
-            prompt_pack_version=body.prompt_pack_version,
+            prompt_pack_version=prompt_pack_version,
             model_alias=body.model_alias,
             # The text goes to the span, never to the ledger: the ledger keeps the hash.
             # In full mode the process's gate (configure below) screens it first; a
             # refused field ships as its hash.
             inputs={**trace_inputs, "task": body.task or ""},
         )
+        _record_routing(
+            run_id,
+            principal,
+            RoutingRecord(
+                selection=selection,
+                source=source,
+                table_digest=table_digest,
+                task_sha256=str(trace_inputs["task_sha256"]),
+            ),
+        )
         if body.task:
-            try:
-                await start_run(
-                    app,
-                    RunInput(
-                        run_id=run_id,
-                        tenant_id=principal.tenant_id,
-                        user_id=principal.user_id,
-                        agent_id=body.agent_id,
-                        tool="",
-                        task=body.task,
-                        model_alias=body.model_alias,
-                        prompt_pack_version=body.prompt_pack_version,
-                        entitlements=entitlements,
-                        run_token=token,
-                        approval_ttl_seconds=APPROVAL_TTL_SECONDS,
-                    ),
-                )
-            except Exception as exc:
-                # The row and the run.start audit exist, so say what happened:
-                # recorded, not started. A 201 here would be a lie.
-                with tenant_connection(_dsn(), principal.tenant_id) as conn:
-                    conn.execute("UPDATE runs SET status = 'failed' WHERE id = %s", (run_id,))
-                AuditLedger(_dsn()).append(
+            await _submit(
+                RunInput(
+                    run_id=run_id,
                     tenant_id=principal.tenant_id,
-                    event_type="run.end",
-                    actor_type="user",
-                    actor_id=principal.user_id,
-                    payload={
-                        "run_id": run_id,
-                        "outcome": "failed",
-                        "citation_ids": [],
-                        "safety_flags": ["workflow_not_started"],
-                    },
-                )
-                # The transport error can name a host, a namespace or a token:
-                # it goes to the log, and the caller is told only what happened.
-                logging.getLogger(__name__).warning(
-                    "run %s recorded but its workflow did not start: %s", run_id, exc
-                )
-                raise HTTPException(
-                    status_code=503,
-                    detail=f"run {run_id} was recorded but its workflow did not start",
-                ) from exc
+                    user_id=principal.user_id,
+                    agent_id=selection.primary,
+                    tool="",
+                    task=body.task,
+                    model_alias=body.model_alias,
+                    prompt_pack_version=prompt_pack_version,
+                    entitlements=entitlements,
+                    run_tokens=run_tokens,
+                    approval_ttl_seconds=APPROVAL_TTL_SECONDS,
+                ),
+                run_id,
+                principal,
+            )
 
-        return {"run_id": context.run_id, "tenant_id": context.tenant_id}
+        return {
+            "run_id": run_id,
+            "tenant_id": principal.tenant_id,
+            "agent_id": selection.primary,
+            "candidates": list(selection.candidates),
+        }
 
     def current_reader(
         principal: Annotated[Principal, Depends(current_principal)],
