@@ -255,11 +255,16 @@ calibration-judge:  ## Judge the sample (needs the stack up; records scores, not
 		worker-orchestrator python /repo/scripts/judge-sample.py \
 		--alias $${JUDGE_ALIAS:-auto/best-reasoning} --version $(VERSION)
 
+# v1 keeps the bare `labels/`; every later version writes `labels-vN/`
+# (scripts/label-merge.py:29). Reading the v1 file under VERSION=2 measured the
+# previous rubric's pairs and reported its kappa (#416).
+CAL_LABELS = $(if $(filter 1,$(VERSION)),labels,labels-v$(VERSION))
+
 .PHONY: calibration-kappa
 calibration-kappa:  ## Pair labels with scores and measure kappa per dimension
 	uv run python scripts/label-merge.py --version $(VERSION)
 	for dim in plan grounding recovery escalation; do \
-		uv run python scripts/cohens_kappa.py evals/calibration/labels/$$dim.json; \
+		uv run python scripts/cohens_kappa.py evals/calibration/$(CAL_LABELS)/$$dim.json || test $$? -eq 2; \
 	done
 
 .PHONY: grafana-ui grafana-ui-off
