@@ -40,6 +40,7 @@ from citadel.research.client import ResearchError, ResearchRefused, search_web
 from citadel.research.client import fetch_page as fetch_remote_page
 from citadel.telemetry import record_root_span, record_span
 from citadel.tools.bounds import DEFAULT_EVENT_LIMIT, bound
+from citadel.workflows.payloads import PlanStep
 from citadel.workflows.types import PolicyOutcome, RunEnd, ToolCall, ToolResult
 
 DLP_URL = os.environ.get("CITADEL_DLP_URL", "http://presidio:3000")
@@ -950,6 +951,33 @@ class RunActivities:
         except ValueError:
             return {}
         return decoded if isinstance(decoded, dict) else {}
+
+    @activity.defn
+    def record_plan_step(self, step: PlanStep) -> None:
+        """One node's terminal state, as an event the trajectory can grade (ADR-032)."""
+        ref = self._audit.append(
+            tenant_id=step.tenant_id,
+            event_type="plan.step",
+            actor_type="agent",
+            actor_id=step.agent,
+            payload={
+                "run_id": step.run_id,
+                "node_id": step.node_id,
+                "agent": step.agent,
+                "outcome": step.outcome,
+                "inputs_from": step.inputs_from,
+                "task_sha256": step.task_sha256,
+                "workflow_id": step.workflow_id,
+            },
+        )
+        record_span(
+            "plan.step",
+            run_id=step.run_id,
+            audit_id=ref.audit_id,
+            node_id=step.node_id,
+            agent=step.agent,
+            outcome=step.outcome,
+        )
 
     @activity.defn
     def finish_run(self, end: RunEnd) -> None:

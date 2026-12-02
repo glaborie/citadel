@@ -32,10 +32,10 @@ a trajectory that claims it came from a run is wrong.
 |---|---|---|
 | `run.start` | the API's run-submit route | live |
 | `routing.decision` | the API's run-submit route | live |
-| `plan.created` | `ModelActivities.plan_task` | not yet - ADR-032, no run calls it yet |
-| `plan.rejected` | `ModelActivities.plan_task` | not yet - ADR-032, no run calls it yet |
-| `plan.gate` | the orchestrator's gate step | not yet - ADR-032, no producer yet |
-| `plan.step` | the orchestrator's node runner | not yet - ADR-032, no producer yet |
+| `plan.created` | `ModelActivities.plan_task`, called by the planned branch of `RunWorkflow._task_run` | live |
+| `plan.rejected` | `ModelActivities.plan_task` | live |
+| `plan.gate` | `ModelActivities.gate_node`, called by the planned branch | live |
+| `plan.step` | `RunActivities.record_plan_step`, called after each node | live |
 | `model.call` | `ModelActivities._record`, refusals included | live |
 | `retrieval.query` | `RetrievalActivities.retrieve`, called once by the orchestrator's task run | live |
 | `retrieval.result` | `RetrievalActivities.retrieve`, called once by the orchestrator's task run | live |

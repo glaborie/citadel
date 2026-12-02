@@ -28,7 +28,7 @@ PACK_VERSIONS = {
     "github": "1.1.0",
     "researcher": "1.1.0",
     "docs": "1.0.0",
-    "planner": "1.0.0",
+    "planner": "1.1.0",
 }
 
 # `docs` answers from retrieved context and `planner` returns a plan; both are

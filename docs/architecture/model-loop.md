@@ -67,6 +67,19 @@ totals. Steps are counted, tokens and cost are measured — the difference matte
 because a model that never answers is a cost problem even when every individual
 call is cheap.
 
+## Planned runs
+
+When the router matched two or more candidates, `RunWorkflow` runs the same loop
+once per planned node instead of once for the run (ADR-032). One retrieval feeds
+every node; the planner sees only the request. A node with `when` waits for a gate
+step that reads its dependencies' answers, and a node whose dependency did not
+complete is recorded `blocked` and never runs. Every node runs under its own
+candidate's token, and every tool still passes `authorize()`. The shared `Budget`
+covers the plan, the gates, the node loops and the one synthesis that writes the
+answer; the default ceiling is twelve steps, raised from ten by the live
+measurement in ADR-032. A single-candidate run takes the old path unchanged: no
+planner call and no `plan.*` events.
+
 ## Who starts a run
 
 `POST /runs` submits `RunWorkflow` when the request carries a `task`, with the run

@@ -180,6 +180,18 @@ def test_every_activity_the_specialist_calls_is_registered_by_its_worker() -> No
     assert called <= registered, called - registered
 
 
+def test_every_activity_the_orchestrator_calls_is_registered_by_its_worker() -> None:
+    """ADR-032 adds three activities by name; a missing registration hangs the run."""
+    registered = {
+        activity.__name__ for activity in activities_for("orchestrator", dsn="postgres://fake")
+    }
+    called = set(
+        re.findall(r'workflow\.execute_activity\(\s*"([a-z_]+)"', inspect.getsource(orchestrator))
+    )
+    assert called, "the workflow no longer names an activity; this test is asleep"
+    assert called <= registered, called - registered
+
+
 def test_the_names_the_edge_uses_are_the_names_the_workers_register() -> None:
     """#248: the API starts and signals by name, so the two sides must agree.
 
@@ -262,14 +274,15 @@ def test_a_fetched_page_label_survives_into_run_end_flags() -> None:
 
 
 def test_a_task_run_gets_the_documented_step_ceiling() -> None:
-    """#274: three steps ran out mid-tool-use, so the model never answered.
+    """#274 and ADR-032: the default is the ceiling a submitted task actually gets.
 
-    `Budget` and docs/security/llm-top10-mapping.md both say six; only this
-    default disagreed, and it is the one a submitted task actually gets.
+    A two-node plan with a gate and a synthesis spends four calls before the
+    nodes answer, so the single-pack default of six no longer covers it.
     """
     run = RunInput(run_id="run-1", tenant_id="lab-a", user_id="u", agent_id="docker", tool="")
-    assert run.max_steps == 6, (
-        "three steps let a model call three tools and never a fourth step to answer"
+    assert run.max_steps == 12, (
+        "three steps let a model call three tools and never a fourth to answer;"
+        " a planned run needs twelve (ADR-032 amendment)"
     )
 
 

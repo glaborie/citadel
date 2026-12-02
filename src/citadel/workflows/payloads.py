@@ -82,6 +82,76 @@ class PlanResult:
     cost_source: str = "unreported"
 
 
+@dataclass
+class GateRequest:
+    """One gate step: may this conditional node run, given its dependencies?"""
+
+    run_id: str
+    tenant_id: str
+    user_id: str
+    task: str
+    node_id: str
+    condition: str
+    # The dependencies' answers, bounded: the gate reads what they concluded.
+    answers: list[dict[str, Any]] = field(default_factory=list)
+    model_alias: str = ""
+
+
+@dataclass
+class GateResult:
+    status: str  # run | skip
+    rule_id: str
+    detail: str = ""
+    prompt_pack: str = ""
+    prompt_digest: str = ""
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cost_usd: float | None = None
+    cost_source: str = "unreported"
+
+
+@dataclass
+class SynthesisRequest:
+    """One synthesis call: the operator-facing answer from the nodes' work."""
+
+    run_id: str
+    tenant_id: str
+    user_id: str
+    task: str
+    # Bounded records: id, agent, outcome, answer and, for a skip, the gate reason.
+    nodes: list[dict[str, Any]] = field(default_factory=list)
+    artefacts: list[str] = field(default_factory=list)
+    model_alias: str = ""
+
+
+@dataclass
+class SynthesisResult:
+    status: str  # answered | refused | dlp_blocked | unavailable
+    rule_id: str
+    detail: str = ""
+    answer: str = ""
+    prompt_pack: str = ""
+    prompt_digest: str = ""
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cost_usd: float | None = None
+    cost_source: str = "unreported"
+
+
+@dataclass
+class PlanStep:
+    """A node's terminal state, written to the ledger by its own activity."""
+
+    run_id: str
+    tenant_id: str
+    node_id: str
+    agent: str
+    outcome: str  # completed | denied | failed | skipped | blocked
+    inputs_from: list[str] = field(default_factory=list)
+    task_sha256: str = ""
+    workflow_id: str = ""
+
+
 def assistant_turn(reply: ModelStepResult) -> dict[str, Any]:
     """The reply as a message, so a later step can see what it said.
 

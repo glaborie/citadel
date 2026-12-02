@@ -149,11 +149,11 @@ class RunInput:
     prompt_pack_version: str = ""
     # The subject's entitlement set at submit time; part of the cache partition.
     entitlements: list[str] = field(default_factory=list)
-    # Six, matching `Budget`'s own default and the LLM10 row in
-    # docs/security/llm-top10-mapping.md. Three was too few: a task that calls
-    # three T0 tools spends every step on them and never gets one to answer,
-    # ending `budget_exceeded` with no answer and no policy violation (#274).
-    max_steps: int = 6
+    # Twelve, amended from ADR-032's ten after live measurement: a two-node plan
+    # with a tool-using diagnosis spent plan 1 + docker 7 + gate 1 + github 2 +
+    # synthesis 1. It is a ceiling, not spend; three was too few even for a
+    # single pack that called three T0 tools and never got a step to answer (#274).
+    max_steps: int = 12
     # Minted by the API at POST /runs, one per routed candidate (ADR-032). Every
     # sandbox call re-presents the token for its own agent, so a workload on the
     # internal network cannot act as an agent it has no token for. A single-pack

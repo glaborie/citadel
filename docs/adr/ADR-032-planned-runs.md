@@ -2,7 +2,7 @@
 
 **Status:** Accepted
 **Date:** 2026-12-02
-**Last modified:** 2026-12-02
+**Last modified:** 2026-12-02 (budget amendment, #454)
 **Amends:** ADR-031 (decisions 1-6)
 **Issue:** #450
 
@@ -132,11 +132,20 @@ both words. A table can bound the candidates; only a model can decompose.
 
 9. **One budget, and planning spends it.** `Budget(max_steps)` covers every model
    call in the run - plan, gates, node steps, synthesis. The default ceiling rises
-   from 6 to 10 to fit a two-node plan with a gate and a synthesis; it is a
+   from 6 to 12 to fit a two-node plan with a gate and a synthesis; it is a
    ceiling, not spend, and a plan that spends it without answering still ends
    `budget.exceeded`. Plan, gate and synthesis steps are not answer-cached: a
    semantically similar task can deserve a different plan, and a gate depends on
    fresh evidence.
+
+   **Amendment 2026-12-02 (#454)**: the first live drill measured the ceiling
+   at 10 and failed it. The two-node scenario spent plan 1 + Docker 7 + gate 1,
+   leaving 1 step for the GitHub node and its tool call, so the node ended
+   `failed` ("no answer within 10 steps") or the run `budget_exceeded`. A
+   diagnosis that calls tools is not a two-step node. The default is 12: the
+   same run needs plan 1 + diagnosis up to 7 + gate 1 + write 2 + synthesis 1.
+   Raising it is a ceiling, not spend; the cost and token ceilings still bound
+   the money.
 
 10. **The answer is synthesised once.** After the nodes, a `synthesise` step
     (planner pack) writes the operator-facing answer from the node answers, gate
