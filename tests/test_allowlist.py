@@ -62,9 +62,9 @@ def test_allowed_github_commands(tokens: list[str]) -> None:
     assert match(tokens, agent="github").agent == "github"
 
 
-def test_exactly_two_t1_commands_one_per_agent() -> None:
+def test_t1_commands_are_enumerated() -> None:
     t1 = sorted(entry.id for entry in load_allowlist() if entry.tier == "T1")
-    assert t1 == ["docker.restart", "gh.pr.create"]
+    assert t1 == ["docker.restart", "gh.issue.create", "gh.pr.create"]
 
 
 def test_pr_create_is_pinned_to_a_draft_from_a_named_branch() -> None:

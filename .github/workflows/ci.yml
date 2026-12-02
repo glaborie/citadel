@@ -204,7 +204,9 @@ jobs:
     # `coverage` job below, which executes nothing from the pull request.
     steps:
       # More than the lint jobs: the artifact service takes the coverage
-      # report this job publishes for that upload.
+      # report this job publishes for that upload, and Temporal's SDK fetches
+      # its dev-server binary from temporal.download the first time a workflow
+      # test starts one (#462: without it 24 tests fail to start the server).
       - name: Harden the runner (checkout, PyPI, cache, artifact upload)
         uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
@@ -219,6 +221,7 @@ jobs:
             pypi.org:443
             raw.githubusercontent.com:443
             releases.astral.sh:443
+            temporal.download:443
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # No job here pushes; the checkout credential is a token to steal.

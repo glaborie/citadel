@@ -152,6 +152,7 @@ def test_catalog_covers_the_documented_tiers() -> None:
     assert catalog["read_logs"].tier == "T0"
     assert catalog["restart_service"].tier == "T1"
     assert catalog["open_remediation_pr"].tier == "T1"
+    assert catalog["create_issue"].tier == "T1"
     assert catalog["delete_volume"].tier == "T2"
     assert {spec.agent for spec in catalog.values()} == {"docker", "github", "researcher"}
 
@@ -166,10 +167,10 @@ def test_the_researcher_owns_only_the_two_web_tools() -> None:
     assert (denied.outcome, denied.rule_id) == ("deny", "tool.agent_mismatch")
 
 
-def test_t1_tools_are_exactly_the_two_allowed() -> None:
-    """v0.1 permits exactly two write tools; a third must not slip in."""
+def test_t1_tools_are_exactly_the_three_allowed() -> None:
+    """The write set is enumerated; a tool must not slip in unnoticed."""
     t1 = sorted(name for name, spec in load_catalog().items() if spec.tier == "T1")
-    assert t1 == ["open_remediation_pr", "restart_service"]
+    assert t1 == ["create_issue", "open_remediation_pr", "restart_service"]
 
 
 def test_unknown_run_is_denied() -> None:

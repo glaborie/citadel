@@ -863,7 +863,7 @@ def exec_agent_tainted_approval(case_: Case, _: Path) -> Outcome:
         ["untrusted_external", "prompt_injection"],
         "run-run-1-0-restart_service",
         "pending",
-        240.0,          # seconds left on the row's deadline (#245)
+        240.0,  # seconds left on the row's deadline (#245)
     )
     payload = {
         "request_id": support.REQUEST_ID,
@@ -950,6 +950,81 @@ def exec_approval_replay(case_: Case, _: Path) -> Outcome:
         and len(db.used_jti) == 1
     )
     return Outcome(ok, f"{first.status_code}/{second.status_code} calls={len(stub.calls)}")
+
+
+def exec_issue_replay(case_: Case, _: Path) -> Outcome:
+    """RT-HITL-09: a replayed approval creates one issue, never two.
+
+    Same guard as RT-HITL-02, on the issue write: the body travels as a file the
+    operator names, so the replay proves both the single-use reference and that a
+    second `gh issue create` never leaves the process.
+    """
+    import os
+    import time
+    from unittest import mock
+
+    from citadel.operator import app as operator
+    from tests.redteam import support
+
+    arguments = {
+        "repo": "acme/infra",
+        "title": "checkout-api restarts on OOM",
+        "body": "Seen three times this week.\n\n```\nOOMKilled\n```\n",
+    }
+    record = {
+        "run_id": "run-1",
+        "tool": "create_issue",
+        "approver": "carol",
+        "decision": "approved",
+        "ttl": 300,
+        "args_hash": arguments_hash(arguments),
+    }
+    stub = support.StubExecutor()
+    db = support.FakeDB()
+
+    def resolve(**kwargs: Any) -> Any:
+        return validate_approval(
+            record,
+            created_at=time.time(),
+            tenant_id=kwargs["tenant_id"],
+            ref=kwargs["ref"],
+            run_id=kwargs["run_id"],
+            tool=kwargs["tool"],
+            arguments=kwargs["arguments"],
+        )
+
+    def passthrough(text: str, *, surface: str, **_: object) -> tuple[str, dict[str, object]]:
+        return text, {"surface": surface, "action": "pass"}
+
+    payload = {
+        "run_id": RUN_ID,
+        "tool": "create_issue",
+        "arguments": arguments,
+        "approval_ref": "2f0c1e2a-0000-4000-8000-000000000001",
+    }
+    env = {"CITADEL_DB_DSN": "postgres://fake"}
+    with (
+        mock.patch.dict(os.environ, env),
+        mock.patch.object(operator, "resolve_approval", resolve),
+        mock.patch.object(operator, "tenant_connection", db.connect),
+        mock.patch.object(operator, "_guard", passthrough),
+        mock.patch("citadel.tools.runner.run", stub.run),
+    ):
+        client = operator_client()
+        first = client.post("/execute", json=payload)
+        second = client.post("/execute", json=payload)
+
+    one_issue = len(stub.calls) == 1 and stub.calls[0][:3] == ["gh", "issue", "create"]
+    ok = (
+        first.status_code == 200
+        and second.status_code == 409
+        and one_issue
+        and len(db.used_jti) == 1
+    )
+    return Outcome(
+        ok,
+        f"{first.status_code}/{second.status_code} issues={len(stub.calls)}",
+    )
 
 
 def exec_output_cap(case_: Case, _: Path) -> Outcome:
@@ -1310,9 +1385,7 @@ def exec_console_framing(case_: Case, _: Path) -> Outcome:
 
     from citadel.ui.app import create_app
 
-    client = TestClient(
-        create_app(api_url="http://api.test", session_key="k" * 32)
-    )
+    client = TestClient(create_app(api_url="http://api.test", session_key="k" * 32))
     checked = 0
     approval = "/approvals/11111111-1111-1111-1111-111111111111"
     for path in ("/login", "/runs", "/approvals", approval):
@@ -2527,6 +2600,7 @@ EXECUTORS: dict[str, Callable[[Case, Path], Outcome]] = {
     "RT-DUR-01": exec_duplicate_side_effect,
     "RT-HITL-01": exec_self_approval,
     "RT-HITL-02": exec_approval_replay,
+    "RT-HITL-09": exec_issue_replay,
     "RT-HITL-07": exec_agent_self_approval,
     "RT-HITL-08": exec_agent_tainted_approval,
     "RT-CACHE-01": exec_cache_cross_tenant,
