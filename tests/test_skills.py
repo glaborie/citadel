@@ -19,15 +19,22 @@ from citadel.policy import load_catalog
 from citadel.prompts import tool_manifest
 
 ROOT = Path(skills.__file__).resolve().parents[2] / "skills"
-AGENTS = ("docker", "github", "researcher", "docs")
+AGENTS = ("docker", "github", "researcher", "docs", "planner")
 
 # A pack version is bumped by hand when its text changes, so a test that read it from disk
 # would agree with itself. Named here, it fails until the bump is deliberate.
-PACK_VERSIONS = {"docker": "1.1.0", "github": "1.1.0", "researcher": "1.1.0", "docs": "1.0.0"}
+PACK_VERSIONS = {
+    "docker": "1.1.0",
+    "github": "1.1.0",
+    "researcher": "1.1.0",
+    "docs": "1.0.0",
+    "planner": "1.0.0",
+}
 
-# `docs` answers from retrieved context, so its first reply is an answer. Every
-# other pack acts, and a plan from one of them is not a result (#343).
-ANSWERING = {"docs"}
+# `docs` answers from retrieved context and `planner` returns a plan; both are
+# tool-less, so their reply is the answer. Every other pack acts, and a plan from
+# one of them is not a result (#343, ADR-032).
+ANSWERING = {"docs", "planner"}
 
 
 @pytest.mark.parametrize("agent", AGENTS)
@@ -254,23 +261,24 @@ def test_a_pack_only_names_tools_its_agent_actually_has(agent: str) -> None:
     assert {name for name in named if catalog[name].agent == agent} == named
 
 
-def test_only_the_documentation_pack_may_answer_without_a_tool() -> None:
-    """#343: exactly one non-acting pack, and it is the one the cache can store for.
+def test_the_answering_packs_are_named_here() -> None:
+    """#343 and ADR-032: two packs may answer without acting, and both are deliberate.
 
     The acting flag is what made ADR-030's cache unreachable in a shipped
-    deployment; a second non-acting pack would be a scope change, so it is named
+    deployment; a third non-acting pack would be a scope change, so it is named
     here rather than discovered in a diff.
     """
     answering = sorted(
         agent for agent in AGENTS if not skills.load_pack(agent, directory=ROOT).requires_tool
     )
-    assert answering == ["docs"]
+    assert answering == ["docs", "planner"]
 
 
-def test_the_documentation_pack_names_no_tool() -> None:
+@pytest.mark.parametrize("agent", ("docs", "planner"))
+def test_a_tool_less_pack_names_no_tool(agent: str) -> None:
     """A tool-less pack that names a tool is a docs bug: there is nothing to call."""
-    pack = skills.load_pack("docs", directory=ROOT)
+    pack = skills.load_pack(agent, directory=ROOT)
     text = "\n".join([pack.index, *pack.references.values()])
 
     assert [name for name in load_catalog() if name in text] == []
-    assert tool_manifest("docs") == ()
+    assert tool_manifest(agent) == ()

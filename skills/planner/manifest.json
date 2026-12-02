@@ -1,0 +1,11 @@
+{
+  "agent": "planner",
+  "pack": "planner-1.0.0",
+  "version": "1.0.0",
+  "requires_tool": false,
+  "files": {
+    "SKILL.md": "sha256:d9ae8eaf72bf8d47d678fc46bbeb4ab186bb1e09571abca9fe6b2944ecc42d2a",
+    "references/one-pack.md": "sha256:58f0d1a56eb62abcae6b8377329058c55ce2de0d8aaf43145978a776d846e7d5",
+    "references/plan-shape.md": "sha256:9a7837e5e6e20143052db415d8eace5da341f9a2a196b1370b9bbd2e5fcb4372"
+  }
+}

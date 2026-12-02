@@ -53,6 +53,35 @@ class ModelStepResult:
     cost_source: str = "unreported"
 
 
+@dataclass
+class PlanRequest:
+    """One planning call: the request and the packs it may name (ADR-032)."""
+
+    run_id: str
+    tenant_id: str
+    user_id: str
+    task: str
+    candidates: list[str] = field(default_factory=list)
+    model_alias: str = ""
+
+
+@dataclass
+class PlanResult:
+    status: str  # planned | rejected | dlp_blocked | unavailable
+    rule_id: str
+    detail: str
+    plan_digest: str = ""
+    # Canonical nodes with their task text: the workflow runs them, so it needs
+    # the instruction; the ledger keeps only each task's hash.
+    nodes: list[dict[str, Any]] = field(default_factory=list)
+    prompt_pack: str = ""
+    prompt_digest: str = ""
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cost_usd: float | None = None
+    cost_source: str = "unreported"
+
+
 def assistant_turn(reply: ModelStepResult) -> dict[str, Any]:
     """The reply as a message, so a later step can see what it said.
 
