@@ -114,7 +114,7 @@ def main(argv: list[str] | None = None) -> int:
     }
     out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     scored = sum(1 for item in items if "score" in item)
-    print(f"judge: {scored}/{len(items)} dimension scores from {args.alias} -> {args.out.name}")
+    print(f"judge: {scored}/{len(items)} dimension scores from {args.alias} -> {out}")
     if problems:
         print(f"judge: {problems} dimension(s) unreadable; a gap is not a pass", file=sys.stderr)
         return 1
