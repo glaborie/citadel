@@ -7,6 +7,9 @@ runbook records the policy, the mechanism that makes it survive a reboot (#226),
 drill that proves it. It is host configuration, not repository state — nothing in this
 file is applied by `make` or Compose.
 
+Re-measured 2026-12-02: six published ports, all on `127.0.0.1`; the two `INPUT` drops are
+in the live kernel and in `rules.v4`; `netfilter-persistent.service` is enabled and active.
+
 ## The policy
 
 | layer | what | covers |
@@ -39,10 +42,12 @@ reopen a port.
 
 ## Persistence
 
-`iptables-persistent` / `netfilter-persistent` 1.0.16 (both services enabled) restore
-`/etc/iptables/rules.v4` and `rules.v6` at boot. The saved ruleset carries the two
-`INPUT` drops, the Docker chains as they were at save time, a `nat` table with no stale
-container DNATs, and empty `mangle`/`raw`. `rules.v6` is the default `ACCEPT` policy: the
+`netfilter-persistent` 1.0.16 restores `/etc/iptables/rules.v4` and `rules.v6` at boot;
+it is the only unit, enabled and active. `iptables-persistent` 1.0.16 is installed for
+its `/usr/share/netfilter-persistent/plugins.d` hooks and ships no service of its own
+(measured 2026-12-02). The saved ruleset carries the two `INPUT` drops, the Docker chains
+as they were at save time, a `nat` table with no stale container DNATs, and empty
+`mangle`/`raw`. `rules.v6` is the default `ACCEPT` policy: the
 host has no global IPv6 address and none of the four ports has an IPv6 listener — revisit
 if that changes.
 
@@ -94,8 +99,27 @@ in the list. Two caveats, measured on this host:
 
 ## Open items from #223 (same host, same runbook)
 
-| item | state on 2026-11-27 |
+Re-measured 2026-12-02; all three are unchanged from 2026-11-27.
+
+| item | state on 2026-12-02 |
 | --- | --- |
 | default-deny input policy (`ufw` active or `INPUT` policy `DROP`) | `ufw` is `inactive`, `INPUT` policy is still `ACCEPT`; only the four-port drops are in force |
 | `DOCKER-USER` forward-path rule | moot today — nothing is forwarded (loopback binds, WSL netns) — mandatory the moment any port is republished |
 | narrow `sudo` (remove `NOPASSWD:ALL`) | `sudo -n true` still succeeds for the interactive account |
+
+## PCP on the host (#224)
+
+The host also runs Performance Co-Pilot, outside Compose, with every listener on all
+interfaces and no authentication. Re-measured 2026-12-02:
+
+| listener | process | notes |
+| --- | --- | --- |
+| `0.0.0.0:4330` | `pmlogger` | also `[::]:4330` |
+| `0.0.0.0:44321` | `pmcd` | also `[::]:44321` |
+| `0.0.0.0:44322`, `0.0.0.0:44323` | `pmproxy` | also on IPv6; live and archived metrics |
+
+#224's table labels `4330` and `44322` differently; the mapping above is what `ss -ltnp`
+reports today, and it is recorded as measured. The Citadel drops do not cover these ports,
+and PCP is not part of this repository's Compose definitions. The fix in #224 still stands:
+bind the collector to loopback (`-l 127.0.0.1` in `/etc/pcp/pmproxy/pmproxy.options` and
+the `pmcd`/`pmlogger` equivalents), or stop the services.
