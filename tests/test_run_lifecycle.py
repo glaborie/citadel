@@ -302,9 +302,14 @@ def test_a_run_without_a_task_is_recorded_only(
     assert response.status_code == 201, response.text
 
 
-def test_unpinned_provenance_is_rejected(
+def test_a_run_without_a_model_alias_is_not_refused(
     client: tuple[TestClient, FakeLedger], rsa_key: rsa.RSAPrivateKey
 ) -> None:
+    """ADR-018 decision 4: an absent alias means "route the tier", not "invalid".
+
+    A run with no task calls no model, so there is nothing to route; a task run
+    gets its model from `routing.model_decision` in the worker.
+    """
     http, ledger = client
     token = user_token(rsa_key, tenant="lab-a")
     body = _body()
@@ -312,8 +317,8 @@ def test_unpinned_provenance_is_rejected(
 
     response = http.post("/runs", json=body, headers={"Authorization": f"Bearer {token}"})
 
-    assert response.status_code == 422
-    assert ledger.events == []
+    assert response.status_code == 201, response.text
+    assert ledger.events[0]["payload"]["model_alias"] == ""
 
 
 class _FakeTemporal:
@@ -513,3 +518,31 @@ def test_the_token_ttl_covers_one_approval_per_candidate() -> None:
     assert api_app.run_token_ttl(1) == one
     assert api_app.run_token_ttl(2) == two
     assert api_app.run_token_ttl(99) == api_app.run_token_ttl(MAX_PLAN_NODES)
+
+
+def test_a_run_without_a_model_alias_leaves_the_tier_to_the_worker(
+    client: tuple[TestClient, FakeLedger],
+    rsa_key: rsa.RSAPrivateKey,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ADR-018 decision 4: submit records an empty alias; the worker routes it.
+
+    The detector and the embedder live in the worker, so the decision comes back
+    as `routing.model_decision` rather than an ingress call.
+    """
+    http, ledger = client
+    token = user_token(rsa_key, tenant="lab-a")
+    submitted: list[Any] = []
+
+    async def fake_start(_app: Any, item: Any) -> None:
+        submitted.append(item)
+
+    monkeypatch.setattr(api_app, "start_run", fake_start)
+    body = _body() | {"task": "summarise the runbook"}
+    body.pop("model_alias")
+
+    response = http.post("/runs", json=body, headers={"Authorization": f"Bearer {token}"})
+
+    assert response.status_code == 201, response.text
+    assert submitted[0].model_alias == "", "the worker chooses the tier"
+    assert ledger.events[0]["payload"]["model_alias"] == ""

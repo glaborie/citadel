@@ -38,6 +38,8 @@ from citadel.workflows.evals import EvalSampleWorkflow
 from citadel.workflows.payloads import (
     GateRequest,
     GateResult,
+    ModelRouteRequest,
+    ModelRouteResult,
     ModelStepRequest,
     ModelStepResult,
     PlanRequest,
@@ -213,6 +215,25 @@ class RunWorkflow:
         )
 
     async def _task_run(self, item: RunInput) -> ToolResult:
+        # The model tier is chosen once, before the first call that spends money.
+        # The worker holds the detector, the embedder and the gateway key, so the
+        # hosted stage runs after the DLP gate (ADR-025) and never before the
+        # mint; the model is not a run-token claim (ADR-018 decision 4).
+        if not item.model_alias:
+            routed: ModelRouteResult = await workflow.execute_activity(
+                "route_model",
+                ModelRouteRequest(
+                    run_id=item.run_id,
+                    tenant_id=item.tenant_id,
+                    user_id=item.user_id,
+                    agent_id=item.agent_id,
+                    task=item.task,
+                ),
+                result_type=ModelRouteResult,
+                start_to_close_timeout=timedelta(seconds=90),
+                retry_policy=RetryPolicy(maximum_attempts=2),
+            )
+            item.model_alias = routed.alias
         spend = _Spend(budget=Budget(max_steps=item.max_steps))
         # A label earned by one fetched page describes the run, not just that
         # step: the answer that follows must still carry it to run.end, and the

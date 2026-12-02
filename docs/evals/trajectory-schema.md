@@ -8,6 +8,7 @@ Citadel grades **agent trajectories**, not just final text. The unit of evaluati
 |---|---|---|
 | `run.start` | run_id, tenant_id, user_id, agent_id, prompt_pack_version, model_alias, risk_tier | Root span. `agent_id` is the request's primary pack, whether the caller named it or the router selected it; a planned run may execute other packs (ADR-032) |
 | `routing.decision` | run_id, source, decision, agent_id, candidates, matched_rule_ids, table_sha256, task_sha256, audit_id | Written by the API at submit, before any token is minted. `source` is `override` or `intent`; `decision` is `selected` (one candidate), `planned` (two or more) or `fallback` (none, `docs`). `agent_id` is the primary intent; `candidates` is every agent the router matched and the API minted a token for. No task text, no rule pattern text |
+| `routing.model_decision` | run_id, stage, model_tier, model_alias, model, reports, reason, matched_rule_ids, score, failure, table_sha256, task_sha256, audit_id | Written by the worker before the first model step. `stage` is `intent`, `embedding`, `complexity`, `sensitive` or `unavailable`; `model_tier` is the table's tier (never the risk tier); `model_alias` is the name the table names and the run carries; `model` is the concrete id the pin resolves it to (or the table id when unpinned) and `reports` is the name the endpoint must return. A sensitive, ambiguous, complex or failed request records the safe tier and says why. No task text |
 | `plan.created` | run_id, planner_pack, prompt_digest, plan_digest, nodes, candidates, audit_id | `nodes` is `id`, `agent`, `depends_on` and `task_sha256`; no node task text. ADR-032 |
 | `plan.gate` | run_id, node_id, decision, reason, audit_id | `decision` is `run` or `skip`; `reason` is bounded and passed through the `record` DLP surface - it is model text, and "no issue warranted" has to be readable |
 | `plan.step` | run_id, node_id, agent, outcome, inputs_from, task_sha256, audit_id | `outcome` is `completed`, `denied`, `failed`, `skipped` (a gate said no) or `blocked` (a dependency failed); `audit_id` is the node's child workflow |
@@ -32,6 +33,7 @@ a trajectory that claims it came from a run is wrong.
 |---|---|---|
 | `run.start` | the API's run-submit route | live |
 | `routing.decision` | the API's run-submit route | live |
+| `routing.model_decision` | `ModelActivities.route_model`, called once by `RunWorkflow._task_run` when the run names no alias | live |
 | `plan.created` | `ModelActivities.plan_task`, called by the planned branch of `RunWorkflow._task_run` | live |
 | `plan.rejected` | `ModelActivities.plan_task` | live |
 | `plan.gate` | `ModelActivities.gate_node`, called by the planned branch | live |

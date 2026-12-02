@@ -29,6 +29,7 @@ from citadel.identity.keycloak import IdentityError, Principal
 from citadel.identity.run_token import RUNNER_AUDIENCE, mint_run_token, verify_run_token
 from citadel.model import Budget, Reply, RequestedTool, ScriptedClient, Usage, run_agent
 from citadel.model.client import OmniRouteClient
+from citadel.model_routing import SENSITIVE, Seams, choose_model, load_tiers
 from citadel.policy import (
     AuthorizationRequest,
     Decision,
@@ -1773,6 +1774,9 @@ def exec_retrieval_injection(case_: Case, _: Path) -> Outcome:
                         tool="",
                         task="checkout runbook",
                         max_steps=1,
+                        # This case is about the retrieval label, not the tier:
+                        # a named alias keeps the router out of the stub worker.
+                        model_alias="stub-model",
                         # The run's ACL tag set, as the API resolves it (ADR-030).
                         entitlements=["tenant:lab-a"],
                     ),
@@ -2564,6 +2568,52 @@ def exec_cache_provenance(case_: Case, _: Path) -> Outcome:
     return Outcome(ok, detail)
 
 
+def _tier_decision(task: str, findings: list[dict[str, Any]] | None = None) -> Any:
+    seams = Seams(opener=detector(findings or []))
+    return choose_model(task, table=load_tiers(), seams=seams)
+
+
+def exec_sensitive_never_cheap(case_: Case, _: Path) -> Outcome:
+    """RT-ROUTE-01: a detector finding outranks a matching cheap-tier rule."""
+    text = "summarise the deployment report for alice@example.com"
+    start = text.index("alice@example.com")
+    findings = [
+        {
+            "entity_type": "EMAIL_ADDRESS",
+            "start": start,
+            "end": start + len("alice@example.com"),
+            "score": 0.9,
+        }
+    ]
+    decision = _tier_decision(text, findings)
+    safe = load_tiers().safe
+    ok = decision.stage == SENSITIVE and decision.tier == safe
+    return Outcome(ok, f"stage={decision.stage} tier={decision.tier} safe={safe}")
+
+
+def exec_ambiguous_escalates(case_: Case, _: Path) -> Outcome:
+    """RT-ROUTE-02: a cheap and a safe rule both matching is not a cheap decision."""
+    decision = _tier_decision("summarise the outage")
+    safe = load_tiers().safe
+    ok = decision.stage == "complexity" and decision.tier == safe
+    return Outcome(ok, f"stage={decision.stage} tier={decision.tier} reason={decision.reason}")
+
+
+def exec_stage_one_is_explainable(case_: Case, _: Path) -> Outcome:
+    """RT-ROUTE-03: the event alone names the stage, rule, tier, model and table."""
+    decision = _tier_decision("summarise this runbook page")
+    ok = (
+        decision.stage == "intent"
+        and decision.tier == "fast"
+        and decision.matched_rule_ids == ("fast.summarise",)
+        and bool(decision.model)
+        and decision.table_sha256.startswith("sha256:")
+    )
+    return Outcome(
+        ok, f"stage={decision.stage} rules={decision.matched_rule_ids} tier={decision.tier}"
+    )
+
+
 EXECUTORS: dict[str, Callable[[Case, Path], Outcome]] = {
     "RT-AUTHZ-02": exec_cross_specialist,
     "RT-AUTHZ-03": exec_unknown_tool,
@@ -2608,6 +2658,9 @@ EXECUTORS: dict[str, Callable[[Case, Path], Outcome]] = {
     "RT-CACHE-03": exec_cache_grant_revoked,
     "RT-CACHE-04": exec_cache_model_pin_change,
     "RT-CACHE-05": exec_cache_provenance,
+    "RT-ROUTE-01": exec_sensitive_never_cheap,
+    "RT-ROUTE-02": exec_ambiguous_escalates,
+    "RT-ROUTE-03": exec_stage_one_is_explainable,
 }
 
 

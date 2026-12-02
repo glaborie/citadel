@@ -102,9 +102,12 @@ def _sample_payload(
 def _sample_meta(events: list[dict[str, Any]]) -> eval_online.Meta:
     """The run's own metadata, plus the schema version and judge this export claims."""
     start = next((event for event in events if event.get("type") == "run.start"), {})
+    # A routed run names its model after submit: the tier decision is the only
+    # event that says what actually answered, so the key is comparable.
+    routed = next((event for event in events if event.get("type") == "routing.model_decision"), {})
     judge = [item.strip() for item in os.environ.get("CITADEL_EVAL_JUDGE", "").split(",")]
     return eval_online.Meta(
-        model_alias=str(start.get("model_alias", "")),
+        model_alias=str(start.get("model_alias") or routed.get("model", "")),
         prompt_pack_version=str(start.get("prompt_pack_version", "")),
         dataset_version=int(os.environ.get("CITADEL_EVAL_DATASET_VERSION", "1")),
         judge=tuple(item for item in judge if item),

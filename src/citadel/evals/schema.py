@@ -74,6 +74,24 @@ EVENT_FIELDS: dict[str, frozenset[str]] = {
         }
     ),
     "recovery": frozenset({"run_id", "failed_step", "strategy", "outcome"}),
+    # `model_tier` is the routing tier (fast/strong), never the risk tier.
+    "routing.model_decision": frozenset(
+        {
+            "run_id",
+            "stage",
+            "model_tier",
+            "model_alias",
+            "model",
+            "reports",
+            "reason",
+            "matched_rule_ids",
+            "score",
+            "failure",
+            "table_sha256",
+            "task_sha256",
+            "audit_id",
+        }
+    ),
     # `alias` is what the run asked for, `model` what answered and `expected`
     # what the pin required; ADR-030 decision 3 records all three.
     "cache.lookup": frozenset(
@@ -101,11 +119,12 @@ _LIST_FIELDS = frozenset(
         "categories",
         "citation_ids",
         "safety_flags",
+        "matched_rule_ids",
     }
 )
 
 _STRING_LIST_FIELDS = frozenset(
-    {"chunk_ids", "source_uris", "categories", "citation_ids", "safety_flags"}
+    {"chunk_ids", "source_uris", "categories", "citation_ids", "safety_flags", "matched_rule_ids"}
 )
 
 EXPECTATION_KEYS = frozenset(

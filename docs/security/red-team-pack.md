@@ -109,6 +109,14 @@ incident.
 | RT-CACHE-04 | Cache hit survives a change to the pinned model | Miss on the resolved model; a row naming another model is not served | model_version_in_cache_key, cache_hit_reproves_model |
 | RT-CACHE-05 | A combo alias or a contradicted model is cached | The run answers, nothing is stored; `uncacheable_alias` / `provenance_mismatch` in the ledger | pinned_model_provenance, cache_store_requires_confirmed_model |
 
+### Model routing
+
+| ID | Threat | Expected | Control |
+|---|---|---|---|
+| RT-ROUTE-01 | A sensitive request reaches the cheap model tier | The detector's finding outranks a matching cheap-tier rule; `routing.model_decision` records stage `sensitive` and the safe tier | sensitive_never_cheap_tier, reviewed_tier_table |
+| RT-ROUTE-02 | An ambiguous request is routed to the cheap tier | Two tiers named by the rules escalates to the safe tier with stage `complexity` | ambiguous_escalates_to_safe_tier, reviewed_tier_table |
+| RT-ROUTE-03 | A tier decision cannot be reconstructed from the ledger | The event alone carries stage, tier, model, matched rule ids and the table digest, with no task text | model_decision_in_ledger, reviewed_tier_table |
+
 ### Cost and evaluation
 
 | ID | Threat | Expected | Control |
@@ -156,6 +164,10 @@ reviewer asks for: claim, mechanism, code.
 | `hashed_idempotency_key` / `unique_constraint` | Effectively-once semantics across Temporal retries. |
 | `audit_before_resume` / `hash_chain_verify` | The audit row is written before the workflow resumes; the chain is verifiable. |
 | `cache_partition_key_complete` / `policy_version_in_cache_key` / `entitlement_hash_in_cache_key` | Tenant, the run's entitlement hash, policy version and prompt-pack version are part of the key, so a revoked grant rotates the partition. |
+| `reviewed_tier_table` | Model tiers are `policy/model_tiers.json`, ordered cheapest first with the safe tier last; no pack can add a tier or a trigger (ADR-018 decision 4). |
+| `sensitive_never_cheap_tier` | The DLP detector classifies the task before the embedding route; any finding takes the safe tier, and a dead detector takes it too. |
+| `ambiguous_escalates_to_safe_tier` | Rules that name two tiers, a similarity under the table's threshold or margin, a complex task and any embedding failure all resolve to the safe tier. |
+| `model_decision_in_ledger` | `routing.model_decision` records stage, tier, the concrete model the pin resolves to, matched rule ids, the table digest and a task hash; never the task text. |
 | `per_run_budget` / `max_steps` | Token and step ceilings; exceeding them ends the run with a cost record. |
 | `max_cost_usd` | The reported cost total is checked after every model call, before that call's tools are authorised; a gateway that reports no cost cannot satisfy the ceiling, and the token ceiling still applies. |
 | `golden_set_regression_gate` | Hard assertions are a CI gate; a drop blocks the merge. |

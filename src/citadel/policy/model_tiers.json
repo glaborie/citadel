@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "comment": "Model-tier routing (ADR-018 decision 4, amended 2026-12-02 to model tiers only; specialist selection is ADR-031). Tiers are ordered cheapest first and the last tier is the safe one: an ambiguous, low-confidence, sensitive or unreadable request takes it. Stage 1 matches the task against the reviewed rules; stage 2 compares it with each tier's exemplars; stage 3 escalates a complex or ambiguous request. A rule may only name a tier in this file. Both tiers ship on the one concrete model this deployment has measured (the same value CITADEL_MODEL defaults to): set a genuinely cheaper, verified id here to save cost, and pin it in src/citadel/policy/model_aliases.json so the cache partition can name what answered (ADR-030). The threshold is deliberately conservative pending a labelled tier set; a misroute to a cheap tier is the failure this file exists to prevent.",
+  "safe": "strong",
+  "threshold": 0.9,
+  "margin": 0.05,
+  "complexity": {
+    "chars": 600,
+    "pattern": "\\b(then|and then|also|both|multiple|step by step|end to end|all of|every)\\b"
+  },
+  "tiers": [
+    {
+      "name": "fast",
+      "model": "openrouter/deepseek/deepseek-v4.1-flash-1017",
+      "exemplars": [
+        "summarise this document in three bullet points",
+        "rename this variable and fix the typo",
+        "what does this command do",
+        "what is the default port for postgres",
+        "format this list as a table"
+      ]
+    },
+    {
+      "name": "strong",
+      "model": "openrouter/deepseek/deepseek-v4.1-flash-1017",
+      "exemplars": [
+        "diagnose why the checkout service fails under load",
+        "design a migration plan for the billing schema",
+        "review this pull request for security problems",
+        "investigate the intermittent test failure and propose a fix",
+        "refactor the payment module without changing behaviour"
+      ]
+    }
+  ],
+  "rules": [
+    {
+      "id": "fast.summarise",
+      "tier": "fast",
+      "pattern": "\\b(summarise|summarize|summary|typo|rename|reword|reformat|shorter)\\b"
+    },
+    {
+      "id": "fast.lookup",
+      "tier": "fast",
+      "pattern": "\\b(what is|what's|where is|who is|which port|default port|how do i (format|spell))\\b"
+    },
+    {
+      "id": "strong.reason",
+      "tier": "strong",
+      "pattern": "\\b(diagnose|root cause|investigate|why (is|does|did|are)|design|architect|migrat(e|ion)|refactor|incident|outage|postmortem)\\b"
+    },
+    {
+      "id": "strong.review",
+      "tier": "strong",
+      "pattern": "\\b(security|threat|vulnerab|review this (pull request|pr|change)|audit|compliance)\\b"
+    }
+  ]
+}

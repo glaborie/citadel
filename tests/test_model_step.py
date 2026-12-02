@@ -725,3 +725,67 @@ def test_a_new_authorization_model_misses_the_old_partition(
     assert second.rule_id == "model.answered"
     assert len(calls) == 2
     assert len(store.entries) == 2, "the two models cannot share a partition"
+
+
+def route_build() -> tuple[Any, FakeAudit]:
+    from citadel.workflows.model_step import RouteActivities
+
+    audit = FakeAudit()
+    return RouteActivities(audit=audit, analyzer=Detector()), audit
+
+
+def route_request(task: str) -> Any:
+    from citadel.workflows.payloads import ModelRouteRequest
+
+    return ModelRouteRequest(
+        run_id="11111111-1111-1111-1111-111111111111",
+        tenant_id="lab-a",
+        user_id="user-alice",
+        agent_id="docker",
+        task=task,
+    )
+
+
+def test_the_route_activity_records_a_stage_one_match() -> None:
+    """ADR-018 decision 4: the tier, the rule and the table are in one event."""
+    activities, audit = route_build()
+
+    result = activities.route_model(route_request("summarise this runbook page"))
+
+    payload = next(
+        event["payload"]
+        for event in audit.events
+        if event["event_type"] == "routing.model_decision"
+    )
+    assert result.alias
+    assert payload["stage"] == "intent"
+    assert payload["model_tier"] == "fast"
+    assert payload["matched_rule_ids"] == ["fast.summarise"]
+    assert payload["table_sha256"].startswith("sha256:")
+    assert len(payload["task_sha256"]) == 64
+    assert "summarise this runbook page" not in str(payload), (
+        "the task text never enters the ledger"
+    )
+
+
+def test_a_table_read_failure_keeps_the_runs_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from citadel.model_routing import DEFAULT_MODEL, TierError
+
+    def gone() -> Any:
+        raise TierError("tier table unreadable: missing")
+
+    monkeypatch.setattr("citadel.workflows.model_step.load_tiers", gone)
+    activities, audit = route_build()
+
+    result = activities.route_model(route_request("diagnose the outage"))
+
+    payload = next(
+        event["payload"]
+        for event in audit.events
+        if event["event_type"] == "routing.model_decision"
+    )
+    assert result.alias == DEFAULT_MODEL, "the run does not lose its model"
+    assert payload["stage"] == "unavailable"
+    assert payload["failure"].startswith("table:")
