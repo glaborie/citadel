@@ -73,8 +73,10 @@ pin and no branch-only image.
 
 ## What this does not claim
 
-- The stock deployment still caches nothing: `CITADEL_MODEL` defaults to a combo
-  (`auto/best-fast`), which reports `model: "auto"` and is uncacheable (#338).
+- The stock deployment still caches nothing: since `b54b52b` `CITADEL_MODEL`
+  defaults to the concrete `openrouter/deepseek/deepseek-v4.1-flash-1017`, but
+  it is not in the reviewed pin map, so the answer is uncacheable (#338). A combo
+  alias could not be pinned even if added, because it reports `model: "auto"`.
   Caching is opt-in through `CITADEL_MODEL_ALIASES`, and the operator owns
   failover once they pin.
 - The live drill above is one run pair on a local stack with a temporary pin. It
