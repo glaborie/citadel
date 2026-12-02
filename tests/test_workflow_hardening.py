@@ -81,6 +81,74 @@ def test_the_opencode_job_cannot_mint_an_oidc_token() -> None:
     assert "Residual risk" in text, "the risk the association check cannot remove is unrecorded"
 
 
+def _jobs(path: Path) -> dict[str, str]:
+    """Each job block of a workflow, keyed by its id."""
+    text = _text(path)
+    assert "\njobs:\n" in text, f"{path.name} declares no jobs"
+    blocks = re.split(r"(?m)^  ([a-z0-9_-]+):\s*$", text.split("\njobs:\n", 1)[1])
+    return {blocks[i]: blocks[i + 1] for i in range(1, len(blocks) - 1, 2)}
+
+
+def test_only_the_coverage_job_can_mint_a_token() -> None:
+    """#460: `id-token: write` sat in the job that runs the pull request's code.
+
+    A token a job can mint is a token the code in that job can read, so the
+    permission belongs to a job that executes nothing from the pull request.
+    `coverage` qualifies only while its steps are a checkout, a download and
+    `uses:` entries: a `run:` added there hands the token to the pull request.
+    """
+    jobs = _jobs(ROOT / ".github" / "workflows" / "ci.yml")
+
+    minting = {
+        name
+        for name, body in jobs.items()
+        if re.search(r"^\s+id-token: write", body, re.MULTILINE)
+    }
+    assert minting == {"coverage"}, f"jobs that can mint a token: {sorted(minting)}"
+
+    executed = [
+        line
+        for line in jobs["coverage"].splitlines()
+        if not line.lstrip().startswith("#") and re.match(r"^\s+(-\s+)?run:", line)
+    ]
+    assert not executed, f"the job that mints a token runs repository code: {executed}"
+
+
+def test_the_coverage_upload_waits_for_a_green_suite() -> None:
+    """An upload needs the report, and a failed upload still has to fail the gate."""
+    jobs = _jobs(ROOT / ".github" / "workflows" / "ci.yml")
+
+    assert "needs.test.result == 'success'" in jobs["coverage"], (
+        "the upload runs when the suite produced no report"
+    )
+    for job in ("test", "coverage"):
+        assert "coverage-xml" in jobs[job], f"{job}: the artifact is not wired"
+
+    needs = jobs["check"].split("needs:", 1)[1].splitlines()[0]
+    assert "coverage" in needs, "a failed upload no longer fails the gate"
+
+
+def test_sarif_uploads_are_skipped_for_fork_pulls() -> None:
+    """#460: a fork's pull request holds a read-only token, so every upload failed.
+
+    `security-events: write` is not granted to a fork's pull request run, so
+    `upload-sarif` failed there and took Security · Gate with it - a gate no
+    change from the fork could ever pass. The upload is skipped instead; the
+    scan still runs and still reports.
+    """
+    text = _text(ROOT / ".github" / "workflows" / "security.yml")
+    guard = "github.event.pull_request.head.repo.full_name == github.repository"
+
+    uploads = [
+        step for step in re.split(r"(?m)^      - ", text) if "upload-sarif@" in step
+    ]
+    assert len(uploads) == 9, (
+        "an upload was added or removed: guard it like the others, then bump this"
+    )
+    for step in uploads:
+        assert guard in step, f"unguarded upload: {step.splitlines()[0]!r}"
+
+
 def _logical_requirements(text: str) -> list[str]:
     """One entry per requirement: backslash continuations joined, comments dropped.
 
