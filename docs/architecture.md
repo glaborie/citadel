@@ -129,7 +129,7 @@ Failure policy: DLP detector unavailable, a detector answer the reader cannot pa
 
 ## 5. Specialist topology
 
-- **Orchestrator** — owns conversation, planning, delegation and final response. Holds no direct side-effecting tools.
+- **Orchestrator** — owns conversation, planning, delegation and final response inside the specialist pack the API selected, and holds no side-effecting tools. Specialist selection happens at `POST /runs`, before the run token is minted, because only the API signs and the token's `agent` claim must name the pack for the whole run (ADR-031).
 - **Docker specialist** — read-only host inspection; `restart_service` only as a T1 write.
 - **GitHub specialist** — read repository/docs; `open_remediation_pr` only as a T1 write.
 - **Researcher** — `search_web` and `fetch_page` only; produces cited findings and recommendations, never executes infrastructure actions.
