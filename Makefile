@@ -115,6 +115,23 @@ db-roles:  ## Create the per-service Postgres roles on an existing volume (#354)
 test:  ## Run the test suite (live tests skip themselves)
 	uv run pytest
 
+# Coverage-guided fuzzing for the three parsers on a security boundary: the argv
+# builder, the allowlist matcher and the DLP rule set. Atheris lives in the `fuzz`
+# group so `make check` does not install it. Each target is its own process,
+# because libFuzzer owns argv and the corpus; a crash writes the input to
+# .fuzz-artifacts/ and libFuzzer replays it on the next run.
+FUZZ_SECONDS ?= 30
+.PHONY: fuzz
+
+fuzz:  ## Fuzz the argv builder, allowlist matcher and DLP rules (FUZZ_SECONDS=30)
+	mkdir -p $(CURDIR)/.fuzz-artifacts
+	@set -e; for target in allowlist argv-builder dlp-rules; do \
+		echo "fuzzing $$target for $(FUZZ_SECONDS)s"; \
+		uv run --group fuzz --quiet python fuzz/fuzz_targets.py $$target \
+			-max_total_time=$(FUZZ_SECONDS) -max_len=4096 \
+			-artifact_prefix=$(CURDIR)/.fuzz-artifacts/; \
+	done
+
 .PHONY: check
 
 # What CI runs, in the same order, plus the smell gate at info severity. The
