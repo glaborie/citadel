@@ -34,6 +34,11 @@ PR_ARGS = {
     "title": "Restart checkout-api on OOM",
     "body": "Adds a restart policy so the container recovers on its own",
 }
+ISSUE_ARGS = {
+    "repo": "acme/infra",
+    "title": "checkout-api restarts on OOM",
+    "body": "Seen three times this week.\n\n```\nOOMKilled\n```\n",
+}
 
 
 class Done:
@@ -233,6 +238,47 @@ def test_oversize_arguments_are_refused_before_resolution(client: TestClient) ->
     assert client.resolved == []
     assert client.ledger == []
     assert client.captured == {}
+
+
+def test_approved_issue_is_created_with_the_title_and_body(client: TestClient) -> None:
+    response = client.post("/execute", json=body("create_issue", ISSUE_ARGS))
+    assert response.status_code == 200
+    assert response.json()["allowlist_id"] == "gh.issue.create"
+    argv = client.captured["argv"]
+    assert argv[:7] == [
+        "gh",
+        "issue",
+        "create",
+        "--repo",
+        "acme/infra",
+        "--title",
+        ISSUE_ARGS["title"],
+    ]
+    assert argv[7] == "--body-file"
+    # The body travelled as a file, and `gh` read the approved text from it.
+    assert client.captured["body"] == ISSUE_ARGS["body"]
+    assert "OOMKilled" not in " ".join(argv)
+
+
+def test_an_issue_body_over_the_limit_is_refused_before_a_file_is_written(
+    client: TestClient,
+) -> None:
+    response = client.post(
+        "/execute", json=body("create_issue", {**ISSUE_ARGS, "body": "x" * 4001})
+    )
+
+    assert response.status_code == 403
+    assert "exceeds 4000 characters" in response.json()["detail"]
+
+
+def test_an_issue_title_with_a_newline_is_refused(client: TestClient) -> None:
+    response = client.post(
+        "/execute", json=body("create_issue", {**ISSUE_ARGS, "title": "OOM\nloop"})
+    )
+
+    assert response.status_code == 403
+    assert "one printable line" in response.json()["detail"]
+    assert "argv" not in client.captured, "gh must not have run"
 
 
 def test_restart_argv_carries_the_derived_container_name(client: TestClient) -> None:

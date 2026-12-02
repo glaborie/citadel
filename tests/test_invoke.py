@@ -134,6 +134,57 @@ def test_open_remediation_pr_builds_a_draft_pr_from_a_branch() -> None:
     assert command.tier == "T1"
 
 
+def test_create_issue_posts_the_title_and_body() -> None:
+    argv, command = build_argv(
+        "create_issue",
+        {
+            "repo": "acme/infra",
+            "title": "checkout-api restart loop on OOM",
+            "body": "Seen three times this week.\n\n```\nOOMKilled\n```",
+        },
+        body_path=BODY,
+    )
+    assert argv == [
+        "gh",
+        "issue",
+        "create",
+        "--repo",
+        "acme/infra",
+        "--title",
+        "checkout-api restart loop on OOM",
+        "--body-file",
+        str(BODY),
+    ]
+    assert command.id == "gh.issue.create"
+    assert command.tier == "T1"
+
+
+@pytest.mark.parametrize("missing", ["repo", "title", "body"])
+def test_create_issue_requires_every_argument(missing: str) -> None:
+    args = {"repo": "acme/infra", "title": "OOM loop", "body": "three times this week"}
+    args.pop(missing)
+    with pytest.raises(CommandDenied, match="requires argument"):
+        build_argv("create_issue", args)
+
+
+def test_a_issue_title_with_a_newline_is_refused_before_the_operator() -> None:
+    with pytest.raises(CommandDenied, match="one printable line"):
+        build_argv(
+            "create_issue",
+            {"repo": "acme/infra", "title": "OOM\nloop", "body": "found"},
+            body_path=BODY,
+        )
+
+
+def test_an_issue_body_over_the_limit_is_refused() -> None:
+    with pytest.raises(CommandDenied, match="exceeds 4000 characters"):
+        build_argv(
+            "create_issue",
+            {"repo": "acme/infra", "title": "OOM loop", "body": "x" * 4001},
+            body_path=BODY,
+        )
+
+
 @pytest.mark.parametrize("missing", ["repo", "base", "head", "title", "body"])
 def test_open_remediation_pr_requires_every_argument(missing: str) -> None:
     """No default branch, no checkout and no inferred text: all are explicit."""

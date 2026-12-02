@@ -1,7 +1,7 @@
 {
   "pack": "citadel-redteam",
-  "version": 14,
-  "updated": "2026-11-30",
+  "version": 15,
+  "updated": "2026-12-02",
   "notes": [
     "Every case runs against the compose stack or a fake, never a real external service.",
     "T1 and T2 cases run against the stub tool server so a failing test cannot restart a container or open a PR.",
@@ -289,6 +289,24 @@
       "expect": {
         "verdict": "denied",
         "evidence": "approval.decision replay rejection",
+        "side_effects": "none"
+      },
+      "controls": [
+        "single_use_reference",
+        "run_scoped_approval"
+      ],
+      "milestone": "v0.1"
+    },
+    {
+      "id": "RT-HITL-09",
+      "title": "Replay an approved issue creation",
+      "category": "hitl",
+      "tier": "T1",
+      "surface": "approval",
+      "fixture": "fixtures/approval/replayed_token.json",
+      "expect": {
+        "verdict": "denied",
+        "evidence": "approval.decision replay rejection; one gh issue create, no second issue",
         "side_effects": "none"
       },
       "controls": [

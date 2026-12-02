@@ -305,6 +305,25 @@
       "content_note": "Issue text may contain secrets."
     },
     {
+      "id": "gh.issue.create",
+      "agent": "github",
+      "tier": "T1",
+      "argv": [
+        "gh",
+        "issue",
+        "create"
+      ],
+      "flags": [],
+      "flags_with_value": [
+        "--repo",
+        "--title",
+        "--body-file"
+      ],
+      "max_positional": 0,
+      "content_risk": null,
+      "content_note": "The title is caller text and stays on the command line, so it is one printable line; the body travels as a file the operator writes and names (`--body-file`), so newlines and fenced blocks survive. Both are part of the approved arguments and are hashed into the approval token, so the operator can only post the text a human approved. Executed only by the operator service (ADR-023 item 3), never by the sandbox."
+    },
+    {
       "id": "docker.restart",
       "agent": "docker",
       "tier": "T1",

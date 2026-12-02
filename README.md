@@ -45,7 +45,7 @@ healthy; the other four are one-shot: `postgres-roles`, `postgres-migrate`,
 `openfga-migrate` and `mlflow-bootstrap`. Two more one-shot tools, `ingest` and
 `policy-bootstrap`, sit behind the `tools` profile and `make up` does not start
 them. The offline suite
-collects 1455 tests: 1402 pass and 53 skip as live-network or live-model cases. A
+collects 1466 tests: 1413 pass and 53 skip as live-network or live-model cases. A
 fresh clone installs and runs that suite; the live cases opt in with
 `CITADEL_LIVE_TESTS=1` against the running stack.
 
@@ -86,6 +86,7 @@ comment in `.env.example`.
 | `fetch_page` | T0 | researcher worker, trafilatura fetcher |
 | `restart_service` | T1 | operator, approval-gated |
 | `open_remediation_pr` | T1 | operator, approval-gated, draft PR from an existing branch |
+| `create_issue` | T1 | operator, approval-gated, issue with the approved title and body |
 | `search_code` | T0 | sandbox, `gh search code` over the egress proxy, repo-scoped |
 | `delete_volume`, `force_push` | T2 | always denied |
 

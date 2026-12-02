@@ -131,7 +131,7 @@ Failure policy: DLP detector unavailable, a detector answer the reader cannot pa
 
 - **Orchestrator** — owns conversation, planning, delegation and final response inside the specialist pack the API selected, and holds no side-effecting tools. Specialist selection happens at `POST /runs`, before the run token is minted, because only the API signs and the token's `agent` claim must name the pack for the whole run (ADR-031).
 - **Docker specialist** — read-only host inspection; `restart_service` only as a T1 write.
-- **GitHub specialist** — read repository/docs; `open_remediation_pr` only as a T1 write.
+- **GitHub specialist** — read repository/docs; `open_remediation_pr` and `create_issue` only as T1 writes.
 - **Researcher** — `search_web` and `fetch_page` only; produces cited findings and recommendations, never executes infrastructure actions.
 - **Documentation specialist** — answers from the tenant's retrieved corpus and has no tool at all. It declares `requires_tool: false`, so its first reply is an answer and the only first step the answer cache may store (#343). It has no worker: a tool request from it denies as `delegation.unknown_agent`.
 - **Planner** — decomposes a compound request into specialist nodes and judges the conditional ones; it has no worker and no tools, and its reply is validated data, never authority (ADR-032).

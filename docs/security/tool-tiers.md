@@ -111,14 +111,15 @@ because a snippet may contain a secret committed by mistake.
 
 **Default: requires HITL approval.**
 
-v0.1 allowlist contains exactly two tools:
+v0.1 shipped two T1 tools; `create_issue` was added for the finding flow (#450, #451):
 
 | Tool | Specialist | Effect | Rollback |
 |---|---|---|---|
 | `restart_service` | Docker | Restarts one named container/service | Service returns to previous running state |
 | `open_remediation_pr` | GitHub | Opens a draft PR with proposed change | PR can be closed without merge |
+| `create_issue` | GitHub | Opens one issue with the approved title and body | Issue can be closed without action |
 
-Controls: T0 controls plus — full argument preview with rendered diff, policy rule that triggered the gate, retrieved evidence/citations, `content_flags_on_approval_requests` (the run's accumulated labels persist on the pending row and the console renders them, with a refusal-styled warning for `prompt_injection`), single approver, configurable TTL (default 5 minutes, `CITADEL_APPROVAL_TTL_SECONDS`) with **auto-deny**, mandatory reason, durable idempotency key, audit event written before Temporal resume. User cannot approve a run they requested. An agent approver is opt-in per tenant/tool through the `can_approve` relation and may approve only a run another agent proposed (ADR-022); `agent_approval_refused_on_prompt_injection` — a call the run proposed after reading content flagged `prompt_injection` is refused to an agent approver and waits for a human (ADR-028).
+Controls: T0 controls plus — full argument preview with a rendered diff where the tool has one, policy rule that triggered the gate, retrieved evidence/citations, `content_flags_on_approval_requests` (the run's accumulated labels persist on the pending row and the console renders them, with a refusal-styled warning for `prompt_injection`), single approver, configurable TTL (default 5 minutes, `CITADEL_APPROVAL_TTL_SECONDS`) with **auto-deny**, mandatory reason, durable idempotency key, audit event written before Temporal resume. User cannot approve a run they requested. An agent approver is opt-in per tenant/tool through the `can_approve` relation and may approve only a run another agent proposed (ADR-022); `agent_approval_refused_on_prompt_injection` — a call the run proposed after reading content flagged `prompt_injection` is refused to an agent approver and waits for a human (ADR-028).
 
 ## T2 — Destructive / irreversible
 
