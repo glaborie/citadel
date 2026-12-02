@@ -6,7 +6,13 @@ build-backend = "hatchling.build"
 name = "citadel"
 description = "Zero-trust agentic runtime for homelab DevOps"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.12",
+]
 dynamic = ["version"]
 dependencies = [
     "fastapi>=0.164.0",

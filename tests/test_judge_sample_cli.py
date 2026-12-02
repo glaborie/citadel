@@ -1,4 +1,4 @@
-"""`judge-sample.py` has to survive the path `make judge-sample` uses.
+"""`judge-sample.py` has to survive the path `make calibration-judge` uses.
 
 The script printed `args.out.name`, so a run without `--out` raised AttributeError on its
 last line - after the scores file had been written. The artefact landed and the command
