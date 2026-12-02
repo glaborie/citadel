@@ -58,16 +58,12 @@ def test_a_grant_the_versioned_policy_does_not_make_is_reported() -> None:
 
     diff = drift.tuple_drift(desired, existing)
 
-    assert diff.unexpected == (
-        ("agent:lab-b/github", "can_approve", "tool:lab-a/restart_service"),
-    )
+    assert diff.unexpected == (("agent:lab-b/github", "can_approve", "tool:lab-a/restart_service"),)
     assert diff.missing == ()
 
 
 def test_the_report_is_ordered_so_two_runs_print_the_same_lines() -> None:
-    desired = [
-        _tuple("tenant:lab-a", "tenant", f"tool:lab-a/{name}") for name in ("zeta", "alpha")
-    ]
+    desired = [_tuple("tenant:lab-a", "tenant", f"tool:lab-a/{name}") for name in ("zeta", "alpha")]
 
     diff = drift.tuple_drift(desired, set())
 
@@ -109,9 +105,7 @@ def test_a_type_only_the_store_has_is_reported() -> None:
         "type_definitions": [{"type": "user"}, {"type": "service_account"}],
     }
 
-    assert drift.model_problems(committed, loaded) == (
-        "types only in the store: service_account",
-    )
+    assert drift.model_problems(committed, loaded) == ("types only in the store: service_account",)
 
 
 def test_protobuf_defaults_are_not_drift() -> None:
@@ -130,6 +124,22 @@ def test_protobuf_defaults_are_not_drift() -> None:
                 },
                 "relations": {"member": {"this": {}}},
             },
+            {
+                "type": "document",
+                # A computed relation: `model.json` carries `can_read: {}` for it,
+                # the API a metadata object whose fields are all defaults. Both
+                # mean "no directly related types" (#481).
+                "metadata": {
+                    "relations": {
+                        "can_read": {},
+                        "reader": {"directly_related_user_types": [{"type": "user"}]},
+                    }
+                },
+                "relations": {
+                    "reader": {"this": {}},
+                    "can_read": {"computedUserset": {"relation": "reader"}},
+                },
+            },
         ],
     }
     loaded = {
@@ -147,13 +157,34 @@ def test_protobuf_defaults_are_not_drift() -> None:
                         "member": {
                             "module": "",
                             "source_info": None,
-                            "directly_related_user_types": [
-                                {"condition": "", "type": "user"}
-                            ],
+                            "directly_related_user_types": [{"condition": "", "type": "user"}],
                         }
                     },
                 },
                 "relations": {"member": {"this": {}}},
+            },
+            {
+                "type": "document",
+                "metadata": {
+                    "module": "",
+                    "source_info": None,
+                    "relations": {
+                        "reader": {
+                            "module": "",
+                            "source_info": None,
+                            "directly_related_user_types": [{"condition": "", "type": "user"}],
+                        },
+                        "can_read": {
+                            "directly_related_user_types": [],
+                            "module": "",
+                            "source_info": None,
+                        },
+                    },
+                },
+                "relations": {
+                    "reader": {"this": {}},
+                    "can_read": {"computedUserset": {"relation": "reader"}},
+                },
             },
         ],
     }

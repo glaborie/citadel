@@ -93,25 +93,30 @@ def _types(model: dict[str, Any]) -> dict[str, dict[str, Any]]:
 # The two userset markers whose value is legitimately an empty object.
 MARKER_KEYS: Final = frozenset({"this", "wildcard"})
 
+# The values protobuf-JSON fills in that mean "nothing here". Emptiness is judged
+# after stripping a value, not before: a computed relation's metadata is
+# `{directly_related_user_types: [], module: "", source_info: null}` from the API
+# and `{}` in `model.json`. Testing the raw value kept the API's key and dropped
+# the committed one, so every such type read as drifted (#481).
+DEFAULTS: Final[tuple[object, ...]] = ("", None, [], {})
+
 
 def _strip_defaults(value: Any) -> Any:
     """The meaning of a model value, without protobuf-JSON's defaults.
 
-    The same model reads differently depending on where it came from: the API
-    answers `module: ""`, `source_info: null`, `conditions: {}` and
-    `directly_related_user_types[].condition: ""`, none of which `model.json`
-    carries. Comparing the raw serialisations therefore reports every type as
-    drifted on a store that is exactly right (measured against the local stack).
-
-    Lists are sorted because the only ordered list in a model is `union.child`,
-    a set in meaning.
+    The API and `model.json` serialise the same model differently (see
+    `DEFAULTS`); comparing raw serialisations reported every type as drifted on a
+    store that was exactly right (measured against the local stack). Lists are
+    sorted because the only ordered list in a model is `union.child`, a set in
+    meaning.
     """
     if isinstance(value, dict):
         stripped: dict[str, Any] = {}
         for key, item in value.items():
-            if key not in MARKER_KEYS and item in ("", None, [], {}):
+            child = _strip_defaults(item)
+            if key not in MARKER_KEYS and child in DEFAULTS:
                 continue
-            stripped[key] = _strip_defaults(item)
+            stripped[key] = child
         return stripped
     if isinstance(value, list):
         return sorted(
@@ -164,9 +169,7 @@ def latest_model(api_url: str, store_id: str) -> dict[str, Any]:
 
 def check(api_url: str, store_name: str) -> Report:
     """Read both sides and report. Every failure raises: see `main`."""
-    committed: dict[str, Any] = json.loads(
-        Path(bootstrap.MODEL_PATH).read_text(encoding="utf-8")
-    )
+    committed: dict[str, Any] = json.loads(Path(bootstrap.MODEL_PATH).read_text(encoding="utf-8"))
     store_id = resolve_store_id(api_url, store_name)
     desired = bootstrap.tuples_for(bootstrap.sub_ids())
     existing = bootstrap.existing_tuples(api_url, store_id)
