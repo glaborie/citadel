@@ -124,50 +124,18 @@ No local GPU inference. No multi-tenant SaaS control plane. No fine-grained bill
 
 ## Repository layout
 
-```
-README.md
-LICENSE                       # MIT
-CONTRIBUTING.md               # how to contribute, and the MIT inbound licence terms
-SECURITY.md                   # how to report a vulnerability, and what is in scope
-AGENTS.md                     # handover spec for the implementing agent
-docs/architecture.md          # components, lifecycle, threat model
-docs/milestones.md            # scope and exit criteria
-docs/exit-review-v0.1.md      # v0.1 exit review
-docs/exit-review-v0.2.md      # v0.2 exit review
-docs/implementation-notes/    # what was executed and what it printed
-docs/security/tool-tiers.md             # tool classification and approval flow
-docs/security/citadel-threat-model.md   # trust boundaries and abuse paths
-docs/security/llm-top10-mapping.md      # OWASP LLM Top 10 coverage
-docs/operations/              # runbooks: start a run, CLI, host firewall
-docs/evals/trajectory-schema.md
-docs/adr/                     # 23 ADRs and an index
-.sops.yaml                    # age recipient for the tracked secret file
-secrets/citadel.env           # SOPS ciphertext; plaintext is never tracked
-compose.yaml                  # 24 Compose definitions, images pinned by digest
-Dockerfile                    # app / operator / sandbox / fetcher, one pinned base
-docker/reranker.Dockerfile    # TEI plus the model, pinned by revision
-Makefile                      # `make up` unwraps secrets through SOPS first
-migrations/                   # RLS, tool ledger, audit chain, approvals
-policy/                       # OpenFGA model + compiled JSON
-evals/golden/                 # committed trajectories + expected outcomes
-squid/github-egress.conf      # the sandbox's only egress allowlist
-src/citadel/
-  api/                        # runs, approvals, policy endpoints
-  ui/                         # server-rendered approval console
-  evals/                      # trajectory schema, deterministic graders, CLI
-  identity/                   # Keycloak verification, run tokens
-  policy/                     # catalog, OpenFGA checker, authorize()
-  retrieval/                  # ingest, hybrid query, rerank, citations
-  research/                   # SearXNG client, bounded fetcher, labels
-  tools/                      # allowlist, argv builder, sandbox, operator
-  workflows/                  # orchestrator + specialist workflows, activities
-  dlp.py                      # fail-closed DLP (Presidio + hard rules)
-  skills.py                   # hash-verified skill pack loader
-  audit.py                    # hash-chained ledger
-  telemetry.py                # one MLflow trace per run, spans carry audit IDs
-  worker.py                   # role-scoped Temporal workers
-tests/                        # 765 hermetic tests + opt-in live suites
-```
+Start here; [`docs/repository-layout.md`](docs/repository-layout.md) maps the rest of the tree.
+
+| Path | What it is |
+|---|---|
+| `README.md` | this page: what Citadel is, what runs, what is proven |
+| `AGENTS.md` | the handover spec: ground rules, workflow, implementation order |
+| `docs/architecture.md` | components, request lifecycle, threat model |
+| `docs/milestones.md` | scope and exit criteria per milestone |
+| `CONTRIBUTING.md` | how to contribute, under the MIT inbound terms |
+| `SECURITY.md` | how to report a vulnerability, and what is in scope |
+| `compose.yaml` | the system that runs: 24 definitions, images pinned by digest |
+| `Makefile` | the gates and operator commands: `make check`, `make up`, `make run` |
 
 ## Verification status
 
