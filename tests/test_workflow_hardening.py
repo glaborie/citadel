@@ -50,6 +50,37 @@ def test_the_smell_job_cannot_write_anything() -> None:
     assert ": write" not in block
 
 
+def test_the_opencode_job_cannot_mint_an_oidc_token() -> None:
+    """#348: the comment body is the prompt, and any commenter can write one.
+
+    The job holds the repository's model key, so the trigger admits only a
+    trusted association, and the run is handed this job's own least-privilege
+    token rather than one exchanged from an OIDC token for an OpenCode App
+    installation token. The residual risk - a compromised account in one of those
+    roles still passes the check - is recorded in the file itself.
+    """
+    text = _text(ROOT / ".github" / "workflows" / "opencode.yml")
+
+    for association in ("OWNER", "MEMBER", "COLLABORATOR"):
+        assert f"github.event.comment.author_association == '{association}'" in text, (
+            f"the job runs for a {association} comment and nothing wider"
+        )
+
+    granted = re.search(r"^\s+permissions:\n((?:\s{6}[a-z-]+: \w+\n)+)", text, re.MULTILINE)
+    assert granted is not None, "the job declares no permissions block"
+    assert {line.strip() for line in granted.group(1).splitlines()} == {
+        "contents: read",
+        "pull-requests: write",
+    }, "the job holds more than the checkout and the reply"
+
+    # Without this input the action exchanges an OIDC token and the run fails,
+    # so it is what keeps the missing permission from being a silent break.
+    assert re.search(r"^\s+use-github-token:\s*'true'$", text, re.MULTILINE), (
+        "the action would exchange an OIDC token the job cannot mint"
+    )
+    assert "Residual risk" in text, "the risk the association check cannot remove is unrecorded"
+
+
 def _logical_requirements(text: str) -> list[str]:
     """One entry per requirement: backslash continuations joined, comments dropped.
 

@@ -1,5 +1,11 @@
 name: OpenCode
 
+# The comment body is the prompt and the commenter decides what it says, so the
+# trigger is untrusted input. The job therefore runs only for an owner, member or
+# collaborator (#348). Residual risk that check cannot remove: a compromised
+# account in one of those roles still passes it, and the run then holds the
+# repository's model key and this job's GITHUB_TOKEN, which the agent's shell can
+# read. What that token reaches is the permission block below.
 on:
   pull_request_review_comment:
     types: [created]
@@ -15,6 +21,14 @@ jobs:
       (contains(github.event.comment.body, '/oc') ||
        contains(github.event.comment.body, '/opencode'))
     runs-on: ubuntu-24.04
+    # The minimum this job needs: `contents: read` for the checkout, and
+    # `pull-requests: write` for the reply on the comment thread. Nothing here
+    # opens an issue, so `issues: write` is gone.
+    # `id-token: write` is gone because nothing mints an OIDC token any more:
+    # the step below pins `use-github-token: 'true'`, so the action takes this
+    # job's GITHUB_TOKEN instead of exchanging an OIDC token for an OpenCode App
+    # installation token (scripts/run-opencode.sh:515). That keeps the exchange,
+    # and every cloud trust policy that trusts it, out of the model's reach.
     permissions:
       contents: read
       pull-requests: write
@@ -36,3 +50,6 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         with:
           model: opencode-go/kimi-k3
+          # Pinned rather than left at the `false` default, which would mint an
+          # OIDC token and fail now that `id-token: write` is gone.
+          use-github-token: 'true'
