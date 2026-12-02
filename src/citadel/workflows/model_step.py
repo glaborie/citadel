@@ -12,9 +12,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Callable
-from dataclasses import replace
-from typing import Any
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
+from typing import Any, Final
 
 from temporalio import activity
 
@@ -23,7 +23,8 @@ from citadel.audit import AuditLedger
 from citadel.cache import AnswerCache, CacheHit, CacheKey, CacheUnavailable
 from citadel.entitlements import Entitlements
 from citadel.env import optional_secret
-from citadel.model import ModelUnavailable, OmniRouteClient, contains_tool_markup
+from citadel.model import ModelUnavailable, OmniRouteClient, Reply, contains_tool_markup
+from citadel.plans import Plan, PlanError, parse_plan
 from citadel.policy.version import (
     PinnedModel,
     VersionUnavailable,
@@ -41,9 +42,17 @@ from citadel.workflows.payloads import (
 from citadel.workflows.payloads import (
     ModelStepResult as ModelStepResult,
 )
+from citadel.workflows.payloads import (
+    PlanRequest as PlanRequest,
+)
+from citadel.workflows.payloads import (
+    PlanResult as PlanResult,
+)
 
 DLP_URL = os.environ.get("CITADEL_DLP_URL", "http://presidio:3000")
 DEFAULT_ALIAS = os.environ.get("CITADEL_MODEL", "openrouter/deepseek/deepseek-v4.1-flash-1017")
+# The one pack that decomposes instead of acting; it has no worker and no tools.
+PLANNER_AGENT: Final = "planner"
 
 ClientFactory = Callable[[str], Any]
 
@@ -506,6 +515,388 @@ class ModelActivities:
             cost_usd=reply.usage.cost_usd,
             cost_source=reply.usage.cost_source,
         )
+
+    def _plan_refusal(self, step: ModelStepRequest, refusal: _PlanRefusal) -> PlanResult:
+        """Record the refusal on the model call, the plan event and the trace."""
+        self._record_plan_refusal(step, refusal)
+        return self._plan_refusal_result(refusal)
+
+    def _record_plan_refusal(self, step: ModelStepRequest, refusal: _PlanRefusal) -> None:
+        self._record(step, _refusal_call_payload(refusal))
+        self._plan_rejected(step, refusal)
+
+    def _plan_rejected(self, step: ModelStepRequest, refusal: _PlanRefusal) -> None:
+        # The reply's text is never stored: the reason is a rule id and the
+        # detail is bounded, for the same reason the run keeps only the task hash.
+        pack = refusal.prompt.pack_id if refusal.prompt is not None else ""
+        rejected = self._audit.append(
+            tenant_id=step.tenant_id,
+            event_type="plan.rejected",
+            actor_type="agent",
+            actor_id=PLANNER_AGENT,
+            payload={
+                "run_id": step.run_id,
+                "planner_pack": pack,
+                "prompt_digest": refusal.prompt_digest,
+                "reason": refusal.rule_id[:100],
+            },
+        )
+        record_span(
+            "plan.rejected",
+            run_id=step.run_id,
+            audit_id=getattr(rejected, "audit_id", ""),
+            planner_pack=pack,
+            reason=refusal.rule_id,
+        )
+
+    def _plan_refusal_result(self, refusal: _PlanRefusal) -> PlanResult:
+        reply = refusal.reply
+        return PlanResult(
+            status=refusal.status,
+            rule_id=refusal.rule_id,
+            detail=refusal.detail[:200],
+            prompt_pack=refusal.prompt.pack_id if refusal.prompt is not None else "",
+            prompt_digest=refusal.prompt_digest,
+            prompt_tokens=reply.usage.prompt_tokens if reply is not None else 0,
+            completion_tokens=reply.usage.completion_tokens if reply is not None else 0,
+            cost_usd=reply.usage.cost_usd if reply is not None else None,
+            cost_source=reply.usage.cost_source if reply is not None else "unreported",
+        )
+
+    def _planner_prompt(self, step: ModelStepRequest, task: str) -> Prompt:
+        try:
+            return assemble(PLANNER_AGENT, task)
+        except Exception as exc:  # noqa: BLE001 - an unverifiable pack is a refusal
+            raise _PlanRefused(
+                self._plan_refusal(
+                    step,
+                    _PlanRefusal(
+                        status="refused",
+                        rule_id="planner.unavailable",
+                        detail=f"prompt pack could not be loaded: {exc}",
+                    ),
+                )
+            ) from exc
+
+    def _plan_inputs(self, step: ModelStepRequest, request: PlanRequest) -> tuple[Prompt, str]:
+        """The pack and the DLP-safe task, or a refusal raised before any call."""
+        prompt = self._planner_prompt(step, request.task)
+        safe_task, blocked = self._gate(request.task, surface="input")
+        if blocked is not None:
+            raise _PlanRefused(
+                self._plan_refusal(
+                    step,
+                    _PlanRefusal(
+                        status="dlp_blocked",
+                        rule_id="dlp.blocked",
+                        detail="the detector refused the task before any request left the process",
+                        prompt=prompt,
+                    ),
+                )
+            )
+        return prompt, safe_task
+
+    def _plan_call(
+        self,
+        step: ModelStepRequest,
+        messages: list[dict[str, Any]],
+        prompt: Prompt,
+        prompt_digest: str,
+    ) -> Reply:
+        """One gateway call, or a refusal raised with its own recorded event."""
+        alias = _alias(step)
+        pin = pinned_model(alias)
+        client = self._client_factory(pin.request if pin is not None else alias)
+        try:
+            return client.complete(messages=messages, tools=prompt.tools)
+        except dlp.DlpBlocked as exc:
+            raise self._plan_dlp_refused(step, prompt, prompt_digest, exc) from exc
+        except ModelUnavailable as exc:
+            raise self._plan_unavailable(step, prompt, prompt_digest, exc) from exc
+
+    def _plan_dlp_refused(
+        self, step: ModelStepRequest, prompt: Prompt, prompt_digest: str, exc: dlp.DlpBlocked
+    ) -> _PlanRefused:
+        _model_metric("dlp_blocked")
+        self._record(step, {"status": "dlp_blocked", "rule_id": "dlp.blocked", **dict(exc.report)})
+        return _PlanRefused(
+            PlanResult(
+                status="dlp_blocked",
+                rule_id="dlp.blocked",
+                detail="the detector refused the conversation before it left the process",
+                prompt_pack=prompt.pack_id,
+                prompt_digest=prompt_digest,
+            )
+        )
+
+    def _plan_unavailable(
+        self, step: ModelStepRequest, prompt: Prompt, prompt_digest: str, exc: ModelUnavailable
+    ) -> _PlanRefused:
+        _model_metric("unavailable")
+        return _PlanRefused(
+            self._plan_refusal(
+                step,
+                _PlanRefusal(
+                    status="unavailable",
+                    rule_id="model.unavailable",
+                    detail=f"the gateway did not answer: {exc}",
+                    prompt=prompt,
+                    prompt_digest=prompt_digest,
+                ),
+            )
+        )
+
+    def _plan_output_blocked(
+        self, created: _PlanCreated, blocked: dict[str, Any]
+    ) -> PlanResult:
+        self._record(
+            created.step,
+            {
+                "status": "dlp_blocked",
+                "rule_id": "dlp.blocked",
+                "surface": "output",
+                **blocked,
+            },
+        )
+        return PlanResult(
+            status="dlp_blocked",
+            rule_id="dlp.blocked",
+            detail="the reply was refused at the output surface",
+            prompt_pack=created.prompt.pack_id,
+            prompt_digest=created.prompt_digest,
+        )
+
+    def _plan_gated(self, created: _PlanCreated, reply: Reply) -> str:
+        safe, blocked = self._gate(reply.content, surface="output")
+        if blocked is not None:
+            raise _PlanRefused(self._plan_output_blocked(created, blocked))
+        return safe
+
+    def _plan_tool_refusal(
+        self, step: ModelStepRequest, created: _PlanCreated, reply: Reply
+    ) -> _PlanRefused:
+        return _PlanRefused(
+            self._plan_refusal(
+                step,
+                _PlanRefusal(
+                    status="refused",
+                    rule_id="model.tool_markup",
+                    detail="the planner has no tools; a tool call is not a plan",
+                    prompt=created.prompt,
+                    reply=reply,
+                    prompt_digest=created.prompt_digest,
+                ),
+            )
+        )
+
+    def _plan_invalid(
+        self, step: ModelStepRequest, created: _PlanCreated, reply: Reply, error: PlanError
+    ) -> _PlanRefused:
+        return _PlanRefused(
+            self._plan_refusal(
+                step,
+                _PlanRefusal(
+                    status="rejected",
+                    rule_id="plan.invalid",
+                    detail=str(error),
+                    prompt=created.prompt,
+                    reply=reply,
+                    prompt_digest=created.prompt_digest,
+                ),
+            )
+        )
+
+    def _plan_parsed(
+        self, step: ModelStepRequest, created: _PlanCreated, reply: Reply, safe: str
+    ) -> Plan:
+        if reply.tools:
+            raise self._plan_tool_refusal(step, created, reply)
+        try:
+            return parse_plan(safe, candidates=created.candidates)
+        except PlanError as exc:
+            raise self._plan_invalid(step, created, reply, exc) from exc
+
+    def _plan_finish(
+        self,
+        step: ModelStepRequest,
+        reply: Reply,
+        prompt: Prompt,
+        prompt_digest: str,
+        candidates: frozenset[str],
+    ) -> PlanResult:
+        created = _PlanCreated(
+            step=step, prompt=prompt, prompt_digest=prompt_digest, candidates=candidates
+        )
+        try:
+            safe = self._plan_gated(created, reply)
+            plan = self._plan_parsed(step, created, reply, safe)
+        except _PlanRefused as refused:
+            return refused.result
+        # The gate redacts in place: what is recorded and returned must be the
+        # safe form, never the string the gateway returned.
+        reply = replace(reply, content=safe)
+        self._record_plan_created(created, plan, reply)
+        return _plan_success(created, plan, reply)
+
+    def _record_plan_created(self, created: _PlanCreated, plan: Plan, reply: Reply) -> None:
+        self._record(created.step, _plan_call_payload(created, reply))
+        event = self._audit.append(
+            tenant_id=created.step.tenant_id,
+            event_type="plan.created",
+            actor_type="agent",
+            actor_id=PLANNER_AGENT,
+            payload=_plan_created_payload(created, plan),
+        )
+        record_span(
+            "plan.created",
+            run_id=created.step.run_id,
+            audit_id=getattr(event, "audit_id", ""),
+            planner_pack=created.prompt.pack_id,
+            plan_digest=plan.digest,
+            nodes=len(plan.nodes),
+        )
+
+    @activity.defn
+    def plan_task(self, request: PlanRequest) -> PlanResult:
+        """Decompose one request into candidate nodes; never execute one.
+
+        The reply is parsed, validated against the candidate set and recorded as
+        data. An unusable plan is a rejection the workflow can fall back from,
+        not an activity failure: a failed plan must not cost the operator the
+        answer (ADR-032 decision 5).
+        """
+        step = _plan_step(request)
+        try:
+            prompt, safe_task = self._plan_inputs(step, request)
+            messages = _plan_messages(prompt, safe_task, request.candidates)
+            prompt_digest = _hash(messages)
+            reply = self._plan_call(step, messages, prompt, prompt_digest)
+        except _PlanRefused as refused:
+            return refused.result
+        return self._plan_finish(
+            step, reply, prompt, prompt_digest, frozenset(request.candidates)
+        )
+
+
+@dataclass(frozen=True)
+class _PlanRefusal:
+    """Why a plan was not produced, in the shape both the ledger and the caller need."""
+
+    status: str
+    rule_id: str
+    detail: str
+    prompt: Prompt | None = None
+    reply: Reply | None = None
+    prompt_digest: str = ""
+
+
+@dataclass(frozen=True)
+class _PlanCreated:
+    """What the successful path records: the call, the prompt and the candidates."""
+
+    step: ModelStepRequest
+    prompt: Prompt
+    prompt_digest: str
+    candidates: frozenset[str]
+
+
+class _PlanRefused(Exception):
+    def __init__(self, result: PlanResult) -> None:
+        super().__init__(result.rule_id)
+        self.result = result
+
+
+def _refusal_call_payload(refusal: _PlanRefusal) -> dict[str, Any]:
+    extra: dict[str, Any] = {}
+    if refusal.reply is not None:
+        reply = refusal.reply
+        extra = {
+            "model": reply.model,
+            "tokens": reply.usage.total,
+            "cost": reply.usage.cost_usd,
+            "latency": reply.latency_ms,
+        }
+    return {
+        "status": refusal.status,
+        "rule_id": refusal.rule_id,
+        "detail": refusal.detail[:200],
+        **extra,
+    }
+
+
+def _plan_step(request: PlanRequest) -> ModelStepRequest:
+    return ModelStepRequest(
+        run_id=request.run_id,
+        tenant_id=request.tenant_id,
+        user_id=request.user_id,
+        agent_id=PLANNER_AGENT,
+        task=request.task,
+        model_alias=request.model_alias,
+    )
+
+
+def _plan_messages(prompt: Prompt, task: str, candidates: Sequence[str]) -> list[dict[str, Any]]:
+    """The pack's instructions, then the request and the packs it may name."""
+    listing = ", ".join(sorted(candidates))
+    return [
+        {"role": "system", "content": prompt.system},
+        {"role": "user", "content": f"Candidates: {listing}\n\nTask:\n{task}"},
+    ]
+
+
+def _plan_call_payload(created: _PlanCreated, reply: Reply) -> dict[str, Any]:
+    return {
+        "status": "planned",
+        "rule_id": "plan.created",
+        "model": reply.model,
+        "input_hash": created.prompt_digest,
+        "output_hash": _hash(reply.content),
+        "tokens": reply.usage.total,
+        "cost": reply.usage.cost_usd,
+        "latency": reply.latency_ms,
+        "prompt_pack": created.prompt.pack_id,
+        "prompt_digest": created.prompt_digest,
+        "prompt_tokens": reply.usage.prompt_tokens,
+        "completion_tokens": reply.usage.completion_tokens,
+        "cached_tokens": reply.usage.cached_tokens,
+        "cost_usd": reply.usage.cost_usd,
+        "cost_source": reply.usage.cost_source,
+    }
+
+
+def _plan_created_payload(created: _PlanCreated, plan: Plan) -> dict[str, Any]:
+    return {
+        "run_id": created.step.run_id,
+        "planner_pack": created.prompt.pack_id,
+        "prompt_digest": created.prompt_digest,
+        "plan_digest": plan.digest,
+        "nodes": [
+            {
+                "id": node.id,
+                "agent": node.agent,
+                "depends_on": list(node.depends_on),
+                "task_sha256": _hash(node.task),
+            }
+            for node in plan.nodes
+        ],
+        "candidates": sorted(created.candidates),
+    }
+
+
+def _plan_success(created: _PlanCreated, plan: Plan, reply: Reply) -> PlanResult:
+    return PlanResult(
+        status="planned",
+        rule_id="plan.created",
+        detail=f"{len(plan.nodes)} node(s)",
+        plan_digest=plan.digest,
+        nodes=plan.payload(),
+        prompt_pack=created.prompt.pack_id,
+        prompt_digest=created.prompt_digest,
+        prompt_tokens=reply.usage.prompt_tokens,
+        completion_tokens=reply.usage.completion_tokens,
+        cost_usd=reply.usage.cost_usd,
+        cost_source=reply.usage.cost_source,
+    )
 
 
 def _hash(value: Any) -> str:

@@ -169,4 +169,4 @@ def test_the_shipped_table_digest_is_pinned() -> None:
 
 
 def test_pack_names_sees_every_shipped_pack() -> None:
-    assert frozenset({"docker", "docs", "github", "researcher"}) == PACKS
+    assert frozenset({"docker", "docs", "github", "planner", "researcher"}) == PACKS
