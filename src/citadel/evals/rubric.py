@@ -158,7 +158,13 @@ class OmniJudge:
     def score(self, rubric: Rubric, evidence: str) -> Verdict:
         try:
             reply = self._client.complete(
-                messages=self.prompt(rubric, evidence), tools=(), alias=self._alias or None
+                messages=self.prompt(rubric, evidence),
+                tools=(),
+                alias=self._alias or None,
+                # A judge that samples cannot be calibrated: two runs over the same
+                # items agreed at only 0.57-0.77 across dimensions. Pinned to 0,
+                # judge-vs-judge was 1.000 on the same 27 items.
+                temperature=0.0,
             )
         except Exception as exc:  # noqa: BLE001 - any failure is "unavailable"
             raise JudgeUnavailable(str(exc)) from exc

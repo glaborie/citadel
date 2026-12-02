@@ -1,0 +1,10 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit posts a review-status comment whenever a review is skipped.
+# This repo has fewer than 10 stars, so CodeRabbit never reviews automatically:
+# that comment is only a "Trigger review" nudge, and it emails the maintainer
+# on every PR. Both flags are documented in the V2 configuration reference:
+# https://docs.coderabbit.ai/reference/configuration
+version: 2
+reviews:
+  review_status: false   # suppress the skip/status nudge comment
+  review_info: false     # suppress config/review boilerplate in summaries
