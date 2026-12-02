@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
 # CodeRabbit posts a review-status comment whenever a review is skipped.
 # This repo has fewer than 10 stars, so CodeRabbit never reviews automatically:
 # that comment is only a "Trigger review" nudge, and it emails the maintainer
