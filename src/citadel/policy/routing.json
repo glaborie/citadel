@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "comment": "Deterministic specialist selection (ADR-031, ADR-032). A rule matches task text case-insensitively; candidates are every matched agent in table order, deduplicated. Action rules name the thing the request asks to be done; topic rules name the subject. The primary is the only action agent, else the first candidate. No match falls back to the tool-less docs pack. This file is reviewed policy: a skill pack may never add a trigger, because that would widen its own eligibility (ADR-011). The planner pack must not be named here.",
+  "fallback": "docs",
+  "rules": [
+    {
+      "id": "docker.restart",
+      "agent": "docker",
+      "kind": "action",
+      "pattern": "\\b(restart|stop|start|drill)\\b"
+    },
+    {
+      "id": "docker.inspect",
+      "agent": "docker",
+      "kind": "topic",
+      "pattern": "\\b(container|containers|docker|logs?|unhealthy|stuck|service)\\b"
+    },
+    {
+      "id": "github.pull-request",
+      "agent": "github",
+      "kind": "action",
+      "pattern": "\\b(open|draft|raise|merge)\\b[^.]{0,20}\\b(pull request|pr)\\b"
+    },
+    {
+      "id": "github.issue",
+      "agent": "github",
+      "kind": "action",
+      "pattern": "\\b(log|file|open|create|raise)\\b[^.]{0,40}\\b(issue|ticket)\\b"
+    },
+    {
+      "id": "github.repository",
+      "agent": "github",
+      "kind": "topic",
+      "pattern": "\\b(github|gitlab|repository|repo|branch|commit)\\b"
+    },
+    {
+      "id": "researcher.url",
+      "agent": "researcher",
+      "kind": "action",
+      "pattern": "(https?://|sources/)|\\b(fetch|summari[sz]e the (page|url)|search the web)\\b"
+    },
+    {
+      "id": "researcher.public-web",
+      "agent": "researcher",
+      "kind": "topic",
+      "pattern": "\\b(web|internet|public page|website)\\b"
+    },
+    {
+      "id": "docs.corpus",
+      "agent": "docs",
+      "kind": "topic",
+      "pattern": "\\b(runbook|runbooks|docs?|documentation|guide|handbook|policy|policies)\\b"
+    }
+  ]
+}
