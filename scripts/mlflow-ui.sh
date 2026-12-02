@@ -57,9 +57,24 @@ status() {
   fi
   if answering; then
     echo "mlflow:  answering at http://localhost:${PORT}"
-    curl -fsS --max-time 5 "http://127.0.0.1:${PORT}/api/2.0/mlflow/experiments/search?max_results=5" \
-      | python3 -c 'import json,sys; print("experiments:", [e["name"] for e in json.load(sys.stdin).get("experiments", [])])' \
-      || true
+    # Fetch and parse in one process. `curl ... | python3` is the
+    # download-then-run shape Scorecard flags (#411): a response that goes
+    # straight into an interpreter cannot be told from a remote one, by a rule
+    # or by a reviewer. A failure here is silent on purpose - `answering` above
+    # already reported reachability.
+    python3 - "${PORT}" <<'PY' || true
+import json
+import sys
+import urllib.request
+
+url = f"http://127.0.0.1:{sys.argv[1]}/api/2.0/mlflow/experiments/search?max_results=5"
+try:
+    with urllib.request.urlopen(url, timeout=5) as response:
+        experiments = json.load(response).get("experiments", [])
+except (OSError, ValueError):
+    sys.exit(1)
+print("experiments:", [experiment["name"] for experiment in experiments])
+PY
   else
     echo "mlflow:  not answering"
   fi
