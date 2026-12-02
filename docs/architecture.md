@@ -85,7 +85,7 @@ flowchart TB
 ## 3. Identity and tenant propagation
 
 1. User authenticates to Keycloak 26 (OIDC). The token carries `sub`, tenant claim, roles and session ID.
-2. Citadel API issues a short-lived **delegated agent token** per run carrying: user, tenant, agent identity, allowed scopes, risk tier and run ID. Keycloak RFC 8693 support has caveats, so the exact exchange mechanism is an implementation-time choice recorded in ADR-003; the token shape and propagation rule are not.
+2. Citadel API issues short-lived **delegated agent tokens** per run, one per routed candidate, carrying: user, tenant, agent identity, allowed scopes, risk tier and run ID (ADR-032). Keycloak RFC 8693 support has caveats, so the exact exchange mechanism is an implementation-time choice recorded in ADR-003; the token shape and propagation rule are not.
 3. Every downstream component requires the token. Missing or malformed tenant/run claims fail closed.
 4. Tool calls carry the delegated token plus a canonicalised argument hash. OpenFGA decides allow/deny; the decision is audited before execution.
 5. Postgres RLS uses the tenant claim from the verified token, never a request parameter. Qdrant uses per-tenant collections. Cache partitions include tenant and entitlement hash.

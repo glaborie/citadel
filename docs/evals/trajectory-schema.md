@@ -31,7 +31,7 @@ a trajectory that claims it came from a run is wrong.
 | Event | Producer | Status |
 |---|---|---|
 | `run.start` | the API's run-submit route | live |
-| `routing.decision` | the API's run-submit route | not yet - ADR-031, no producer yet |
+| `routing.decision` | the API's run-submit route | live |
 | `plan.created` | the orchestrator's `plan_task` activity | not yet - ADR-032, no producer yet |
 | `plan.rejected` | the orchestrator's `plan_task` activity | not yet - ADR-032, no producer yet |
 | `plan.gate` | the orchestrator's gate step | not yet - ADR-032, no producer yet |
