@@ -36,6 +36,7 @@ jobs:
     outputs:
       python: ${{ steps.diff.outputs.python }}
       dockerfile: ${{ steps.diff.outputs.dockerfile }}
+      docs: ${{ steps.diff.outputs.docs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,6 +56,7 @@ jobs:
              || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
             python=true
             dockerfile=true
+            docs=true
           else
             files=$(git diff --name-only "$BASE"...HEAD)
             printf '%s\n' "$files" | grep -Eq \
@@ -66,9 +68,15 @@ jobs:
             printf '%s\n' "$files" | grep -Eq \
               '^(Dockerfile|docker/[^/]+\.Dockerfile|Makefile)$' \
               && dockerfile=true || dockerfile=false
+            # Markdown changes need the link gate, and compose.yaml or a new
+            # test moves a README count without touching the Dockerfiles.
+            printf '%s\n' "$files" | grep -Eq \
+              '(\.md$|^compose\.yaml$|^Makefile$|^scripts/check-(readme-counts|doc-links)\.py$|^(src|tests)/)' \
+              && docs=true || docs=false
           fi
           echo "python=$python" >> "$GITHUB_OUTPUT"
           echo "dockerfile=$dockerfile" >> "$GITHUB_OUTPUT"
+          echo "docs=$docs" >> "$GITHUB_OUTPUT"
   # The Dockerfile gate. It is its own job because the Python shards above skip a
   # Dockerfile-only change, and parking the lint inside one of them would mean it
   # never ran for the change it exists to judge.
@@ -120,6 +128,39 @@ jobs:
           enable-cache: true
       - run: uv sync --frozen
       - run: uv run ruff check .
+
+  docs:
+    name: Docs gates
+    needs: [changes]
+    if: needs.changes.outputs.docs == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      # Same allowlist as lint: GitHub for the checkout, PyPI for uv's wheels
+      # and the project dependencies the two scripts import.
+      - name: Harden the runner (checkout, PyPI, cache)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            *.actions.githubusercontent.com:443
+            api.github.com:443
+            codeload.github.com:443
+            files.pythonhosted.org:443
+            github.com:443
+            objects.githubusercontent.com:443
+            pypi.org:443
+            raw.githubusercontent.com:443
+            releases.astral.sh:443
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --frozen
+      # The README-count gate runs pytest's collection, not the suite.
+      - run: make docs-check
 
   typecheck:
     needs: [changes]
@@ -278,7 +319,7 @@ jobs:
         run: uv run python -m citadel.evals --gate
 
   check:
-    needs: [changes, dockerfile, lint, typecheck, test, eval]
+    needs: [changes, dockerfile, lint, typecheck, test, eval, docs]
     if: always()
     runs-on: ubuntu-24.04
     steps:
