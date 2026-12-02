@@ -145,9 +145,19 @@ check:  ## Run the CI gates locally before a push
 	uv run ruff check .
 	uv run mypy
 	uv run pytest
+	$(MAKE) --no-print-directory docs-check
 	uvx smellcheck==$(SMELCHECK_VERSION) src/ --min-severity info \
 		--baseline .smellcheck-baseline.json --fail-on info
 	$(MAKE) --no-print-directory dockerfile-lint
+
+# Two claims a green suite cannot make: the README's measured counts still
+# describe compose.yaml and the collected suite (#420), and every relative
+# Markdown link resolves. Offline, no extra dependency.
+.PHONY: docs-check
+
+docs-check:  ## Check the README counts and the relative Markdown links
+	uv run python scripts/check-readme-counts.py
+	uv run python scripts/check-doc-links.py
 
 .PHONY: ci
 

@@ -89,7 +89,7 @@ in the list. Two caveats, measured on this host:
 4. `tailscale status` is healthy and `sudo iptables -S ts-input` lists tailscale's rules
    — the restore did not replace them.
 5. `sudo iptables -S ts-forward` is intact and container egress returns 200.
-6. `docker compose up -d --wait` reaches 22/22 healthy.
+6. `docker compose up -d --wait` reaches 23/23 healthy.
 7. Reboot once more and repeat. The mechanism must be idempotent, not a one-off command.
 
 ## Open items from #223 (same host, same runbook)
