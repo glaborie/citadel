@@ -187,7 +187,9 @@ first two items are the ones that survive that decision unchanged.
    becomes urgent the moment a peer is untrusted, a port is forwarded, or the
    tailnet-only path is completed. Loopback binds plus `tailscale serve` make
    the tailnet the only remote path; `DOCKER-USER` rules are required because
-   Docker DNAT bypasses `ufw`. Tracked as #219 and #223.
+   Docker DNAT bypasses `ufw`. #219 landed the loopback bind, so the
+   host `DOCKER-USER` rules are what remain of the fix: #223, with the
+   reboot gap as #226.
 
 ## 7. Assumptions and the owner's answers
 
