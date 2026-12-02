@@ -68,10 +68,10 @@ jobs:
             printf '%s\n' "$files" | grep -Eq \
               '^(Dockerfile|docker/[^/]+\.Dockerfile|Makefile)$' \
               && dockerfile=true || dockerfile=false
-            # Markdown changes need the link gate, and compose.yaml or a new
+            # Markdown changes need the docs gates, and compose.yaml or a new
             # test moves a README count without touching the Dockerfiles.
             printf '%s\n' "$files" | grep -Eq \
-              '(\.md$|^compose\.yaml$|^Makefile$|^scripts/check-(readme-counts|doc-links)\.py$|^(src|tests)/)' \
+              '(\.md$|^compose\.yaml$|^Makefile$|^scripts/check-(readme-counts|doc-links|docs-index)\.py$|^(src|tests)/)' \
               && docs=true || docs=false
           fi
           echo "python=$python" >> "$GITHUB_OUTPUT"
@@ -136,7 +136,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       # Same allowlist as lint: GitHub for the checkout, PyPI for uv's wheels
-      # and the project dependencies the two scripts import.
+      # and the project dependencies the three scripts import.
       - name: Harden the runner (checkout, PyPI, cache)
         uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
