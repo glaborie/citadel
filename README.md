@@ -127,7 +127,7 @@ No local GPU inference. No multi-tenant SaaS control plane. No fine-grained bill
 
 ## Repository layout
 
-Start here; [`docs/repository-layout.md`](docs/repository-layout.md) maps the rest of the tree.
+Start here; [`docs/README.md`](docs/README.md) indexes every page and [`docs/repository-layout.md`](docs/repository-layout.md) maps the rest of the tree.
 
 | Path | What it is |
 |---|---|
