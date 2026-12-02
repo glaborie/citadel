@@ -14,7 +14,7 @@ that scored nothing at all exits non-zero.
 
 Usage:
     make calibration-judge                 # the only path that can reach the detector
-    make calibration-judge JUDGE_ALIAS=auto/best-fast VERSION=2
+    make calibration-judge JUDGE_ALIAS=openrouter/deepseek/deepseek-v4.1-flash-1017 VERSION=2
 
 Presidio and OmniRoute publish no host port, so a host run cannot reach them;
 `make calibration-judge` runs this file inside the compose network.

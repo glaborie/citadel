@@ -254,7 +254,7 @@ calibration-judge:  ## Judge the sample (needs the stack up; records scores, not
 		-v $(CURDIR):/repo \
 		-e PYTHONPATH=/repo/src \
 		worker-orchestrator python /repo/scripts/judge-sample.py \
-		--alias $${JUDGE_ALIAS:-auto/best-reasoning} --version $(VERSION)
+		--alias $${JUDGE_ALIAS:-openrouter/deepseek/deepseek-v4.1-flash-1017} --version $(VERSION)
 
 # v1 keeps the bare `labels/`; every later version writes `labels-vN/`
 # (scripts/label-merge.py:29). Reading the v1 file under VERSION=2 measured the
