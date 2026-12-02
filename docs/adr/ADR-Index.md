@@ -35,6 +35,7 @@ Citadel records one ADR per architectural decision. Numbers are sequential; ADR-
 | [029](ADR-029.md) | The sandbox shares no network with a control-plane store | Accepted |
 | [030](ADR-030-cache-partition-provenance.md) | Cache partitions key on resolved provenance | Accepted |
 | [031](ADR-031-specialist-selection.md) | The API selects the specialist before it mints the run token | Accepted |
+| [032](ADR-032-planned-runs.md) | Planned runs: one request, several specialists, one answer | Accepted |
 
 ## ADR-008 evolution roadmap
 

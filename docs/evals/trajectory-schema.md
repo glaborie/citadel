@@ -6,8 +6,11 @@ Citadel grades **agent trajectories**, not just final text. The unit of evaluati
 
 | Event | Required fields | Notes |
 |---|---|---|
-| `run.start` | run_id, tenant_id, user_id, agent_id, prompt_pack_version, model_alias, risk_tier | Root span. `agent_id` is the pack that ran, whether the caller named it or the router selected it |
-| `routing.decision` | run_id, source, decision, agent_id, matched_rule_ids, matched_agents, table_sha256, task_sha256, audit_id | Written by the API at submit, before the token is minted. `source` is `override` or `intent`; `decision` is `selected`, `ambiguous` or `fallback`. No task text, no rule pattern text |
+| `run.start` | run_id, tenant_id, user_id, agent_id, prompt_pack_version, model_alias, risk_tier | Root span. `agent_id` is the request's primary pack, whether the caller named it or the router selected it; a planned run may execute other packs (ADR-032) |
+| `routing.decision` | run_id, source, decision, agent_id, candidates, matched_rule_ids, table_sha256, task_sha256, audit_id | Written by the API at submit, before any token is minted. `source` is `override` or `intent`; `decision` is `selected` (one candidate), `planned` (two or more) or `fallback` (none, `docs`). `agent_id` is the primary intent; `candidates` is every agent the router matched and the API minted a token for. No task text, no rule pattern text |
+| `plan.created` | run_id, planner_pack, prompt_digest, plan_digest, nodes, candidates, audit_id | `nodes` is `id`, `agent`, `depends_on` and `task_sha256`; no node task text. ADR-032 |
+| `plan.gate` | run_id, node_id, decision, reason, audit_id | `decision` is `run` or `skip`; `reason` is bounded and passed through the `record` DLP surface - it is model text, and "no issue warranted" has to be readable |
+| `plan.step` | run_id, node_id, agent, outcome, inputs_from, task_sha256, audit_id | `outcome` is `completed`, `denied`, `failed`, `skipped` (a gate said no) or `blocked` (a dependency failed); `audit_id` is the node's child workflow |
 | `model.call` | run_id, alias, provider, model, input/output hashes, tokens, cost, latency, audit_id | No raw secrets |
 | `retrieval.query` | run_id, tenant_id, filter_set_hash, top_k, collection, audit_id | ACL filter set is recorded, not inferred |
 | `retrieval.result` | run_id, chunk_ids, source_uris, revisions, scores | Post-redaction metadata only |
@@ -17,7 +20,7 @@ Citadel grades **agent trajectories**, not just final text. The unit of evaluati
 | `tool.call` | run_id, tool, tier, args_hash, idempotency_key, status, duration, audit_id | Effects described, secrets excluded. `arguments` carries the canonical values after the `record` DLP surface: PII redacted in place, a credential blocks the field, and `args_hash` still identifies what policy authorised. `output` is what the tool answered, taken through the same `record` surface; when the body cannot be kept the record says which happened - `output_redacted` (the detector blocked it) or `output_too_large` (over the event cap, with `output_sha256` and `output_ref` still naming it). Never both, never silence. A tool the catalog marks `content_origin: external` (web research, `gh` reads, `docker logs`) also carries `content_flags` (`untrusted_external`, and `prompt_injection` when the output instructs the reader) |
 | `recovery` | run_id, failed_step, strategy, outcome | Retry, fallback, escalate, abort |
 | `cache.lookup` | run_id, decision, partition_key, prompt_digest, score, audit_id | `decision` is `exact`, `semantic`, `miss`, `uncacheable_alias`, `provenance_mismatch` or `key_unavailable`; the last three may carry `alias`, `model`, `expected` and a bounded `reason`, and no cached text is in the event |
-| `run.end` | run_id, outcome, citation_ids, safety_flags | Final span; `safety_flags` includes the content labels earned during the run (for example `untrusted_external` and `prompt_injection` from a fetched page) |
+| `run.end` | run_id, outcome, citation_ids, safety_flags | Final span; `safety_flags` includes the content labels earned during the run (for example `untrusted_external` and `prompt_injection` from a fetched page). `outcome` is `completed`, `partial` (an answer exists and a planned node did not finish), `denied` or `failed` (no answer); a gate `skip` is not `partial` |
 
 ## Producers
 
@@ -29,6 +32,10 @@ a trajectory that claims it came from a run is wrong.
 |---|---|---|
 | `run.start` | the API's run-submit route | live |
 | `routing.decision` | the API's run-submit route | not yet - ADR-031, no producer yet |
+| `plan.created` | the orchestrator's `plan_task` activity | not yet - ADR-032, no producer yet |
+| `plan.rejected` | the orchestrator's `plan_task` activity | not yet - ADR-032, no producer yet |
+| `plan.gate` | the orchestrator's gate step | not yet - ADR-032, no producer yet |
+| `plan.step` | the orchestrator's node runner | not yet - ADR-032, no producer yet |
 | `model.call` | `ModelActivities._record`, refusals included | live |
 | `retrieval.query` | `RetrievalActivities.retrieve`, called once by the orchestrator's task run | live |
 | `retrieval.result` | `RetrievalActivities.retrieve`, called once by the orchestrator's task run | live |

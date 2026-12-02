@@ -6,6 +6,11 @@
 **Amends:** ADR-018 (scope of decision 4)
 **Issue:** #317
 
+> **Amended by ADR-032.** A request that names two specialists is not ambiguous:
+> the router now yields a candidate set, the API mints one token per candidate,
+> and the orchestrator plans within that set. Decisions 1-6 of this ADR are
+> superseded where ADR-032 says so; the single-signer rule stands.
+
 ## Context
 
 `docs/architecture.md` §5 says the orchestrator "owns conversation, planning,
