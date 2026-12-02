@@ -37,6 +37,12 @@ from citadel.prompts import Prompt, assemble
 from citadel.retrieval.errors import QueryRefused
 from citadel.telemetry import record_span
 from citadel.workflows.payloads import (
+    GateRequest as GateRequest,
+)
+from citadel.workflows.payloads import (
+    GateResult as GateResult,
+)
+from citadel.workflows.payloads import (
     ModelStepRequest as ModelStepRequest,
 )
 from citadel.workflows.payloads import (
@@ -48,11 +54,22 @@ from citadel.workflows.payloads import (
 from citadel.workflows.payloads import (
     PlanResult as PlanResult,
 )
+from citadel.workflows.payloads import (
+    SynthesisRequest as SynthesisRequest,
+)
+from citadel.workflows.payloads import (
+    SynthesisResult as SynthesisResult,
+)
 
 DLP_URL = os.environ.get("CITADEL_DLP_URL", "http://presidio:3000")
 DEFAULT_ALIAS = os.environ.get("CITADEL_MODEL", "openrouter/deepseek/deepseek-v4.1-flash-1017")
 # The one pack that decomposes instead of acting; it has no worker and no tools.
 PLANNER_AGENT: Final = "planner"
+# The same versioned pack answers the gate and the synthesis. Two references, one
+# hash-pinned artefact: a gate and a summary are planning work, not specialist work.
+GATE_REFERENCE: Final = "references/gate.md"
+SYNTHESIS_REFERENCE: Final = "references/synthesis.md"
+MAX_GATE_REASON: Final = 200
 
 ClientFactory = Callable[[str], Any]
 
@@ -646,9 +663,7 @@ class ModelActivities:
             )
         )
 
-    def _plan_output_blocked(
-        self, created: _PlanCreated, blocked: dict[str, Any]
-    ) -> PlanResult:
+    def _plan_output_blocked(self, created: _PlanCreated, blocked: dict[str, Any]) -> PlanResult:
         self._record(
             created.step,
             {
@@ -773,8 +788,248 @@ class ModelActivities:
             reply = self._plan_call(step, messages, prompt, prompt_digest)
         except _PlanRefused as refused:
             return refused.result
-        return self._plan_finish(
-            step, reply, prompt, prompt_digest, frozenset(request.candidates)
+        return self._plan_finish(step, reply, prompt, prompt_digest, frozenset(request.candidates))
+
+    def _call(
+        self, step: ModelStepRequest, messages: list[dict[str, Any]], prompt: Prompt
+    ) -> Reply:
+        alias = _alias(step)
+        pin = pinned_model(alias)
+        client = self._client_factory(pin.request if pin is not None else alias)
+        return client.complete(messages=messages, tools=prompt.tools)
+
+    def _pack_call(
+        self,
+        step: ModelStepRequest,
+        prompt: Prompt,
+        messages: list[dict[str, Any]],
+        prompt_digest: str,
+    ) -> tuple[Reply | None, str, str, str]:
+        """One tool-less call: (reply, '', '', '') or (None, status, rule, detail)."""
+        try:
+            return self._call(step, messages, prompt), "", "", ""
+        except dlp.DlpBlocked as exc:
+            _model_metric("dlp_blocked")
+            self._record(
+                step, {"status": "dlp_blocked", "rule_id": "dlp.blocked", **dict(exc.report)}
+            )
+            return (
+                None,
+                "dlp_blocked",
+                "dlp.blocked",
+                "the detector refused the conversation before it left the process",
+            )
+        except ModelUnavailable as exc:
+            _model_metric("unavailable")
+            self._record(
+                step,
+                {
+                    "status": "unavailable",
+                    "rule_id": "model.unavailable",
+                    "detail": f"the gateway did not answer: {exc}"[:200],
+                    "prompt_pack": prompt.pack_id,
+                    "prompt_digest": prompt_digest,
+                },
+            )
+            return None, "unavailable", "model.unavailable", f"the gateway did not answer: {exc}"
+
+    def _structured_prompt(self, task: str, reference: str) -> Prompt:
+        return assemble(PLANNER_AGENT, task, references=[reference])
+
+    def _record_gate(self, step: ModelStepRequest, node_id: str, decision: str, reason: str) -> str:
+        """The gate decision and its bounded, record-gated reason (ADR-032)."""
+        safe, blocked = self._gate(reason, surface="record")
+        text = ("the gate's reason was refused by the detector" if blocked is not None else safe)[
+            :MAX_GATE_REASON
+        ]
+        event = self._audit.append(
+            tenant_id=step.tenant_id,
+            event_type="plan.gate",
+            actor_type="agent",
+            actor_id=PLANNER_AGENT,
+            payload={
+                "run_id": step.run_id,
+                "node_id": node_id,
+                "decision": decision,
+                "reason": text,
+            },
+        )
+        record_span(
+            "plan.gate",
+            run_id=step.run_id,
+            audit_id=getattr(event, "audit_id", ""),
+            node_id=node_id,
+            decision=decision,
+        )
+        return text
+
+    def _gate_failed(
+        self,
+        step: ModelStepRequest,
+        node_id: str,
+        rule_id: str,
+        detail: str,
+        *,
+        prompt: Prompt | None = None,
+        prompt_digest: str = "",
+    ) -> GateResult:
+        """A gate that cannot decide is a `skip`: an unread condition never runs a node."""
+        reason = self._record_gate(step, node_id, "skip", detail)
+        return GateResult(
+            status="skip",
+            rule_id=rule_id,
+            detail=reason,
+            prompt_pack=prompt.pack_id if prompt is not None else "",
+            prompt_digest=prompt_digest,
+        )
+
+    @activity.defn
+    def gate_node(self, request: GateRequest) -> GateResult:
+        """Judge a conditional node against its dependencies: run or skip, with a reason."""
+        step = ModelStepRequest(
+            run_id=request.run_id,
+            tenant_id=request.tenant_id,
+            user_id=request.user_id,
+            agent_id=PLANNER_AGENT,
+            task=request.condition,
+            model_alias=request.model_alias,
+        )
+        body = _gate_body(request)
+        try:
+            prompt = self._structured_prompt(body, GATE_REFERENCE)
+        except Exception as exc:  # noqa: BLE001 - an unverifiable pack is a refusal
+            return self._gate_failed(
+                step,
+                request.node_id,
+                "planner.unavailable",
+                f"prompt pack could not be loaded: {exc}",
+            )
+        safe, blocked = self._gate(body, surface="input")
+        if blocked is not None:
+            return self._gate_failed(
+                step,
+                request.node_id,
+                "dlp.blocked",
+                "the detector refused the gate's input",
+                prompt=prompt,
+            )
+        messages = [
+            {"role": "system", "content": prompt.system},
+            {"role": "user", "content": safe},
+        ]
+        prompt_digest = _hash(messages)
+        reply, status, rule_id, detail = self._pack_call(step, prompt, messages, prompt_digest)
+        if reply is None:
+            return self._gate_failed(
+                step,
+                request.node_id,
+                rule_id,
+                detail,
+                prompt=prompt,
+                prompt_digest=prompt_digest,
+            )
+        _model_metric("ok", reply.usage)
+        safe_reply, blocked = self._gate(reply.content, surface="output")
+        if blocked is not None:
+            self._record(
+                step,
+                {"status": "dlp_blocked", "rule_id": "dlp.blocked", "surface": "output", **blocked},
+            )
+            return self._gate_failed(
+                step,
+                request.node_id,
+                "dlp.blocked",
+                "the gate's reply was refused at the output surface",
+                prompt=prompt,
+                prompt_digest=prompt_digest,
+            )
+        decision, reason = _gate_decision(safe_reply)
+        text = self._record_gate(step, request.node_id, decision, reason)
+        self._record(step, _call_payload("plan.gate", prompt, prompt_digest, reply))
+        return GateResult(
+            status=decision,
+            rule_id=f"plan.gate.{decision}",
+            detail=text,
+            prompt_pack=prompt.pack_id,
+            prompt_digest=prompt_digest,
+            prompt_tokens=reply.usage.prompt_tokens,
+            completion_tokens=reply.usage.completion_tokens,
+            cost_usd=reply.usage.cost_usd,
+            cost_source=reply.usage.cost_source,
+        )
+
+    @activity.defn
+    def synthesise(self, request: SynthesisRequest) -> SynthesisResult:
+        """The operator-facing answer: node answers, gate reasons and artefacts, once."""
+        step = ModelStepRequest(
+            run_id=request.run_id,
+            tenant_id=request.tenant_id,
+            user_id=request.user_id,
+            agent_id=PLANNER_AGENT,
+            task=request.task,
+            model_alias=request.model_alias,
+        )
+        body = _synthesis_body(request)
+        try:
+            prompt = self._structured_prompt(body, SYNTHESIS_REFERENCE)
+        except Exception as exc:  # noqa: BLE001 - an unverifiable pack is a refusal
+            return SynthesisResult(
+                status="refused",
+                rule_id="planner.unavailable",
+                detail=f"prompt pack could not be loaded: {exc}"[:200],
+            )
+        safe, blocked = self._gate(body, surface="input")
+        if blocked is not None:
+            return SynthesisResult(
+                status="dlp_blocked",
+                rule_id="dlp.blocked",
+                detail="the detector refused the synthesis input",
+                prompt_pack=prompt.pack_id,
+            )
+        messages = [
+            {"role": "system", "content": prompt.system},
+            {"role": "user", "content": safe},
+        ]
+        prompt_digest = _hash(messages)
+        reply, status, rule_id, detail = self._pack_call(step, prompt, messages, prompt_digest)
+        if reply is None:
+            return SynthesisResult(
+                status=status,
+                rule_id=rule_id,
+                detail=detail[:200],
+                prompt_pack=prompt.pack_id,
+                prompt_digest=prompt_digest,
+            )
+        _model_metric("ok", reply.usage)
+        answer, blocked = self._gate(reply.content, surface="output")
+        if blocked is not None:
+            self._record(
+                step,
+                {"status": "dlp_blocked", "rule_id": "dlp.blocked", "surface": "output", **blocked},
+            )
+            return SynthesisResult(
+                status="dlp_blocked",
+                rule_id="dlp.blocked",
+                detail="the synthesis was refused at the output surface",
+                prompt_pack=prompt.pack_id,
+                prompt_digest=prompt_digest,
+                prompt_tokens=reply.usage.prompt_tokens,
+                completion_tokens=reply.usage.completion_tokens,
+                cost_usd=reply.usage.cost_usd,
+                cost_source=reply.usage.cost_source,
+            )
+        self._record(step, _call_payload("answered", prompt, prompt_digest, reply))
+        return SynthesisResult(
+            status="answered",
+            rule_id="model.answered",
+            detail=f"{reply.model} answered in {reply.latency_ms} ms",
+            answer=answer,
+            prompt_pack=prompt.pack_id,
+            prompt_digest=prompt_digest,
+            prompt_tokens=reply.usage.prompt_tokens,
+            completion_tokens=reply.usage.completion_tokens,
+            cost_usd=reply.usage.cost_usd,
+            cost_source=reply.usage.cost_source,
         )
 
 
@@ -842,6 +1097,71 @@ def _plan_messages(prompt: Prompt, task: str, candidates: Sequence[str]) -> list
         {"role": "system", "content": prompt.system},
         {"role": "user", "content": f"Candidates: {listing}\n\nTask:\n{task}"},
     ]
+
+
+def _gate_body(request: GateRequest) -> str:
+    """The request, the condition and only the answers the condition depends on."""
+    answers = "\n\n".join(
+        f"{answer.get('id', '')} ({answer.get('agent', '')}): {answer.get('answer', '')}"
+        for answer in request.answers
+    )
+    return (
+        f"Request:\n{request.task}\n\n"
+        f"Condition for node {request.node_id}:\n{request.condition}\n\n"
+        f"What its dependencies concluded:\n{answers or '(none)'}"
+    )
+
+
+def _gate_decision(reply: str) -> tuple[str, str]:
+    """`run` or `skip` and a reason, or a skip: an unreadable gate never runs a node."""
+    try:
+        raw = json.loads(reply)
+    except json.JSONDecodeError:
+        return "skip", "the gate reply was not JSON, so the node was not run"
+    if not isinstance(raw, dict) or set(raw) != {"decision", "reason"}:
+        return "skip", "the gate reply was not a decision with a reason"
+    decision = raw.get("decision")
+    reason = raw.get("reason")
+    if decision not in {"run", "skip"} or not isinstance(reason, str) or not reason.strip():
+        return "skip", "the gate reply did not carry run/skip and a reason"
+    return str(decision), reason.strip()
+
+
+def _synthesis_body(request: SynthesisRequest) -> str:
+    """The request, every node's terminal state, and the artefacts they produced."""
+    lines = [f"Request:\n{request.task}"]
+    for node in request.nodes:
+        block = [f"Node {node.get('id', '')} ({node.get('agent', '')}): {node.get('outcome', '')}"]
+        if node.get("answer"):
+            block.append(str(node["answer"]))
+        if node.get("reason"):
+            block.append(f"Gate reason: {node['reason']}")
+        if node.get("detail"):
+            block.append(f"Detail: {node['detail']}")
+        lines.append("\n".join(block))
+    if request.artefacts:
+        lines.append("Artefacts:\n" + "\n".join(request.artefacts))
+    return "\n\n".join(lines)
+
+
+def _call_payload(status: str, prompt: Prompt, prompt_digest: str, reply: Reply) -> dict[str, Any]:
+    return {
+        "status": status,
+        "rule_id": "model.answered" if status == "answered" else status,
+        "model": reply.model,
+        "input_hash": prompt_digest,
+        "output_hash": _hash(reply.content),
+        "tokens": reply.usage.total,
+        "cost": reply.usage.cost_usd,
+        "latency": reply.latency_ms,
+        "prompt_pack": prompt.pack_id,
+        "prompt_digest": prompt_digest,
+        "prompt_tokens": reply.usage.prompt_tokens,
+        "completion_tokens": reply.usage.completion_tokens,
+        "cached_tokens": reply.usage.cached_tokens,
+        "cost_usd": reply.usage.cost_usd,
+        "cost_source": reply.usage.cost_source,
+    }
 
 
 def _plan_call_payload(created: _PlanCreated, reply: Reply) -> dict[str, Any]:

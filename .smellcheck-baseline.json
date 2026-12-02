@@ -2801,6 +2801,118 @@
       "pattern": "SC804",
       "line": 146,
       "name": "High Response for Class"
+    },
+    {
+      "fingerprint": "2f663d3d2ee5",
+      "file": "src/citadel/workflows/model_step.py",
+      "pattern": "SC201",
+      "line": 801,
+      "name": "Extract Method"
+    },
+    {
+      "fingerprint": "d2012ed1e488",
+      "file": "src/citadel/workflows/model_step.py",
+      "pattern": "SC201",
+      "line": 839,
+      "name": "Extract Method"
+    },
+    {
+      "fingerprint": "c3809e79e261",
+      "file": "src/citadel/workflows/model_step.py",
+      "pattern": "SC206",
+      "line": 866,
+      "name": "Reify Parameters"
+    },
+    {
+      "fingerprint": "db7347770a4f",
+      "file": "src/citadel/workflows/model_step.py",
+      "pattern": "SC201",
+      "line": 887,
+      "name": "Extract Method"
+    },
+    {
+      "fingerprint": "066142a9b68c",
+      "file": "src/citadel/workflows/model_step.py",
+      "pattern": "SC201",
+      "line": 962,
+      "name": "Extract Method"
+    },
+    {
+      "fingerprint": "79f7ceb1c6b9",
+      "file": "src/citadel/workflows/model_step.py",
+      "pattern": "SC403",
+      "line": 1133,
+      "name": "Replace Loop with Pipeline"
+    },
+    {
+      "fingerprint": "87fa7dcb4952",
+      "file": "src/citadel/workflows/orchestrator.py",
+      "pattern": "SC201",
+      "line": 251,
+      "name": "Extract Method"
+    },
+    {
+      "fingerprint": "a2808c9cb664",
+      "file": "src/citadel/workflows/orchestrator.py",
+      "pattern": "SC206",
+      "line": 251,
+      "name": "Reify Parameters"
+    },
+    {
+      "fingerprint": "3b2ca7ce4d07",
+      "file": "src/citadel/workflows/orchestrator.py",
+      "pattern": "SC201",
+      "line": 321,
+      "name": "Extract Method"
+    },
+    {
+      "fingerprint": "cd34b620957b",
+      "file": "src/citadel/workflows/orchestrator.py",
+      "pattern": "SC201",
+      "line": 380,
+      "name": "Extract Method"
+    },
+    {
+      "fingerprint": "7e9d9c681eec",
+      "file": "src/citadel/workflows/orchestrator.py",
+      "pattern": "SC201",
+      "line": 451,
+      "name": "Extract Method"
+    },
+    {
+      "fingerprint": "a80457e1a93f",
+      "file": "src/citadel/workflows/orchestrator.py",
+      "pattern": "SC206",
+      "line": 451,
+      "name": "Reify Parameters"
+    },
+    {
+      "fingerprint": "ba5d72425bb7",
+      "file": "src/citadel/workflows/orchestrator.py",
+      "pattern": "SC703",
+      "line": 374,
+      "name": "Avoid Blocking Calls in Async Functions"
+    },
+    {
+      "fingerprint": "97fb75e9e069",
+      "file": "src/citadel/workflows/orchestrator.py",
+      "pattern": "SC703",
+      "line": 317,
+      "name": "Avoid Blocking Calls in Async Functions"
+    },
+    {
+      "fingerprint": "b71226fd66c2",
+      "file": "src/citadel/workflows/orchestrator.py",
+      "pattern": "SC703",
+      "line": 355,
+      "name": "Avoid Blocking Calls in Async Functions"
+    },
+    {
+      "fingerprint": "e5f5302f3b30",
+      "file": "src/citadel/workflows/orchestrator.py",
+      "pattern": "SC703",
+      "line": 412,
+      "name": "Avoid Blocking Calls in Async Functions"
     }
   ]
 }

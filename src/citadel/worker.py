@@ -150,8 +150,11 @@ def _orchestrator_activities(dsn: str, audit: AuditLedger) -> list[Any]:
     )
     return [
         run_activities.finish_run,
+        run_activities.record_plan_step,
         model_activities.next_step,
         model_activities.plan_task,
+        model_activities.gate_node,
+        model_activities.synthesise,
         _retrieval_activities(audit, embedder).retrieve,
     ]
 

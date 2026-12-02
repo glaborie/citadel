@@ -1,11 +1,13 @@
 {
   "agent": "planner",
-  "pack": "planner-1.0.0",
-  "version": "1.0.0",
+  "pack": "planner-1.1.0",
+  "version": "1.1.0",
   "requires_tool": false,
   "files": {
     "SKILL.md": "sha256:d9ae8eaf72bf8d47d678fc46bbeb4ab186bb1e09571abca9fe6b2944ecc42d2a",
+    "references/gate.md": "sha256:01b4edd3b76fd015b1d11826f32a6c720a30ca0010d7af092baef5c2c1e1ec0d",
     "references/one-pack.md": "sha256:58f0d1a56eb62abcae6b8377329058c55ce2de0d8aaf43145978a776d846e7d5",
-    "references/plan-shape.md": "sha256:9a7837e5e6e20143052db415d8eace5da341f9a2a196b1370b9bbd2e5fcb4372"
+    "references/plan-shape.md": "sha256:9a7837e5e6e20143052db415d8eace5da341f9a2a196b1370b9bbd2e5fcb4372",
+    "references/synthesis.md": "sha256:deb20ae386392a9c190d51b75bfc4ac86e766f5cec3bd13d3a8d8716e7358196"
   }
 }

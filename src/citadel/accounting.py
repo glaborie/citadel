@@ -48,7 +48,7 @@ class Usage:
 class Budget:
     """Per-run ceiling. Steps are counted, tokens and cost are measured."""
 
-    max_steps: int = 6
+    max_steps: int = 12
     # A step re-sends the run's history, so every step is billed again: a
     # three-step task measured 10,084 tokens, above the 8,000 ceiling that used
     # to sit here, and six steps need about 25k (#274). The step count bounds

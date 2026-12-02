@@ -16,8 +16,10 @@ non-deterministically.
 
 from __future__ import annotations
 
+import hashlib
+import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
 
@@ -30,11 +32,19 @@ from temporalio.workflow import ParentClosePolicy
 # psycopg into it; the activities are called by name instead (#248).
 from citadel.accounting import Budget, Usage
 from citadel.contracts import RUN_WORKFLOW
+from citadel.plans import PlanNode
 from citadel.retrieval.types import RetrievalOutcome, RetrievalRequest
 from citadel.workflows.evals import EvalSampleWorkflow
 from citadel.workflows.payloads import (
+    GateRequest,
+    GateResult,
     ModelStepRequest,
     ModelStepResult,
+    PlanRequest,
+    PlanResult,
+    PlanStep,
+    SynthesisRequest,
+    SynthesisResult,
     assistant_turn,
     tool_turn,
 )
@@ -58,6 +68,8 @@ def child_workflow_id(run_id: str, tool: str, step: int = 0) -> str:
 def _outcome(result: ToolResult) -> str:
     if result.status in {"executed", "replayed"}:
         return "completed"
+    if result.status == "partial":
+        return "partial"
     if result.status == "denied":
         return "denied"
     return "failed"
@@ -69,6 +81,8 @@ def _safety_flags(result: ToolResult) -> list[str]:
         flags.add("dlp_blocked")
     if result.rule_id.startswith("budget."):
         flags.add("budget_exceeded")
+    if result.rule_id == "plan.partial":
+        flags.add("plan_partial")
     if result.rule_id == "model.no_tool_call":
         # The run refused the answer; the trace's root output says why too.
         flags.add("model.no_tool_call")
@@ -199,33 +213,274 @@ class RunWorkflow:
         )
 
     async def _task_run(self, item: RunInput) -> ToolResult:
-        budget = Budget(max_steps=item.max_steps)
-        usage = Usage.zero()
-        history: list[dict[str, Any]] = []
+        spend = _Spend(budget=Budget(max_steps=item.max_steps))
         # A label earned by one fetched page describes the run, not just that
         # step: the answer that follows must still carry it to run.end, and the
         # tool call that follows must show it to the approver (ADR-028).
         flags: set[str] = set()
-        tool_name = item.tool or "model"
-        # One search before the first step: the evidence joins the task, so every
-        # step of the run sees the same retrieved context.
+        # One search before anything else: the evidence joins every node's
+        # context, and the planner never sees it (ADR-032 decision 8).
         evidence, citations, retrieved_flags = await _retrieve(item)
         # A retrieved chunk is written by whoever owns the source, not by the
         # operator, so its label rides on the run like a fetched page's does (#239).
         flags.update(retrieved_flags)
         task = f"{item.task}\n\n{evidence}" if evidence else item.task
 
-        for step_no in range(1, item.max_steps + 1):
+        # The candidate set is the key set of the token map (ADR-032): two or
+        # more means the router found two intents, so one plan may be needed.
+        if len(item.run_tokens) < 2:
+            return await self._model_loop(
+                item,
+                agent_id=item.agent_id,
+                task=task,
+                citations=citations,
+                flags=flags,
+                spend=spend,
+                tool_name=item.tool or "model",
+                pack_version=item.prompt_pack_version,
+            )
+        return await self._planned_run(
+            item,
+            task=task,
+            evidence=evidence,
+            citations=citations,
+            flags=flags,
+            spend=spend,
+        )
+
+    async def _planned_run(
+        self,
+        item: RunInput,
+        *,
+        task: str,
+        evidence: str,
+        citations: list[str],
+        flags: set[str],
+        spend: _Spend,
+    ) -> ToolResult:
+        """Plan, gate and run the nodes in order, then synthesise one answer."""
+        plan_result: PlanResult = await workflow.execute_activity(
+            "plan_task",
+            PlanRequest(
+                run_id=item.run_id,
+                tenant_id=item.tenant_id,
+                user_id=item.user_id,
+                task=item.task,
+                candidates=sorted(item.run_tokens),
+                model_alias=item.model_alias,
+            ),
+            result_type=PlanResult,
+            start_to_close_timeout=timedelta(minutes=3),
+            retry_policy=RetryPolicy(maximum_attempts=2),
+        )
+        _charge(spend, plan_result)
+        # An unusable plan degrades, it does not fail (ADR-032 decision 5): the
+        # activity already recorded `plan.rejected`, so run today's single pack.
+        if plan_result.status != "planned":
+            return await self._model_loop(
+                item,
+                agent_id=item.agent_id,
+                task=task,
+                citations=citations,
+                flags=flags,
+                spend=spend,
+                tool_name=item.tool or "model",
+                pack_version=item.prompt_pack_version,
+            )
+        state = _PlanState(
+            item=item,
+            nodes=tuple(_plan_node(raw) for raw in plan_result.nodes),
+            evidence=evidence,
+            citations=citations,
+            flags=flags,
+            spend=spend,
+        )
+        exceeded = state.spend.exceeded()
+        if exceeded is not None:
+            return _out_of_budget(exceeded, citations, flags, spend)
+        try:
+            for node in state.nodes:
+                if await self._plan_blocked(state, node) or not await self._gate_allows(
+                    state, node
+                ):
+                    continue
+                await self._run_planned_node(state, node)
+        except _PlanBudget as stop:
+            return _out_of_budget(str(stop), citations, flags, spend)
+        return await self._planned_answer(state)
+
+    async def _plan_blocked(self, state: _PlanState, node: PlanNode) -> bool:
+        """A node whose dependency did not finish is recorded and never runs."""
+        if all(state.outcomes.get(dep) == "completed" for dep in node.depends_on):
+            return False
+        state.outcomes[node.id] = "blocked"
+        state.flags.add("plan_node_denied")
+        state.records.append(  # noqa: SC703 - traced through .append to an unrelated helper
+            _node_record(node, "blocked", detail="a dependency did not complete")
+        )
+        await self._plan_step(state.item, node, "blocked")
+        return True
+
+    async def _gate_allows(self, state: _PlanState, node: PlanNode) -> bool:
+        """True when the node has no condition or its gate said `run`."""
+        if not node.when:
+            return True
+        gate: GateResult = await workflow.execute_activity(
+            "gate_node",
+            GateRequest(
+                run_id=state.item.run_id,
+                tenant_id=state.item.tenant_id,
+                user_id=state.item.user_id,
+                task=state.item.task,
+                node_id=node.id,
+                condition=node.when,
+                answers=[
+                    {
+                        "id": dep,
+                        "agent": _by_id(state.nodes, dep),
+                        "answer": state.answers.get(dep, ""),
+                    }
+                    for dep in node.depends_on
+                ],
+                model_alias=state.item.model_alias,
+            ),
+            result_type=GateResult,
+            start_to_close_timeout=timedelta(minutes=3),
+            retry_policy=RetryPolicy(maximum_attempts=2),
+        )
+        _charge(state.spend, gate)
+        if state.spend.exceeded() is not None:
+            raise _PlanBudget(str(state.spend.exceeded()))
+        if gate.status == "run":
+            return True
+        # A skip is a normal outcome, not `partial` (ADR-032 decision 11).
+        state.outcomes[node.id] = "skipped"
+        state.records.append(  # noqa: SC703 - traced through .append to an unrelated helper
+            _node_record(node, "skipped", reason=gate.detail)
+        )
+        await self._plan_step(state.item, node, "skipped")
+        return False
+
+    async def _run_planned_node(self, state: _PlanState, node: PlanNode) -> None:
+        node_result = await self._model_loop(
+            state.item,
+            agent_id=node.agent,
+            task=_node_task(state.item.task, state.evidence, node, state.answers),
+            citations=state.citations,
+            flags=state.flags,
+            spend=state.spend,
+            tool_name="model",
+        )
+        outcome = _node_outcome(node_result)
+        state.outcomes[node.id] = outcome
+        if outcome == "completed":
+            state.answers[node.id] = str(node_result.output.get("answer", ""))
+            state.artefacts.extend(_artefacts(node_result))
+            state.records.append(  # noqa: SC703 - traced through .append to an unrelated helper
+                _node_record(node, outcome, answer=state.answers[node.id])
+            )
+        else:
+            state.flags.add("plan_node_denied")
+            state.records.append(_node_record(node, outcome, detail=node_result.detail))
+        await self._plan_step(state.item, node, outcome)
+
+    async def _planned_answer(self, state: _PlanState) -> ToolResult:
+        gaps = any(
+            outcome in {"denied", "failed", "blocked"} for outcome in state.outcomes.values()
+        )
+        if not state.answers and "skipped" not in state.outcomes.values():
+            # No node produced anything to summarise: the run has no answer.
+            denied = "denied" in state.outcomes.values()
+            return ToolResult(
+                status="denied" if denied else "failed",
+                tool="model",
+                rule_id="plan.no_answer",
+                detail="no planned node produced an answer",
+                output={"citation_ids": state.citations, "steps": state.spend.steps},
+                content_flags=sorted(state.flags),
+            )
+        synthesis: SynthesisResult = await workflow.execute_activity(
+            "synthesise",
+            SynthesisRequest(
+                run_id=state.item.run_id,
+                tenant_id=state.item.tenant_id,
+                user_id=state.item.user_id,
+                task=state.item.task,
+                nodes=state.records,
+                artefacts=state.artefacts,
+                model_alias=state.item.model_alias,
+            ),
+            result_type=SynthesisResult,
+            start_to_close_timeout=timedelta(minutes=3),
+            retry_policy=RetryPolicy(maximum_attempts=2),
+        )
+        _charge(state.spend, synthesis)
+        answer = (
+            synthesis.answer if synthesis.status == "answered" else _fallback_answer(state.records)
+        )
+        usage = state.spend.usage
+        return ToolResult(
+            status="partial" if gaps else "executed",
+            tool="model",
+            rule_id="plan.partial" if gaps else "plan.completed",
+            detail=(
+                synthesis.detail
+                if synthesis.status == "answered"
+                else f"the synthesis did not answer: {synthesis.rule_id}"
+            )[:200],
+            output={
+                "answer": answer,
+                "steps": state.spend.steps,
+                "tokens": usage.total,
+                "cost_usd": usage.cost_usd,
+                "cost_source": usage.cost_source,
+                "citation_ids": state.citations,
+            },
+            content_flags=sorted(state.flags),
+        )
+
+    async def _plan_step(self, item: RunInput, node: PlanNode, outcome: str) -> None:
+        await workflow.execute_activity(
+            "record_plan_step",
+            PlanStep(
+                run_id=item.run_id,
+                tenant_id=item.tenant_id,
+                node_id=node.id,
+                agent=node.agent,
+                outcome=outcome,
+                inputs_from=list(node.depends_on),
+                task_sha256=_sha(node.task),
+            ),
+            start_to_close_timeout=timedelta(seconds=30),
+            retry_policy=RetryPolicy(maximum_attempts=3),
+        )
+
+    async def _model_loop(
+        self,
+        item: RunInput,
+        *,
+        agent_id: str,
+        task: str,
+        citations: list[str],
+        flags: set[str],
+        spend: _Spend,
+        tool_name: str,
+        pack_version: str = "",
+    ) -> ToolResult:
+        """The existing model loop, for one pack, spending the run's shared budget."""
+        history: list[dict[str, Any]] = []
+
+        while spend.steps < spend.budget.max_steps:
             step: ModelStepResult = await workflow.execute_activity(
                 "next_step",
                 ModelStepRequest(
                     run_id=item.run_id,
                     tenant_id=item.tenant_id,
                     user_id=item.user_id,
-                    agent_id=item.agent_id,
+                    agent_id=agent_id,
                     task=task,
                     model_alias=item.model_alias,
-                    pack_version=item.prompt_pack_version,
+                    pack_version=pack_version,
                     entitlements=list(item.entitlements),
                     history=history,
                 ),
@@ -233,14 +488,7 @@ class RunWorkflow:
                 start_to_close_timeout=timedelta(minutes=3),
                 retry_policy=RetryPolicy(maximum_attempts=2),
             )
-            usage = usage.add(
-                Usage(
-                    prompt_tokens=step.prompt_tokens,
-                    completion_tokens=step.completion_tokens,
-                    cost_usd=step.cost_usd,
-                    cost_source="reported" if step.cost_source == "reported" else "unreported",
-                )
-            )
+            _charge(spend, step)
 
             if step.status == "answered":
                 return ToolResult(
@@ -252,10 +500,10 @@ class RunWorkflow:
                         "answer": step.content,
                         "prompt_pack": step.prompt_pack,
                         "prompt_digest": step.prompt_digest,
-                        "steps": step_no,
-                        "tokens": usage.total,
-                        "cost_usd": usage.cost_usd,
-                        "cost_source": usage.cost_source,
+                        "steps": spend.steps,
+                        "tokens": spend.usage.total,
+                        "cost_usd": spend.usage.cost_usd,
+                        "cost_source": spend.usage.cost_source,
                         "citation_ids": citations,
                     },
                     content_flags=sorted(flags),
@@ -279,13 +527,13 @@ class RunWorkflow:
                     content_flags=sorted(flags),
                 )
 
-            queue = TASK_QUEUES.get(item.agent_id)
+            queue = TASK_QUEUES.get(agent_id)
             if queue is None:
                 return ToolResult(
                     status="denied",
                     tool=step.tool,
                     rule_id="delegation.unknown_agent",
-                    detail=f"no specialist worker for agent {item.agent_id!r}",
+                    detail=f"no specialist worker for agent {agent_id!r}",
                     output={"citation_ids": citations},
                     content_flags=sorted(flags),
                 )
@@ -294,17 +542,17 @@ class RunWorkflow:
                 run_id=item.run_id,
                 tenant_id=item.tenant_id,
                 user_id=item.user_id,
-                agent_id=item.agent_id,
+                agent_id=agent_id,
                 tool=step.tool,
                 arguments=step.arguments,
                 content_flags=sorted(flags),
-                run_token=item.run_tokens.get(item.agent_id, ""),
+                run_token=item.run_tokens.get(agent_id, ""),
                 approval_ttl_seconds=item.approval_ttl_seconds,
             )
             tool_result = await workflow.execute_child_workflow(
                 SpecialistWorkflow.run,
                 call,
-                id=child_workflow_id(item.run_id, step.tool, step_no),
+                id=child_workflow_id(item.run_id, step.tool, spend.steps),
                 task_queue=queue,
             )
             flags.update(tool_result.content_flags)
@@ -332,31 +580,19 @@ class RunWorkflow:
                     ),
                 )
             )
-            exceeded = budget.exceeded(usage, step_no)
+            exceeded = spend.exceeded()
             if exceeded is not None:
-                return ToolResult(
-                    status="failed",
-                    tool=tool_name,
-                    rule_id="budget.exceeded",
-                    detail=f"stopped after {step_no} steps: {exceeded}",
-                    output={
-                        "steps": step_no,
-                        "tokens": usage.total,
-                        "cost_usd": usage.cost_usd,
-                        "citation_ids": citations,
-                    },
-                    content_flags=sorted(flags),
-                )
+                return _out_of_budget(exceeded, citations, flags, spend)
 
         return ToolResult(
             status="failed",
             tool=tool_name,
             rule_id="budget.exceeded",
-            detail=f"no answer within {item.max_steps} steps",
+            detail=f"no answer within {spend.budget.max_steps} steps",
             output={
-                "steps": item.max_steps,
-                "tokens": usage.total,
-                "cost_usd": usage.cost_usd,
+                "steps": spend.steps,
+                "tokens": spend.usage.total,
+                "cost_usd": spend.usage.cost_usd,
                 "citation_ids": citations,
             },
             content_flags=sorted(flags),
@@ -406,3 +642,163 @@ def _evidence(outcome: RetrievalOutcome) -> str:
     ]
     header = "[retrieved evidence - cite a chunk_id or source_uri you rely on]"
     return "\n\n".join([header, *blocks])
+
+
+@dataclass
+class _Spend:
+    """One budget for the whole run: plan, gates, node steps and synthesis (ADR-032)."""
+
+    budget: Budget
+    usage: Usage = field(default_factory=Usage.zero)
+    steps: int = 0
+
+    def charge(
+        self,
+        *,
+        prompt_tokens: int,
+        completion_tokens: int,
+        cost_usd: float | None,
+        cost_source: str,
+    ) -> None:
+        self.usage = self.usage.add(
+            Usage(
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                cost_usd=cost_usd,
+                cost_source="reported" if cost_source == "reported" else "unreported",
+            )
+        )
+        self.steps += 1
+
+    def exceeded(self) -> str | None:
+        return self.budget.exceeded(self.usage, self.steps)
+
+
+class _PlanBudget(Exception):
+    """Raised inside the planned loop when the shared budget is spent."""
+
+
+@dataclass
+class _PlanState:
+    """What the planned loop carries between nodes."""
+
+    item: RunInput
+    nodes: tuple[PlanNode, ...]
+    evidence: str
+    citations: list[str]
+    flags: set[str]
+    spend: _Spend
+    outcomes: dict[str, str] = field(default_factory=dict)
+    answers: dict[str, str] = field(default_factory=dict)
+    records: list[dict[str, Any]] = field(default_factory=list)
+    artefacts: list[str] = field(default_factory=list)
+
+
+def _charge(spend: _Spend, result: Any) -> None:  # noqa: ANN401 - four payload shapes
+    spend.charge(
+        prompt_tokens=result.prompt_tokens,
+        completion_tokens=result.completion_tokens,
+        cost_usd=result.cost_usd,
+        cost_source=result.cost_source,
+    )
+
+
+def _out_of_budget(
+    exceeded: str, citations: list[str], flags: set[str], spend: _Spend
+) -> ToolResult:
+    return ToolResult(
+        status="failed",
+        tool="model",
+        rule_id="budget.exceeded",
+        detail=f"stopped after {spend.steps} steps: {exceeded}",
+        output={
+            "steps": spend.steps,
+            "tokens": spend.usage.total,
+            "cost_usd": spend.usage.cost_usd,
+            "citation_ids": citations,
+        },
+        content_flags=sorted(flags),
+    )
+
+
+def _plan_node(raw: Mapping[str, Any]) -> PlanNode:
+    return PlanNode(
+        id=str(raw["id"]),
+        agent=str(raw["agent"]),
+        task=str(raw["task"]),
+        depends_on=tuple(str(dep) for dep in raw.get("depends_on", [])),
+        when=raw.get("when"),
+    )
+
+
+def _by_id(nodes: tuple[PlanNode, ...], node_id: str) -> str:
+    return next((node.agent for node in nodes if node.id == node_id), "")
+
+
+def _node_task(request: str, evidence: str, node: PlanNode, answers: Mapping[str, str]) -> str:
+    """The request, the shared evidence, the node's instruction and its dependencies."""
+    parts = [
+        f"Request:\n{request}",
+        *([evidence] if evidence else []),
+        f"Your job ({node.agent}):\n{node.task}",
+        *(
+            f"What {dependency} concluded:\n{answers[dependency]}"
+            for dependency in node.depends_on
+            if answers.get(dependency)
+        ),
+    ]
+    return "\n\n".join(parts)
+
+
+def _node_outcome(result: ToolResult) -> str:
+    if result.status in {"executed", "replayed"}:
+        return "completed"
+    if result.status == "denied":
+        return "denied"
+    return "failed"
+
+
+def _node_record(
+    node: PlanNode,
+    outcome: str,
+    *,
+    answer: str = "",
+    reason: str = "",
+    detail: str = "",
+) -> dict[str, Any]:
+    """One node as the synthesis reads it; the ledger keeps hashes, not this text."""
+    return {
+        "id": node.id,
+        "agent": node.agent,
+        "outcome": outcome,
+        "answer": answer[:2000],
+        "reason": reason[:200],
+        "detail": detail[:200],
+    }
+
+
+def _artefacts(result: ToolResult) -> list[str]:
+    """Addresses a node produced (an issue URL, say), bounded and deduplicated."""
+    text = " ".join(str(value) for value in result.output.values() if isinstance(value, str))
+    found = _URL.findall(text)
+    return list(dict.fromkeys(found))[:5]
+
+
+_URL = re.compile(r"https?://[^\s\"'<>]+")
+
+
+def _fallback_answer(records: list[dict[str, Any]]) -> str:
+    """When synthesis is unavailable, the nodes' own answers still reach the operator."""
+    parts = [str(record["answer"]) for record in records if record.get("answer")]
+    skipped = [
+        f"- {record['id']} was not run: {record.get('reason') or 'no reason recorded'}"
+        for record in records
+        if record.get("outcome") == "skipped"
+    ]
+    if skipped:
+        parts.append("Steps not run:\n" + "\n".join(skipped))
+    return "\n\n".join(parts)[:4000]
+
+
+def _sha(text: str) -> str:
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
