@@ -73,7 +73,10 @@ regressions and the rendered markdown report.
 The default model is a concrete id since `b54b52b` (`openrouter/deepseek/deepseek-v4.1-flash-1017`),
 not the `auto/*` combo whose member OmniRoute never reported. A comparable diff
 across aliases was already the rule; a default that names what answered removes
-the moving target from the measurement as well.
+the moving target from the measurement as well. For a combo the criterion is
+restated, not waived: the diff is comparable per alias, and the answering model
+is named only where a concrete id is pinned, because `model: "auto"` is all the
+endpoint reports (#338).
 
 ## Criterion 3 — TTL on every entry, no effects and no approvals
 
@@ -158,6 +161,13 @@ that map turns the cache on and hands failover to the operator. This is the
 "available when configured" reading the ADR requires, and #338 remains open for
 the combo case that cannot be pinned at all.
 
+**Decision (#338): option 2 as the shipped default, option 1 as explicit
+opt-in.** The stock deployment caches nothing. An operator who wants the cache
+adds a concrete id to the reviewed pin map and owns failover, including the case
+where the upstream withdraws the id. A combo alias can never be pinned, because
+OmniRoute reports `auto` for whichever member answered, so no stored row could
+name what wrote it.
+
 **D2 — online sampling is off.** `CITADEL_EVAL_SAMPLE_RATE` is `0` until the
 scorer subset has been measured against a pilot; an eval set that fills with
 unlabelled rows nobody grades is cost without an answer. The path is built,
@@ -211,8 +221,11 @@ is deterministic (12 gating graders). Not a v0.3 deliverable.
 
 ## What v0.4 inherits
 
-- D1/#338: pin the default model, and decide whether combo aliases may ever be
-  cached with provenance.
+- D1/#338: resolved. Combo aliases are never cacheable with provenance, the
+  stock deployment caches nothing, and pinning a concrete id is the explicit
+  opt-in. The default `CITADEL_MODEL` is already a concrete id (`b54b52b`);
+  adding it to the reviewed pin map is a deployment choice, not a v0.4
+  deliverable.
 - D2: turn sampling on once the scorer subset has a pilot measurement.
 - D3/#454: execute a validated plan serially, with gates and a synthesised
   answer.

@@ -59,7 +59,7 @@ Design confirmed 2026-11-23. Four milestones, each with a demonstrable exit test
 
 **Exit criteria**
 - Cache hit never crosses tenant or entitlement boundary in the red-team test.
-- Model alias change produces a comparable eval diff rather than an incomparable result.
+- Model alias change produces a comparable eval diff rather than an incomparable result. For a combo alias (`auto/*`) the diff is comparable per alias only: OmniRoute reports `model: "auto"`, so the answering model is named only when a concrete id is pinned (#338).
 - All cached entries have TTL; no T1/T2 effects or approval decisions cached.
 
 ## v0.4 — Protocols and optimisation
