@@ -1,7 +1,8 @@
 # Repository layout
 
-The [README](../README.md) lists the entry points. This page maps everything
-else, so the README stays a landing page instead of growing a line per file.
+The [README](../README.md) lists the entry points and [`docs/README.md`](README.md)
+is the index of every page in this directory. This page maps everything else,
+so the README stays a landing page instead of growing a line per file.
 
 One rule keeps it short: a new top-level directory, or a new package under
 `src/citadel/`, gets a row here. A new file inside one does not. `ls` is still
@@ -11,10 +12,10 @@ the answer for "what exactly is in there".
 
 | Path | What it holds |
 |---|---|
-| `compose.yaml` | The 24 Compose definitions `make up` starts; every image pinned by digest |
+| `compose.yaml` | The 32 Compose definitions; `make up` starts the 30 without a profile. Every image pinned by digest |
 | `Dockerfile` | One pinned base, four targets: api, operator, sandbox, fetcher |
 | `docker/` | Service config for Keycloak, Postgres, Prometheus, Grafana and SearXNG, plus `reranker.Dockerfile` |
-| `Makefile` | The operator commands and the gates CI runs (`make check`, `make up`, `make run`, `make redteam`) |
+| `Makefile` | The operator commands and the gates CI runs (`make check`, `make up`, `make run`, `make redteam`, `make fuzz`) |
 | `pyproject.toml`, `uv.lock` | Packaging, dependency groups, and the hashed lock every install uses |
 | `deploy/` | systemd units and the runner install for a host deployment |
 | `migrations/` | SQL applied by `postgres-migrate`: RLS, tool ledger, audit chain, approvals, cache |
@@ -26,6 +27,7 @@ the answer for "what exactly is in there".
 | `squid/github-egress.conf` | The sandbox's only egress allowlist |
 | `knowledge/` | The operator corpus mounted into ingest; only `.gitkeep` is tracked |
 | `evals/` | Golden trajectories, calibration data and `baseline.json` |
+| `fuzz/` | The Atheris harness `make fuzz` runs: allowlist matcher, argv builder, DLP rules |
 | `tests/` | The suite; see below |
 | `src/citadel/` | The code; see below |
 | `docs/` | The documentation tree; see below |
@@ -39,6 +41,7 @@ entry points and are described in the README rather than repeated here.
 
 | Path | What it holds |
 |---|---|
+| `README.md` | The index of this directory: one row per page, and the question it answers |
 | `architecture.md` | Components, request lifecycle, threat model, Compose topology, open verification items |
 | `milestones.md` | Scope and exit criteria per milestone |
 | `exit-review-v0.1.md`, `exit-review-v0.2.md` | What each milestone proved, with the measurements behind it |

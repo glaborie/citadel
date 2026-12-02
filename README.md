@@ -33,16 +33,19 @@ The table is the architecture; the **Status** column says which rows exist as co
 
 ## What runs today
 
-`make up` starts 24 Compose definitions, unwrapping secrets through SOPS first into
+`make up` starts the 30 Compose definitions without a profile, unwrapping secrets through SOPS first into
 gitignored Docker-secret files under `secrets/` (never into a container
 environment). It builds the reranker image on first use, because the model is
 baked in at a pinned revision and never fetched at runtime. It does not build
 the other images: use `make rebuild` after a pull, or the old image keeps
 running. Both targets end with `scripts/post-deploy-check.sh`, the live case that
 proves a real drift report still reaches the alert wrapper on this host; a broken
-path fails the target and points at `docs/operations/policy-drift-check.md`. 22 services are long-running, 20 declare health checks and all 20 are
-healthy; `openfga-migrate` and `mlflow-bootstrap` are one-shot. The offline suite
-collects 800 tests: 765 pass and 35 skip as live-network or live-model cases. A
+path fails the target and points at `docs/operations/policy-drift-check.md`. 26 services are long-running, 23 declare health checks and all 23 are
+healthy; the other four are one-shot: `postgres-roles`, `postgres-migrate`,
+`openfga-migrate` and `mlflow-bootstrap`. Two more one-shot tools, `ingest` and
+`policy-bootstrap`, sit behind the `tools` profile and `make up` does not start
+them. The offline suite
+collects 1389 tests: 1336 pass and 53 skip as live-network or live-model cases. A
 fresh clone installs and runs that suite; the live cases opt in with
 `CITADEL_LIVE_TESTS=1` against the running stack.
 
@@ -124,7 +127,7 @@ No local GPU inference. No multi-tenant SaaS control plane. No fine-grained bill
 
 ## Repository layout
 
-Start here; [`docs/repository-layout.md`](docs/repository-layout.md) maps the rest of the tree.
+Start here; [`docs/README.md`](docs/README.md) indexes every page and [`docs/repository-layout.md`](docs/repository-layout.md) maps the rest of the tree.
 
 | Path | What it is |
 |---|---|
@@ -134,11 +137,11 @@ Start here; [`docs/repository-layout.md`](docs/repository-layout.md) maps the re
 | `docs/milestones.md` | scope and exit criteria per milestone |
 | `CONTRIBUTING.md` | how to contribute, under the MIT inbound terms |
 | `SECURITY.md` | how to report a vulnerability, and what is in scope |
-| `compose.yaml` | the system that runs: 24 definitions, images pinned by digest |
+| `compose.yaml` | the system that runs: 32 definitions (30 started by `make up`), images pinned by digest |
 | `Makefile` | the gates and operator commands: `make check`, `make up`, `make run` |
 
 ## Verification status
 
-Design reviewed and confirmed by the human owner on 2026-11-23. Implementation is verified against a real host: 22 long-running services, 20 with health checks and all 20 healthy; live Keycloak login, real OpenFGA decisions, real Postgres RLS, real GitHub reads, a draft-PR write that reached GitHub's `createPullRequest` mutation, and a DLP block that redacted a planted Swiss IBAN and refused a planted token. v0.2 adds the tenant-pairing retrieval tests, the citation validator, the recorded secret-surface sweep and a regenerated red-team report (31/35, 0 failing); retrieval is built, tested and called by the orchestrator's task run (D1 closed by #183).
+Design reviewed and confirmed by the human owner on 2026-11-23. Implementation is verified against a real host: 26 long-running services, 23 with health checks and all 23 healthy; live Keycloak login, real OpenFGA decisions, real Postgres RLS, real GitHub reads, a draft-PR write that reached GitHub's `createPullRequest` mutation, and a DLP block that redacted a planted Swiss IBAN and refused a planted token. v0.2 adds the tenant-pairing retrieval tests, the citation validator, the recorded secret-surface sweep and a regenerated red-team report (31/35, 0 failing); retrieval is built, tested and called by the orchestrator's task run (D1 closed by #183).
 
 Nothing in `docs/` is treated as done on paper: every control above has a recorded drill in `docs/implementation-notes/v0.1-verification.md` or `docs/exit-review-v0.2.md`, including the ones that failed first. The eval harness grades 14 cases (155/155 checks), and the T1 run's MLflow trace carries the policy, DLP, approval and tool spans with matching audit IDs. Open verification items inherited from the design (exact OmniRoute image commit, MLflow auth wiring, gVisor availability) are tracked in `AGENTS.md`; the OmniRoute and MLflow image questions are answered, MLflow's human-path auth remains open because the UI is not published, and `runsc` is documented as unavailable on this host with the Compose flags as the actual isolation boundary.
