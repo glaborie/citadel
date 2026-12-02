@@ -39,7 +39,7 @@ def authorize_tool(tool: str) -> Decision:
 
 
 def main() -> int:
-    alias = os.environ.get("MODEL_ALIAS_FAST", "auto/best-fast")
+    alias = os.environ.get("MODEL_ALIAS_FAST", "openrouter/deepseek/deepseek-v4.1-flash-1017")
     client = OmniRouteClient(
         base_url=os.environ["OMNIROUTE_URL"],
         api_key=os.environ["OMNIROUTE_API_KEY"],

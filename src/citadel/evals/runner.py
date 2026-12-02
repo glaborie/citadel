@@ -47,7 +47,7 @@ def _judge_from_env(alias: str, analyzer_url: str) -> Judge:
         base_url=os.environ.get("OMNIROUTE_URL", "http://omniroute:20128/v1"),
         api_key=optional_secret("OMNIROUTE_API_KEY"),
         analyzer_url=analyzer_url,
-        alias=alias or "auto/best-fast",
+        alias=alias or "openrouter/deepseek/deepseek-v4.1-flash-1017",
     )
     return OmniJudge(client, alias=alias)
 

@@ -136,7 +136,7 @@ class OmniRouteClient:
         base_url: str,
         api_key: str,
         analyzer_url: str,
-        alias: str = "auto/best-fast",
+        alias: str = "openrouter/deepseek/deepseek-v4.1-flash-1017",
         timeout: int = DEFAULT_TIMEOUT_SECONDS,
         opener: Opener | None = None,
         dlp_surface: str = "input",
