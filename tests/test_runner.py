@@ -141,9 +141,7 @@ def test_a_token_for_another_tenant_is_refused(
     assert "argv" not in client.captured
 
 
-def test_a_token_for_another_run_is_refused(
-    client: TestClient, tokens: Callable[..., str]
-) -> None:
+def test_a_token_for_another_run_is_refused(client: TestClient, tokens: Callable[..., str]) -> None:
     """A leaked token from an earlier run cannot be spent on this one."""
     other_run = "11111111-1111-1111-1111-111111111111"
     response = client.post(
@@ -197,9 +195,7 @@ def test_a_runner_without_a_verification_key_fails_closed(
 
 def test_oversize_arguments_are_refused_before_anything_runs(client: TestClient) -> None:
     arguments = {"query": "x" * MAX_ARGUMENTS_BYTES}
-    response = client.post(
-        "/execute", json=body("docker", "inspect_containers", arguments)
-    )
+    response = client.post("/execute", json=body("docker", "inspect_containers", arguments))
 
     assert response.status_code == 422
     assert "argv" not in client.captured
@@ -239,6 +235,7 @@ def test_agent_cannot_run_another_agents_tool(client: TestClient) -> None:
                 "body": "b",
             },
         ),
+        ("github", "create_issue", {"repo": "a/b", "title": "t", "body": "b"}),
     ],
 )
 def test_sandbox_refuses_t1_whatever_the_caller_asks(
@@ -452,9 +449,7 @@ def test_a_secret_in_an_illegal_argument_is_refused_by_the_gate(
     """The ordering is the fix: without it, this argument returns a 403 that quotes it."""
     secret = "ghp_" + "A1b2" * 8
     arguments = {"service": f"x;{secret}"}
-    response = client.post(
-        "/execute", json=body("docker", "read_logs", arguments)
-    )
+    response = client.post("/execute", json=body("docker", "read_logs", arguments))
 
     assert response.status_code == 403
     assert response.json()["detail"]["reason"] == "dlp_blocked"
@@ -473,9 +468,7 @@ def test_the_gate_runs_even_when_validation_would_refuse(
         return AnalyzerResponse([])
 
     monkeypatch.setattr(dlp, "urlopen", counting)
-    response = client.post(
-        "/execute", json=body("docker", "read_logs", arguments)
-    )
+    response = client.post("/execute", json=body("docker", "read_logs", arguments))
 
     assert response.status_code == 403
     assert "service" in response.json()["detail"]
