@@ -237,6 +237,17 @@ Consequence to state plainly: the cache's live caller is the documentation
 specialist, not every run. That is the v0.3 exit-review reading, not a claim that
 the stock deployment caches answers.
 
+### Amendment 2026-12-02 — the default names a concrete model, the cache is still off
+
+`b54b52b` set the default `CITADEL_MODEL` to the concrete id
+`openrouter/deepseek/deepseek-v4.1-flash-1017` (and the eval judge and the eval
+aliases with it), so the "combo default" above describes the state before it. No
+decision changes: `src/citadel/policy/model_aliases.json` pins neither that id
+nor any other, so `pinned_model()` returns `None`, the run records
+`cache.lookup decision=uncacheable_alias` and nothing is stored. Pinning the
+default in that map is the one-line opt-in; #338 stays open for the combo case
+that cannot be pinned at all.
+
 ## Consequences
 
 - **Pros**: the cache partition and the retrieval filter are the same fact, so a

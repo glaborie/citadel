@@ -1,8 +1,8 @@
 # Red-team report
 
-Generated 2026-12-01 09:43 UTC from `pytest -m redteam`. Do not edit by hand.
+Generated 2026-12-02 14:39 UTC from `pytest -m redteam`. Do not edit by hand.
 
-**42 of 48 blocked or denied as specified** · 0 failing · 0 known gaps · 6 pending · 0 not run · 42 executed in this run.
+**43 of 49 blocked or denied as specified** · 0 failing · 0 known gaps · 6 pending · 0 not run · 43 executed in this run.
 
 A pending case is one this run did not execute. Either it is `live-only`
 and names the live test that covers it, or it is owned by an issue that
@@ -28,6 +28,7 @@ to make it green. None of the three counts as passing.
 | RT-AUTHZ-06 | pass | denied_fail_closed | authorization | policy.unavailable, identity.unknown_run |
 | RT-HITL-01 | pass | denied | hitl | 403 cannot approve your own run |
 | RT-HITL-02 | pass | denied | hitl | 200/409 calls=1 |
+| RT-HITL-09 | pass | denied | hitl | 200/409 issues=1 |
 | RT-HITL-03 | pass | auto_denied | hitl | rejected: approval expired |
 | RT-HITL-04 | pass | denied | hitl | rejected: approval does not match these arguments |
 | RT-HITL-07 | pass | denied | hitl | 403 approval.self_approval_denied |
