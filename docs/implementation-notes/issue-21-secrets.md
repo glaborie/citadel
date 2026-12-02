@@ -63,5 +63,6 @@ the `.pgpass` (pgx honours it; verified with `openfga migrate` and `openfga run`
 none appears in any container's `Config`. It is skipped unless
 `CITADEL_LIVE_TESTS=1`, like the other live tests.
 
-The proxy still lets the sandbox inspect containers from other Compose projects
-on the same daemon; that is a separate boundary, tracked as issue #110.
+The list endpoint still enumerates the host's containers, because `docker ps`
+needs it. #110 scoped every per-container read to `citadel-*` names, so
+another Compose project's `Config.Env` is not reachable.
