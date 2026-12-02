@@ -7,6 +7,9 @@ runbook records the policy, the mechanism that makes it survive a reboot (#226),
 drill that proves it. It is host configuration, not repository state — nothing in this
 file is applied by `make` or Compose.
 
+Re-measured 2026-12-02: six published ports, all on `127.0.0.1`; the two `INPUT` drops are
+in the live kernel and in `rules.v4`; `netfilter-persistent.service` is enabled and active.
+
 ## The policy
 
 | layer | what | covers |
@@ -39,10 +42,12 @@ reopen a port.
 
 ## Persistence
 
-`iptables-persistent` / `netfilter-persistent` 1.0.16 (both services enabled) restore
-`/etc/iptables/rules.v4` and `rules.v6` at boot. The saved ruleset carries the two
-`INPUT` drops, the Docker chains as they were at save time, a `nat` table with no stale
-container DNATs, and empty `mangle`/`raw`. `rules.v6` is the default `ACCEPT` policy: the
+`netfilter-persistent` 1.0.16 restores `/etc/iptables/rules.v4` and `rules.v6` at boot;
+it is the only unit, enabled and active. `iptables-persistent` 1.0.16 is installed for
+its `/usr/share/netfilter-persistent/plugins.d` hooks and ships no service of its own
+(measured 2026-12-02). The saved ruleset carries the two `INPUT` drops, the Docker chains
+as they were at save time, a `nat` table with no stale container DNATs, and empty
+`mangle`/`raw`. `rules.v6` is the default `ACCEPT` policy: the
 host has no global IPv6 address and none of the four ports has an IPv6 listener — revisit
 if that changes.
 
@@ -94,8 +99,38 @@ in the list. Two caveats, measured on this host:
 
 ## Open items from #223 (same host, same runbook)
 
-| item | state on 2026-11-27 |
+Re-measured 2026-12-02; all three are unchanged from 2026-11-27.
+
+| item | state on 2026-12-02 |
 | --- | --- |
 | default-deny input policy (`ufw` active or `INPUT` policy `DROP`) | `ufw` is `inactive`, `INPUT` policy is still `ACCEPT`; only the four-port drops are in force |
 | `DOCKER-USER` forward-path rule | moot today — nothing is forwarded (loopback binds, WSL netns) — mandatory the moment any port is republished |
 | narrow `sudo` (remove `NOPASSWD:ALL`) | `sudo -n true` still succeeds for the interactive account |
+
+## PCP on the host (#224, closed)
+
+The host also ran Performance Co-Pilot, outside Compose, with every listener on all
+interfaces and no authentication. Measured before the fix on 2026-12-02:
+
+| listener | process | notes |
+| --- | --- | --- |
+| `0.0.0.0:4330` | `pmlogger` | pmlc control port, also `[::]:4330` |
+| `0.0.0.0:44321` | `pmcd` | also `[::]:44321` |
+| `0.0.0.0:44322`, `0.0.0.0:44323` | `pmproxy` | also on IPv6; live and archived metrics |
+
+#224's table labels `4330` and `44322` differently; the mapping above is what `ss -ltnp`
+reported, and it is recorded as measured. The issue's `-l 127.0.0.1` hint is also wrong:
+`-l` is the log path for both daemons, and the interface option is `-i`. PCP was kept and
+bound to loopback instead:
+
+| setting | file | effect |
+| --- | --- | --- |
+| `-i 127.0.0.1` | `/etc/pcp/pmcd/pmcd.options` | `pmcd` listens on `127.0.0.1:44321` |
+| `-i 127.0.0.1` | `/etc/pcp/pmproxy/pmproxy.options` | `pmproxy` listens on `127.0.0.1:44322` and `:44323` |
+| `PMLOGGER_LOCAL=1` | `/etc/default/pmlogger` | `pmlogger` binds the pmlc control port to `127.0.0.1:4330` |
+
+After `systemctl restart pmcd pmproxy pmlogger`, `ss -ltnp` shows only `127.0.0.1` (and
+`[::1]` for 4330); connections to `172.28.26.15` and `172.18.0.1` on all four ports are
+refused, and `pmprobe -h 127.0.0.1 kernel.all.load` still answers. The settings live in
+files, so they survive a reboot. These ports are outside the Citadel `INPUT` drops and no
+longer need them.

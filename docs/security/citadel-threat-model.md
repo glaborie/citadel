@@ -39,7 +39,8 @@ Model inference is hosted and reached only through one egress gateway.
 - CI and build tooling (`.github/workflows/`), tests and fixtures.
 - The design docs in `docs/`, except as cited evidence.
 - Host-level services outside Compose. Their exposure is tracked separately in
-  the deployment findings (#223, #224) and is referenced, not modelled, here.
+  [operations/host-firewall.md](../operations/host-firewall.md) (#223, #224,
+  #226) and is referenced, not modelled, here.
 
 ## 2. Data flow and trust boundaries
 
@@ -95,7 +96,7 @@ flowchart TD
 
 | Boundary | Edge | Authentication | Transport | Notes |
 |---|---|---|---|---|
-| B1 host to stack | published port to a service | per-service (Keycloak, bearer token, or none) | plain HTTP on the host | `compose.yaml` publishes five ports; four on all interfaces |
+| B1 host to stack | published port to a service | per-service (Keycloak, bearer token, or none) | plain HTTP over the loopback socket | `compose.yaml` publishes six ports, each bound to `127.0.0.1` (#219, #230) |
 | B2 user to API | browser to `/runs` | Keycloak JWT, `tenant` claim required | inside the stack | `src/citadel/api/app.py` module docstring, `current_principal` |
 | B3 API to workers | Temporal workflow input | signed Ed25519 run token, `aud` names the presenting component | Temporal | `src/citadel/identity/run_token.py` (`mint_run_token`, `verify_run_token`) |
 | B4 worker to policy | `authorize()` | service call, no caller identity beyond the request | internal network | `src/citadel/policy/authorize.py` |
@@ -150,8 +151,8 @@ Explicitly not assumed:
 
 | ID | Abuse path | L | I | Priority | Existing control | Evidence | Residual |
 |---|---|---|---|---|---|---|---|
-| AP1 | LAN peer reaches the Keycloak admin console or the OmniRoute dashboard and attacks a default or reused admin credential | Low | High | Medium | trusted LAN by decision (A1); distinct admin passwords in SOPS | #221, #222; `compose.yaml` 96, 246 | accepted while the LAN is trusted; revisit if a peer stops being trusted or a port is forwarded |
-| AP2 | LAN peer calls `/runs` with a forged or stolen user token | Low | High | Medium | Keycloak verification, `tenant` claim required, fail closed | `src/citadel/api/app.py` `current_principal` | token theft is AP3 |
+| AP1 | A local process, or a compromised container, reaches the loopback-bound Keycloak admin console or OmniRoute dashboard and attacks a default or reused admin credential | Low | High | Medium | every published port binds `127.0.0.1` (#219, #230); distinct admin passwords in SOPS | `compose.yaml` `keycloak`, `omniroute` | the LAN and tailnet cannot reach the ports; a local process still can |
+| AP2 | A local process calls `/runs` with a forged or stolen user token | Low | High | Medium | Keycloak verification, `tenant` claim required, fail closed | `src/citadel/api/app.py` `current_principal` | token theft is AP3 |
 | AP3 | Stolen user token replays a run | Medium | Medium | Medium | short-lived token, run ID, tenant-bound scope, audit | architecture §9; `src/citadel/identity/run_token.py` | no proof-of-possession beyond the bearer |
 | AP4 | Injected text in a retrieved chunk steers the agent into a T1 tool call | High | High | **High** | skills carry no authority, `authorize()` denies unknown tools, HITL on T1, DLP on tool output | `src/citadel/policy/authorize.py:104-107`, RT-INJ-02/03/04 | the model can still *propose* the call; a human must approve |
 | AP5 | MCP `tools/list` description carries a hijack instruction | Medium | Medium | Medium | name must exist in catalog, fields whitelisted, description digest pinned, description absent from the model's manifest | `src/citadel/tools/registration.py`, `src/citadel/tools/description_pins.json`, RT-INJ-06 | a pinned description that was reviewed badly still passes |
@@ -186,14 +187,15 @@ first two items are the ones that survive that decision unchanged.
    memory limits. The one thing to keep true: a TEI upgrade must keep the
    unprivileged user and port 8080, because the image no longer runs as root
    (`tests/test_reranker_exposure.py`).
-5. **AP1/AP10 — bind the four published ports to loopback and fix the host.**
+5. **AP1/AP10 — keep every published port on loopback and fix the host.**
    Accepted risk while the LAN is trusted, not dropped: this is the item that
-   becomes urgent the moment a peer is untrusted, a port is forwarded, or the
-   tailnet-only path is completed. Loopback binds plus `tailscale serve` make
-   the tailnet the only remote path; `DOCKER-USER` rules are required because
-   Docker DNAT bypasses `ufw`. #219 landed the loopback bind, so the
-   host `DOCKER-USER` rules are what remain of the fix: #223, with the
-   reboot gap as #226.
+   becomes urgent the moment the host is shared or the tailnet-only path is
+   completed. #219 and #230 put all six published ports on `127.0.0.1`, and
+   remote administration is an SSH local forward or `tailscale serve`, never a
+   wider bind. What remains is the host itself: default-deny input and a narrow
+   `sudo` (#223), with the saved ruleset closing the reboot gap (#226). The
+   drops live in `INPUT`, not `DOCKER-USER`: on this host nothing is forwarded,
+   as [operations/host-firewall.md](../operations/host-firewall.md) measured.
 
 ## 7. Assumptions and the owner's answers
 
