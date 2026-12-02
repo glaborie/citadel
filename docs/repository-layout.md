@@ -61,7 +61,7 @@ entry points and are described in the README rather than repeated here.
 | `api/` | FastAPI app: `POST /runs`, approvals, policy endpoints |
 | `ui/` | Server-rendered approval console |
 | `identity/` | Keycloak verification, Ed25519 run tokens, tenant claims |
-| `policy/` | Tool catalog (`tools.json`), OpenFGA checker, the single `authorize()` chokepoint |
+| `policy/` | Tool catalog (`tools.json`), routing table (`routing.json`), OpenFGA checker, the single `authorize()` chokepoint |
 | `tools/` | Command allowlist (`commands.json`), argv builder, sandbox client, operator |
 | `workflows/` | Temporal orchestrator and specialist workflows, and their activities |
 | `retrieval/` | Ingest, permission-aware Qdrant query, rerank, citations |
@@ -70,10 +70,11 @@ entry points and are described in the README rather than repeated here.
 | `cli/` | The `citadel` entry point (`citadel doctor`) |
 
 The top-level modules carry the cross-cutting runtime: `dlp.py` (fail-closed
-DLP), `skills.py` (hash-verified pack loader), `audit.py` (hash-chained
-ledger), `telemetry.py` (one MLflow trace per run), `worker.py` (role-scoped
-Temporal workers), and the shared plumbing in `db.py`, `runs.py`,
-`approvals.py`, `cache.py`, `metrics.py`, `limits.py` and `contracts.py`.
+DLP), `skills.py` (hash-verified pack loader), `routing.py` (deterministic
+specialist selection), `audit.py` (hash-chained ledger), `telemetry.py` (one
+MLflow trace per run), `worker.py` (role-scoped Temporal workers), and the
+shared plumbing in `db.py`, `runs.py`, `approvals.py`, `cache.py`, `metrics.py`,
+`limits.py` and `contracts.py`.
 
 ## `tests/`
 

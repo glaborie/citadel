@@ -2677,13 +2677,6 @@
       "name": "Shotgun Surgery"
     },
     {
-      "fingerprint": "7cc50c6b9d33",
-      "file": "src/citadel/model/types.py",
-      "pattern": "SC505",
-      "line": 1,
-      "name": "Shotgun Surgery"
-    },
-    {
       "fingerprint": "f992b09f12f2",
       "file": "src/citadel/net.py",
       "pattern": "SC505",
@@ -2780,6 +2773,13 @@
       "pattern": "SC208",
       "line": 262,
       "name": "Remove Unused Parameters"
+    },
+    {
+      "fingerprint": "70dc1eade54c",
+      "file": "src/citadel/retrieval/query.py",
+      "pattern": "SC505",
+      "line": 1,
+      "name": "Shotgun Surgery"
     }
   ]
 }

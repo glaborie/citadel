@@ -68,6 +68,25 @@ def skills_root() -> Path:
     return Path(os.environ.get("CITADEL_SKILLS_DIR", "skills"))
 
 
+def pack_names(root: Path | None = None) -> frozenset[str]:
+    """The packs this deployment has, by directory name, without loading them.
+
+    A name only means a directory a request may name; `load_pack` still verifies
+    the manifest and every hash before a byte is served. Used by the routing table
+    to refuse a rule that names a specialist the deployment does not ship.
+    """
+    base = (skills_root() if root is None else root).resolve()
+    try:
+        entries = list(base.iterdir())
+    except OSError:
+        return frozenset()
+    return frozenset(
+        entry.name
+        for entry in entries
+        if not entry.is_symlink() and entry.is_dir() and AGENT_NAME.match(entry.name)
+    )
+
+
 def _pack_directory(root: Path, agent: str) -> Path:
     """Pick the pack directory off the listing of `root`, never out of the request.
 
