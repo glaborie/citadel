@@ -107,19 +107,30 @@ Re-measured 2026-12-02; all three are unchanged from 2026-11-27.
 | `DOCKER-USER` forward-path rule | moot today — nothing is forwarded (loopback binds, WSL netns) — mandatory the moment any port is republished |
 | narrow `sudo` (remove `NOPASSWD:ALL`) | `sudo -n true` still succeeds for the interactive account |
 
-## PCP on the host (#224)
+## PCP on the host (#224, closed)
 
-The host also runs Performance Co-Pilot, outside Compose, with every listener on all
-interfaces and no authentication. Re-measured 2026-12-02:
+The host also ran Performance Co-Pilot, outside Compose, with every listener on all
+interfaces and no authentication. Measured before the fix on 2026-12-02:
 
 | listener | process | notes |
 | --- | --- | --- |
-| `0.0.0.0:4330` | `pmlogger` | also `[::]:4330` |
+| `0.0.0.0:4330` | `pmlogger` | pmlc control port, also `[::]:4330` |
 | `0.0.0.0:44321` | `pmcd` | also `[::]:44321` |
 | `0.0.0.0:44322`, `0.0.0.0:44323` | `pmproxy` | also on IPv6; live and archived metrics |
 
 #224's table labels `4330` and `44322` differently; the mapping above is what `ss -ltnp`
-reports today, and it is recorded as measured. The Citadel drops do not cover these ports,
-and PCP is not part of this repository's Compose definitions. The fix in #224 still stands:
-bind the collector to loopback (`-l 127.0.0.1` in `/etc/pcp/pmproxy/pmproxy.options` and
-the `pmcd`/`pmlogger` equivalents), or stop the services.
+reported, and it is recorded as measured. The issue's `-l 127.0.0.1` hint is also wrong:
+`-l` is the log path for both daemons, and the interface option is `-i`. PCP was kept and
+bound to loopback instead:
+
+| setting | file | effect |
+| --- | --- | --- |
+| `-i 127.0.0.1` | `/etc/pcp/pmcd/pmcd.options` | `pmcd` listens on `127.0.0.1:44321` |
+| `-i 127.0.0.1` | `/etc/pcp/pmproxy/pmproxy.options` | `pmproxy` listens on `127.0.0.1:44322` and `:44323` |
+| `PMLOGGER_LOCAL=1` | `/etc/default/pmlogger` | `pmlogger` binds the pmlc control port to `127.0.0.1:4330` |
+
+After `systemctl restart pmcd pmproxy pmlogger`, `ss -ltnp` shows only `127.0.0.1` (and
+`[::1]` for 4330); connections to `172.28.26.15` and `172.18.0.1` on all four ports are
+refused, and `pmprobe -h 127.0.0.1 kernel.all.load` still answers. The settings live in
+files, so they survive a reboot. These ports are outside the Citadel `INPUT` drops and no
+longer need them.
