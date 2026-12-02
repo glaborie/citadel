@@ -161,6 +161,7 @@ class OmniRouteClient:
         tools: Sequence[Mapping[str, Any]] = (),
         alias: str | None = None,
         run_id: str = "",
+        temperature: float | None = None,
     ) -> Reply:
         # A credential typed into a prompt is exactly what this blocks: the
         # conversation never reaches the provider with a live token in it.
@@ -182,6 +183,8 @@ class OmniRouteClient:
             "model": alias or self.alias,
             "messages": [dict(message) for message in messages],
         }
+        if temperature is not None:
+            payload["temperature"] = temperature
         if tools:
             payload["tools"] = [dict(tool) for tool in tools]
 

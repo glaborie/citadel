@@ -569,3 +569,34 @@ def test_the_default_budget_covers_a_six_step_run() -> None:
         "six steps measured about 25k tokens; 8,000 ended the run at three"
     )
     assert budget.max_cost_usd == 0.01, "the money ceiling is separate, and it stays"
+
+
+def test_the_caller_can_pin_the_temperature() -> None:
+    """A judging instrument that samples cannot be calibrated, so the pin has to reach
+    the gateway; an unpinned call is unchanged for every other caller."""
+    bodies: list[dict[str, Any]] = []
+
+    def opener(request: Any, timeout: Any = None) -> _Response:
+        if "/analyze" in str(request.full_url):
+            return _Response([])
+        bodies.append(json.loads(request.data))
+        return _Response(
+            {
+                "model": "auto/best-reasoning",
+                "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 1, "cost": 1e-06},
+            }
+        )
+
+    client = OmniRouteClient(
+        base_url="http://omniroute.test",
+        api_key="k",
+        analyzer_url=ANALYZER,
+        opener=opener,
+    )
+
+    client.complete(messages=[{"role": "user", "content": "hi"}], temperature=0.0)
+    client.complete(messages=[{"role": "user", "content": "hi"}])
+
+    assert bodies[0]["temperature"] == 0.0
+    assert "temperature" not in bodies[1]
