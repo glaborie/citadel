@@ -216,6 +216,8 @@ jobs:
             pypi.org:443
             raw.githubusercontent.com:443
             releases.astral.sh:443
+            # temporalio downloads its ephemeral test server on first use.
+            temporal.download:443
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # No job here pushes; the checkout credential is a token to steal.
