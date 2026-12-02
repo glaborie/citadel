@@ -4,7 +4,7 @@
 
 Citadel is a clean-slate Python + Docker Compose stack that runs a small fleet of specialised agents (Docker, GitHub, Researcher, Documentation) against a real homelab. It treats identity, tenancy, authorisation, sandboxing, DLP, audit and evaluation as first-class runtime properties rather than middleware added at the end. It is a portfolio piece aimed at senior AI-engineering roles and is deliberately usable outside the demo.
 
-**Status: v0.2 complete, with exit reviews in `docs/exit-review-v0.1.md` and `docs/exit-review-v0.2.md`.** Identity, policy, orchestration, sandboxing, the write path, DLP, the approval console, hash-pinned skill packs, the model loop and the API are built and verified on a live host. v0.2 adds permission-aware Qdrant retrieval, the Researcher specialist and SOPS+age secrets. Retrieval is built, tested and called by the orchestrator's task run (v0.2 D1, closed by #183). A task posted to `POST /runs` runs the whole v0.1 chain: pack plus tool manifest as the system prompt, a model call, the requested tool through the policy chokepoint and DLP gates, and the answer on `run.end`. See the [open issues](https://github.com/glaborie/citadel/issues) for known work, `docs/implementation-notes/v0.1-verification.md` for the v0.1 drills and `docs/exit-review-v0.2.md` for what v0.2 proved.
+**Status: v0.3 complete, with exit reviews in `docs/exit-review-v0.1.md`, `docs/exit-review-v0.2.md` and `docs/exit-review-v0.3.md`.** Identity, policy, orchestration, sandboxing, the write path, DLP, the approval console, hash-pinned skill packs, the model loop and the API are built and verified on a live host. v0.2 adds permission-aware Qdrant retrieval, the Researcher specialist and SOPS+age secrets. v0.3 adds tenant-scoped answer caching (ADR-030), online eval sampling, alias-comparable regression diffs and Prometheus metrics; the cache is off in the stock deployment until an operator pins a concrete model id (#338), and its live caller is the Documentation specialist. Retrieval is built, tested and called by the orchestrator's task run (v0.2 D1, closed by #183). A task posted to `POST /runs` runs the whole v0.1 chain: pack plus tool manifest as the system prompt, a model call, the requested tool through the policy chokepoint and DLP gates, and the answer on `run.end`. See the [open issues](https://github.com/glaborie/citadel/issues) for known work, `docs/implementation-notes/v0.1-verification.md` for the v0.1 drills and `docs/exit-review-v0.2.md` for what v0.2 proved.
 
 ## What demonstrates what
 
@@ -13,7 +13,7 @@ The table is the architecture; the **Status** column says which rows exist as co
 | # | Capability | Where it lands | Status |
 |---|---|---|---|
 | 1 | Authentication and identity propagation | Keycloak 26 OIDC; short-lived delegated per-run tokens | built |
-| 2 | Multi-tenancy | Mandatory tenant claim → Postgres RLS, per-tenant Qdrant collections, cache partitions | built (RLS and per-tenant Qdrant); cache partitions are v0.3 |
+| 2 | Multi-tenancy | Mandatory tenant claim → Postgres RLS, per-tenant Qdrant collections, cache partitions | built: RLS, per-tenant Qdrant, entitlement-partitioned cache (ADR-030) |
 | 3 | Tool calling with RBAC | OpenFGA policy decisions at a single `authorize()` chokepoint | built |
 | 4 | Sandboxing | Hardened ephemeral sidecar; gVisor `runsc` as a one-line upgrade | built, without gVisor (`runsc` unavailable on this host) |
 | 5 | DLP | Local Presidio + custom CH/EU recognizers; fail-closed; redact before egress | built |
@@ -26,10 +26,10 @@ The table is the architecture; the **Status** column says which rows exist as co
 | 11 | Permission-aware RAG | ACL-filtered Qdrant hybrid retrieval → rerank → structured citations | built; the orchestrator's task run retrieves once and records citations in `run.end` |
 | 11a | Web research | SearXNG + bounded trafilatura fetcher; no internal reach; `untrusted_external` label | built |
 | 12 | Code mode | Deferred; only inside the sandbox, never in the worker | deferred |
-| 13 | Trajectory evaluation | MLflow 3.x offline + online grading of full traces | deterministic offline harness, live recorder and OTLP export built; judge rubrics built and report-only |
+| 13 | Trajectory evaluation | MLflow 3.x offline + online grading of full traces | deterministic offline harness, online sampling into MLflow datasets, live recorder and OTLP export built; judge rubrics built and report-only |
 | 14 | A2A | Adapter seam only; ecosystem judged too thin to build against | seam only |
 | 15 | Semantic routing | Deterministic → embedding → complexity routing in v0.4 | v0.4 |
-| 16 | Scoped caching | Exact then semantic, partitioned by tenant + entitlement + model version | v0.3 |
+| 16 | Scoped caching | Exact then semantic, partitioned by tenant + entitlement + model version | built; off in the stock deployment until a model is pinned (#338) |
 
 ## What runs today
 
@@ -117,7 +117,7 @@ flowchart LR
 
 - **v0.1** — one full turn: auth → tenant → policy → guarded read → HITL-gated write → audit + trace. *Complete: exit review in `docs/exit-review-v0.1.md`; all ten implementation steps delivered, four of five exit criteria met as written and the fifth recorded as a deviation.*
 - **v0.2** — permission-aware RAG, Researcher, SOPS+age secrets. *Complete: exit review in `docs/exit-review-v0.2.md`; retrieval is built, tested and called by the orchestrator's task run (D1 closed by #183).*
-- **v0.3** — full evaluation suite, online grading, tenant-scoped cache.
+- **v0.3** — full evaluation suite, online grading, tenant-scoped cache. *Complete: exit review in `docs/exit-review-v0.3.md`; the cache, online sampling and metrics are built, and the cache is off in the stock deployment until a model is pinned (#338).*
 - **v0.4** — MCP consume adapter, A2A seam, code mode, semantic routing.
 
 Details and exit criteria: `docs/milestones.md`.
@@ -143,6 +143,6 @@ Start here; [`docs/README.md`](docs/README.md) indexes every page and [`docs/rep
 
 ## Verification status
 
-Design reviewed and confirmed by the human owner on 2026-11-23. Implementation is verified against a real host: 26 long-running services, 23 with health checks and all 23 healthy; live Keycloak login, real OpenFGA decisions, real Postgres RLS, real GitHub reads, a draft-PR write that reached GitHub's `createPullRequest` mutation, and a DLP block that redacted a planted Swiss IBAN and refused a planted token. v0.2 adds the tenant-pairing retrieval tests, the citation validator, the recorded secret-surface sweep and a regenerated red-team report (31/35, 0 failing); retrieval is built, tested and called by the orchestrator's task run (D1 closed by #183).
+Design reviewed and confirmed by the human owner on 2026-11-23. Implementation is verified against a real host: 26 long-running services, 23 with health checks and all 23 healthy; live Keycloak login, real OpenFGA decisions, real Postgres RLS, real GitHub reads, a draft-PR write that reached GitHub's `createPullRequest` mutation, and a DLP block that redacted a planted Swiss IBAN and refused a planted token. v0.2 adds the tenant-pairing retrieval tests, the citation validator, the recorded secret-surface sweep and a regenerated red-team report (43/49, 0 failing; the v0.2 review recorded 31/35 at the time); retrieval is built, tested and called by the orchestrator's task run (D1 closed by #183). v0.3 adds the cross-tenant cache proofs, a comparable eval diff across model aliases, online sampling into MLflow datasets and authenticated Prometheus metrics.
 
-Nothing in `docs/` is treated as done on paper: every control above has a recorded drill in `docs/implementation-notes/v0.1-verification.md` or `docs/exit-review-v0.2.md`, including the ones that failed first. The eval harness grades 14 cases (155/155 checks), and the T1 run's MLflow trace carries the policy, DLP, approval and tool spans with matching audit IDs. Open verification items inherited from the design (exact OmniRoute image commit, MLflow auth wiring, gVisor availability) are tracked in `AGENTS.md`; the OmniRoute and MLflow image questions are answered, MLflow's human-path auth remains open because the UI is not published, and `runsc` is documented as unavailable on this host with the Compose flags as the actual isolation boundary.
+Nothing in `docs/` is treated as done on paper: every control above has a recorded drill in `docs/implementation-notes/v0.1-verification.md`, `docs/exit-review-v0.2.md` or `docs/exit-review-v0.3.md`, including the ones that failed first. The eval harness grades 14 cases (155/155 checks), and the T1 run's MLflow trace carries the policy, DLP, approval and tool spans with matching audit IDs. Open verification items inherited from the design (exact OmniRoute image commit, MLflow auth wiring, gVisor availability) are tracked in `AGENTS.md`; the OmniRoute and MLflow image questions are answered, MLflow's human-path auth remains open because the UI is not published, and `runsc` is documented as unavailable on this host with the Compose flags as the actual isolation boundary.
