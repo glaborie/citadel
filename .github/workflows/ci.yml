@@ -18,6 +18,9 @@ concurrency:
 # The gates are independent, so they run as parallel jobs. `check` is the
 # aggregator that branch protection requires: it adds no work of its own and
 # fails when any shard does, leaving the required status context stable.
+# The docs gate is the exception: it runs as an independent, informational job
+# and is deliberately not a shard of `check`, so a docs failure is reported in
+# the Actions UI but does not block a merge.
 #
 # Every job that runs repository code starts with harden-runner in block mode:
 # both the workflow file and the code it runs come from the pull request, so
@@ -369,7 +372,10 @@ jobs:
         run: uv run python -m citadel.evals --gate
 
   check:
-    needs: [changes, dockerfile, lint, typecheck, test, coverage, eval, docs]
+    # `docs` is intentionally excluded: Docs gates stay informational. A
+    # failure there is visible in the workflow but must not block a merge,
+    # so it is not folded into this required status context.
+    needs: [changes, dockerfile, lint, typecheck, test, coverage, eval]
     if: always()
     runs-on: ubuntu-24.04
     steps:
