@@ -69,7 +69,17 @@ def test_the_tenant_and_user_are_never_in_the_body() -> None:
 
 def test_the_launcher_reads_the_current_docker_pack_name() -> None:
     launcher = _launcher()
-    assert launcher.default_pack("docker") == "docker-1.1.0"
+    assert launcher.default_pack("docker") == load_pack("docker").name
+
+
+def test_without_an_alias_the_deployment_routes_the_model() -> None:
+    """An absent field means "route it"; `auto/*` is a combo with a moving price."""
+    from citadel.api.app import RunRequest
+
+    body = _launcher().run_body(agent=None, risk_tier="T0", pack="", alias=None, task="hi")
+
+    assert "model_alias" not in body
+    assert RunRequest.model_validate(body)
 
 
 def test_a_setting_prefers_the_environment_and_then_the_secret_file(

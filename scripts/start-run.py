@@ -171,19 +171,24 @@ def user_token(username: str) -> str:
 
 
 def run_body(
-    *, agent: str | None, risk_tier: str, pack: str, alias: str, task: str
+    *, agent: str | None, risk_tier: str, pack: str, alias: str | None, task: str
 ) -> dict[str, Any]:
     """Exactly the fields `RunRequest` accepts; it forbids anything else.
 
     There is no scope field: the tool authorization reads the caller's Keycloak roles, so a
     body cannot widen them (issue #305). No agent means the API routes the task (ADR-031) and
     picks the pack itself, so the two provenance fields travel together or not at all.
+
+    An empty alias is not an omitted one: the orchestrator asks the deployment to route the
+    model only when the field is absent, and `auto/*` is a combo whose member and price change
+    with every call (#338, #494). Omitted, tier routing decides.
     """
     body: dict[str, Any] = {
         "risk_tier": risk_tier,
-        "model_alias": alias,
         "task": task,
     }
+    if alias:
+        body["model_alias"] = alias
     if agent is not None:
         body["agent_id"] = agent
         body["prompt_pack_version"] = pack
@@ -221,7 +226,11 @@ def main() -> int:
     parser.add_argument(
         "--pack", default="", help="prompt pack version (default: <agent>-1.0.0; --agent only)"
     )
-    parser.add_argument("--alias", default="auto/best-fast", help="model alias")
+    parser.add_argument(
+        "--alias",
+        default=None,
+        help="model alias; omitted, the deployment's tier routing chooses",
+    )
     parser.add_argument("--risk-tier", default="T0", choices=["T0", "T1", "T2"])
     parser.add_argument("--user", default="alice", help="dev user whose identity the run carries")
     parser.add_argument("--token-only", action="store_true", help="print a bearer token and stop")
