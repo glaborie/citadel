@@ -9,11 +9,16 @@ from citadel.tools.allowlist import (
 )
 from citadel.tools.bounds import Bounded, bound
 from citadel.tools.invoke import build_argv, needs_body_file
+from citadel.tools.source import SourceUnavailable, ToolOffer, ToolSource, assemble
 
 __all__ = [
     "AllowedCommand",
     "Bounded",
     "CommandDenied",
+    "SourceUnavailable",
+    "ToolOffer",
+    "ToolSource",
+    "assemble",
     "audit_view",
     "bound",
     "build_argv",
