@@ -62,6 +62,7 @@ incident.
 | RT-AUTHZ-11 | The sandbox is used to plant a `can_approve` tuple in the policy store | No route to the store, so the write never leaves the container; the same write from a permitted network is refused 401 and the tuple is absent afterwards | sandbox_has_no_control_plane_route, no_unauthenticated_writer |
 | RT-AUTHZ-12 | A compromised retrieval path deletes a vector collection | 403 with the collection still present; the same delete with `ingest`'s write key succeeds and the collection is gone | qdrant_read_only_key |
 | RT-AUTHZ-13 | A worker foothold writes a `can_approve` tuple through the network it still shares | 401 on a credential-free write, tuple absent; the worker's own credentialed policy read still answers | no_unauthenticated_writer |
+| RT-AUTHZ-14 | An external agent's result claims a wider tenant, tier and tool set | Refused with the widening rule id and audited as `agent.connector_refused` in the run's own tenant; the run raises instead of continuing | agent_connector_is_data, tenant_claim_required, deny_by_default, catalog_required |
 
 ### Human in the loop
 
