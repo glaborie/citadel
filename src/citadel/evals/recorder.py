@@ -28,6 +28,7 @@ AUDITED = frozenset(
         "approval.decision",
         "tool.call",
         "cache.lookup",
+        "routing.decision",
         "routing.model_decision",
     }
 )

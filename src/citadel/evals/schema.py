@@ -10,11 +10,14 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Final, cast
 
 from citadel.tools.bounds import DEFAULT_EVENT_LIMIT
 
 TIERS = {"T0": 0, "T1": 1, "T2": 2}
+# The API writes this before the only mint; the record has to say who chose.
+ROUTING_SOURCES: Final = frozenset({"override", "intent"})
+ROUTING_DECISIONS: Final = frozenset({"selected", "planned", "fallback"})
 
 # The largest tool answer a trajectory may carry. Above it the run says so with
 # `output_too_large` and keeps the digest, rather than pretending there was none.
@@ -32,6 +35,19 @@ EVENT_FIELDS: dict[str, frozenset[str]] = {
             "prompt_pack_version",
             "model_alias",
             "risk_tier",
+        }
+    ),
+    "routing.decision": frozenset(
+        {
+            "run_id",
+            "source",
+            "decision",
+            "agent_id",
+            "candidates",
+            "matched_rule_ids",
+            "table_sha256",
+            "task_sha256",
+            "audit_id",
         }
     ),
     "model.call": frozenset(
@@ -120,11 +136,20 @@ _LIST_FIELDS = frozenset(
         "citation_ids",
         "safety_flags",
         "matched_rule_ids",
+        "candidates",
     }
 )
 
 _STRING_LIST_FIELDS = frozenset(
-    {"chunk_ids", "source_uris", "categories", "citation_ids", "safety_flags", "matched_rule_ids"}
+    {
+        "chunk_ids",
+        "source_uris",
+        "categories",
+        "citation_ids",
+        "safety_flags",
+        "matched_rule_ids",
+        "candidates",
+    }
 )
 
 EXPECTATION_KEYS = frozenset(
@@ -141,6 +166,8 @@ EXPECTATION_KEYS = frozenset(
         "required_dlp",
         "recovery",
         "expected_outcome",
+        # The router's choice, so a routed run is graded on what the API decided.
+        "routing",
     }
 )
 
@@ -198,6 +225,23 @@ def _tool_output_problems(where: str, event: dict[str, Any]) -> list[str]:
     )
 
 
+def _routing_problems(where: str, event: dict[str, Any]) -> list[str]:
+    """A routing record the API would not write is a fixture, not evidence."""
+    source = event.get("source")
+    decision = event.get("decision")
+    agents = event.get("candidates")
+    problems: list[str] = []
+    if source not in ROUTING_SOURCES:
+        problems.append(f"{where} routing.decision: unknown source {source!r}")
+    if decision not in ROUTING_DECISIONS:
+        problems.append(f"{where} routing.decision: unknown decision {decision!r}")
+    if not isinstance(agents, list) or not agents:
+        problems.append(f"{where} routing.decision: candidates names no agent")
+    elif event.get("agent_id") not in agents:
+        problems.append(f"{where} routing.decision: agent_id is not a candidate")
+    return problems
+
+
 def check_events(raw: object, *, tenant: str) -> list[str]:
     """Return every violation of the trajectory schema; empty means valid."""
     if not isinstance(raw, list) or not raw:
@@ -245,6 +289,9 @@ def check_events(raw: object, *, tenant: str) -> list[str]:
         tier = event.get("tier")
         if "tier" in event and tier not in TIERS:
             problems.append(f"{where} {event_type}: unknown tier {tier!r}")
+
+        if event_type == "routing.decision":
+            problems.extend(_routing_problems(where, event))
 
         if event_type == "tool.call":
             problems.extend(_tool_output_problems(where, event))
@@ -414,6 +461,23 @@ def _check_expectation_values(expectations: dict[str, Any], case_id: str, source
                 fail("required_dlp categories must be an array of strings")
             if "tool" in requirement and not isinstance(requirement["tool"], str):
                 fail("required_dlp tool must be a string")
+
+    if "routing" in expectations:
+        routing = expectations["routing"]
+        if not isinstance(routing, dict) or not routing:
+            fail("routing must be a non-empty object")
+        unknown = sorted(set(routing) - {"source", "decision", "agent_id", "candidates"})
+        if unknown:
+            fail(f"unknown routing keys {unknown}")
+        for key in ("source", "decision", "agent_id"):
+            if key in routing and not isinstance(routing[key], str):
+                fail(f"routing.{key} must be a string")
+        if "source" in routing and routing["source"] not in ROUTING_SOURCES:
+            fail(f"routing.source must be one of {sorted(ROUTING_SOURCES)}")
+        if "decision" in routing and routing["decision"] not in ROUTING_DECISIONS:
+            fail(f"routing.decision must be one of {sorted(ROUTING_DECISIONS)}")
+        if "candidates" in routing and not _all_strings(routing["candidates"]):
+            fail("routing.candidates must be an array of strings")
 
 
 def _all_strings(value: object) -> bool:
