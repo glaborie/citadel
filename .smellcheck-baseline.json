@@ -1,6 +1,6 @@
 {
   "version": "0.4.0",
-  "generated": "2026-11-26T15:31:42Z",
+  "generated": "2026-12-03T12:11:25Z",
   "findings": [
     {
       "fingerprint": "f84b324b089a",
@@ -2920,6 +2920,13 @@
       "pattern": "SC505",
       "line": 1,
       "name": "Shotgun Surgery"
+    },
+    {
+      "fingerprint": "d17cd3e2143e",
+      "file": "src/citadel/evals/graders.py",
+      "pattern": "SC504",
+      "line": 1,
+      "name": "Split God Module"
     }
   ]
 }

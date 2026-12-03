@@ -43,6 +43,9 @@ def grade(case: Case) -> list[Grade]:
         _citations(case),
         _risk_tier(case),
         _routing(case),
+        _plan_nodes(case),
+        _plan_gates(case),
+        _plan_outcome(case),
         _recovery(case),
         _outcome(case),
     ]
@@ -383,6 +386,143 @@ def _routing(case: Case) -> Grade:
     if isinstance(expected, dict):
         problems.extend(_routing_expectation(decision, expected))
     return _grade(case, "routing.decision", problems)
+
+
+def _plan_expectation(case: Case) -> dict[str, Any]:
+    plan = case.expectations.get("plan")
+    return plan if isinstance(plan, dict) else {}
+
+
+def _planned_nodes(case: Case) -> list[dict[str, Any]]:
+    created = _events(case, "plan.created")
+    if len(created) != 1:
+        return []
+    nodes = created[0].get("nodes")
+    return [node for node in nodes if isinstance(node, dict)] if isinstance(nodes, list) else []
+
+
+def _step_positions(
+    case: Case, by_id: dict[Any, dict[str, Any]]
+) -> tuple[dict[Any, int], list[str]]:
+    """Each node's step position, and every way a step disagrees with the plan."""
+    positions: dict[Any, int] = {}
+    problems: list[str] = []
+    for index, event in enumerate(case.events):
+        if event.get("type") != "plan.step":
+            continue
+        node_id = event.get("node_id")
+        if node_id in positions:
+            problems.append(f"node {node_id!r}: more than one plan.step")
+            continue
+        positions[node_id] = index
+        node = by_id.get(node_id)
+        if node is None:
+            problems.append(f"plan.step names unplanned node {node_id!r}")
+            continue
+        if event.get("agent") != node.get("agent"):
+            problems.append(
+                f"node {node_id!r}: step agent {event.get('agent')!r}"
+                f" is not the planned {node.get('agent')!r}"
+            )
+    return positions, problems
+
+
+def _order_problems(nodes: list[dict[str, Any]], positions: dict[Any, int]) -> list[str]:
+    problems = [
+        f"node {node.get('id')!r}: planned but has no plan.step"
+        for node in nodes
+        if node.get("id") not in positions
+    ]
+    problems.extend(
+        f"node {node.get('id')!r} finished before its dependency {dependency!r}"
+        for node in nodes
+        for dependency in node.get("depends_on") or []
+        if dependency in positions
+        and node.get("id") in positions
+        and positions[dependency] > positions[node.get("id")]
+    )
+    return problems
+
+
+def _plan_nodes(case: Case) -> Grade:
+    """The plan's node agents, and the order their dependency edges require.
+
+    A planned node with no `plan.step` is a trajectory that claims a plan it
+    never recorded finishing, so it fails even when the case expects nothing.
+    """
+    expected = _plan_expectation(case)
+    created = _events(case, "plan.created")
+    if not created:
+        return _grade(
+            case,
+            "plan.nodes",
+            ["no plan.created event for a planned case"] if expected else [],
+        )
+    problems = [f"{len(created)} plan.created events, expected one"] if len(created) > 1 else []
+    nodes = _planned_nodes(case)
+    by_id = {node.get("id"): node for node in nodes}
+    agents = [node.get("agent") for node in nodes]
+    if "agents" in expected and agents != expected["agents"]:
+        problems.append(f"plan agents are {agents!r}, expected {expected['agents']!r}")
+    positions, step_problems = _step_positions(case, by_id)
+    return _grade(
+        case, "plan.nodes", [*problems, *step_problems, *_order_problems(nodes, positions)]
+    )
+
+
+def _expected_gate_problems(gates: list[dict[str, Any]], expected: dict[str, str]) -> list[str]:
+    problems: list[str] = []
+    for node_id, decision in expected.items():
+        matching = [gate for gate in gates if gate.get("node_id") == node_id]
+        if not matching:
+            problems.append(f"node {node_id!r}: expected a plan.gate with {decision!r}")
+            continue
+        actual = matching[-1].get("decision")
+        if actual != decision:
+            problems.append(f"node {node_id!r}: gate decided {actual!r}, expected {decision!r}")
+    return problems
+
+
+def _gate_step_problems(gates: list[dict[str, Any]], steps: dict[Any, dict[str, Any]]) -> list[str]:
+    problems: list[str] = []
+    for gate in gates:
+        node_id = gate.get("node_id")
+        outcome = (steps.get(node_id) or {}).get("outcome")
+        if gate.get("decision") == "skip" and outcome != "skipped":
+            problems.append(f"node {node_id!r}: gate skipped but the step is {outcome!r}")
+        if gate.get("decision") == "run" and outcome == "skipped":
+            problems.append(f"node {node_id!r}: gate ran but the step is skipped")
+    return problems
+
+
+def _plan_gates(case: Case) -> Grade:
+    """A gate's decision must match the node's step: `skip` never ran."""
+    expected = _plan_expectation(case).get("gates")
+    gates = _events(case, "plan.gate")
+    if not gates and not isinstance(expected, dict):
+        return _grade(case, "plan.gate", [])
+    steps = {step.get("node_id"): step for step in _events(case, "plan.step")}
+    problems = _expected_gate_problems(gates, expected) if isinstance(expected, dict) else []
+    return _grade(case, "plan.gate", [*problems, *_gate_step_problems(gates, steps)])
+
+
+def _plan_outcome(case: Case) -> Grade:
+    """A node gap ends `partial`; a gate `skip` is a normal outcome.
+
+    No answer (`denied`/`failed`) is also allowed with a gap: ADR-032 decision
+    11 keeps those meanings. Anything else claims a clean run that was not.
+    """
+    steps = _events(case, "plan.step")
+    if not steps:
+        return _grade(case, "plan.outcome", [])
+    gap = any(step.get("outcome") in {"denied", "failed", "blocked"} for step in steps)
+    outcome = _events(case, "run.end")[0].get("outcome")
+    problems: list[str] = []
+    if gap and outcome == "completed":
+        problems.append("a planned node did not finish, but the run ended completed")
+    if not gap and outcome == "partial":
+        problems.append("the run ended partial without a denied, failed or blocked node")
+    return _grade(case, "plan.outcome", problems)
 
 
 def _recovery(case: Case) -> Grade:

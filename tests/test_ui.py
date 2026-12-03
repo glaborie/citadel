@@ -51,6 +51,7 @@ class FakeAPI:
                 "risk_tier": "T1",
                 "status": "created",
                 "created_at": "2026-01-01",
+                "planned": False,
             }
         ]
         self.approval = self._row()
@@ -178,6 +179,98 @@ def test_runs_list_is_tenant_scoped(env: tuple[TestClient, FakeAPI]) -> None:
     # credential of its own to send (#248).
     assert any(url.startswith("http://api.test/runs?") for url in api.requests)
     assert set(api.headers) == {"Bearer user-access-token"}
+
+
+def test_a_planned_run_is_marked_and_partial_is_distinct(
+    env: tuple[TestClient, FakeAPI],
+) -> None:
+    client, api = env
+    api.runs[0].update(planned=True, status="partial")
+    _login(client, roles=["operator"])
+
+    response = client.get("/runs")
+
+    assert "docker · plan" in response.text
+    assert '<span class="partial">partial</span>' in response.text
+
+
+def _event(seq: int, event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "seq": seq,
+        "event_type": event_type,
+        "actor_type": "agent",
+        "actor_id": "orchestrator",
+        "payload": payload,
+        "created_at": "now",
+    }
+
+
+def _planned_events(gate: str, node_outcome: str, end: str) -> list[dict[str, Any]]:
+    return [
+        _event(
+            1,
+            "plan.created",
+            {
+                "planner_pack": "planner-1.1.0",
+                "nodes": [
+                    {"id": "diagnose", "agent": "docker", "depends_on": []},
+                    {
+                        "id": "file-issue",
+                        "agent": "github",
+                        "depends_on": ["diagnose"],
+                    },
+                ],
+                "candidates": ["docker", "github"],
+            },
+        ),
+        _event(
+            2,
+            "plan.step",
+            {"node_id": "diagnose", "agent": "docker", "outcome": "completed"},
+        ),
+        _event(
+            3,
+            "plan.gate",
+            {
+                "node_id": "file-issue",
+                "decision": gate,
+                "reason": "the fault warrants an issue" if gate == "run" else "nothing to file",
+            },
+        ),
+        _event(
+            4,
+            "plan.step",
+            {"node_id": "file-issue", "agent": "github", "outcome": node_outcome},
+        ),
+        _event(5, "run.end", {"outcome": end, "citation_ids": [], "safety_flags": []}),
+    ]
+
+
+def test_the_run_view_renders_the_plan_in_order(env: tuple[TestClient, FakeAPI]) -> None:
+    client, api = env
+    api.events = _planned_events(gate="run", node_outcome="denied", end="partial")
+    _login(client, roles=["operator"])
+
+    response = client.get(f"/runs/{RUN}")
+
+    assert response.status_code == 200
+    assert "<h2>Plan</h2>" in response.text
+    assert response.text.index("diagnose") < response.text.index("file-issue")
+    assert "<td>file-issue</td><td>github</td><td>run</td><td>denied</td>" in response.text
+    assert "the fault warrants an issue" in response.text
+    assert "<td>outcome</td><td>partial</td>" in response.text
+
+
+def test_a_gate_skip_reads_as_completed(env: tuple[TestClient, FakeAPI]) -> None:
+    client, api = env
+    api.events = _planned_events(gate="skip", node_outcome="skipped", end="completed")
+    _login(client, roles=["operator"])
+
+    response = client.get(f"/runs/{RUN}")
+
+    assert "<td>skipped</td>" in response.text
+    assert "nothing to file" in response.text
+    assert '<span class="partial">partial</span>' not in response.text
 
 
 def test_argument_preview_is_escaped(env: tuple[TestClient, FakeAPI]) -> None:

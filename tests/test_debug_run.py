@@ -119,6 +119,71 @@ def test_summarise_shows_who_chose_the_pack() -> None:
     assert "github.repository" in line
 
 
+def test_summarise_renders_the_plan_and_its_gate_and_steps() -> None:
+    created = debug_run.summarise(
+        "plan.created",
+        {
+            "planner_pack": "planner-1.1.0",
+            "plan_digest": "sha256:" + "b" * 64,
+            "candidates": ["docker", "github"],
+            "nodes": [
+                {"id": "diagnose", "agent": "docker", "depends_on": []},
+                {"id": "file-issue", "agent": "github", "depends_on": ["diagnose"]},
+            ],
+        },
+    )
+    assert "planner-1.1.0" in created
+    assert "diagnose:docker" in created and "file-issue:github" in created
+    assert "candidates=docker,github" in created
+
+    gate = debug_run.summarise(
+        "plan.gate",
+        {"node_id": "file-issue", "decision": "skip", "reason": "nothing to file"},
+    )
+    assert "file-issue skip" in gate and "nothing to file" in gate
+
+    step = debug_run.summarise(
+        "plan.step",
+        {"node_id": "diagnose", "agent": "docker", "outcome": "completed", "inputs_from": []},
+    )
+    assert "diagnose docker completed" in step
+
+
+def test_the_markdown_report_keeps_the_plan_events() -> None:
+    events = [
+        _event(1, "run.start", {"agent_id": "docker", "prompt_pack_version": "docker-1.0.0"}),
+        _event(
+            2,
+            "plan.created",
+            {
+                "planner_pack": "planner-1.1.0",
+                "candidates": ["docker", "github"],
+                "nodes": [{"id": "diagnose", "agent": "docker", "depends_on": []}],
+            },
+        ),
+        _event(
+            3,
+            "plan.gate",
+            {"node_id": "diagnose", "decision": "skip", "reason": "nothing to file"},
+        ),
+        _event(
+            4,
+            "plan.step",
+            {"node_id": "diagnose", "agent": "docker", "outcome": "skipped", "inputs_from": []},
+        ),
+        _event(5, "run.end", {"outcome": "completed", "citation_ids": [], "safety_flags": []}),
+    ]
+    doc = debug_run.document(RUN_ID, {"id": RUN_ID, "status": "completed"}, events, None)
+
+    text = debug_run.report(doc)
+    plain = debug_run.render({"id": RUN_ID, "status": "completed"}, events, None)
+
+    for line in (text, plain):
+        assert "planner-1.1.0" in line
+        assert "diagnose:" in line
+        assert "nothing to file" in line
+
+
 def test_render_shows_the_task_the_timeline_and_no_token() -> None:
     events = [
         _event(1, "run.start", {"agent_id": "docker", "prompt_pack_version": "docker-1.1.0"}),

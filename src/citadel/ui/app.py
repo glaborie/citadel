@@ -124,7 +124,46 @@ table.payload table{margin:.1rem 0}
 .markdown p,.markdown ul,.markdown ol{margin:.3rem 0}
 .markdown pre{padding:.5rem}
 .markdown code{background:#f0f0f0;padding:0 .2em}
+.partial{color:#a00;font-weight:600}
 """
+
+
+def _by_node(events: list[dict[str, Any]], event_type: str) -> dict[Any, dict[str, Any]]:
+    """Plan events keyed by node id, last one winning."""
+    return {
+        (event.get("payload") or {}).get("node_id"): event.get("payload") or {}
+        for event in events
+        if event.get("event_type") == event_type
+    }
+
+
+def _cell(value: Any) -> str:  # noqa: ANN401 - a JSON scalar
+    return _esc(value or "") or "—"
+
+
+def _plan_row(node: dict[str, Any], gate: dict[str, Any], step: dict[str, Any]) -> list[str]:
+    return [
+        _cell(node.get("id")),
+        _cell(node.get("agent")),
+        _cell(gate.get("decision")),
+        _cell(step.get("outcome")),
+        _cell(gate.get("reason")),
+    ]
+
+
+def _plan_rows(events: list[dict[str, Any]]) -> list[list[str]]:
+    """Plan nodes in plan order, with each node's gate decision and outcome."""
+    created = next((event for event in events if event.get("event_type") == "plan.created"), None)
+    if created is None:
+        return []
+    payload = created.get("payload") or {}
+    nodes = [node for node in payload.get("nodes") or [] if isinstance(node, dict)]
+    gates = _by_node(events, "plan.gate")
+    steps = _by_node(events, "plan.step")
+    return [
+        _plan_row(node, gates.get(node.get("id"), {}), steps.get(node.get("id"), {}))
+        for node in nodes
+    ]
 
 
 class LoginRequired(Exception):
@@ -656,9 +695,13 @@ def create_app(
                     [
                         f'<a href="/runs/{_esc(row["id"])}">{_esc(str(row["id"])[:8])}</a>',
                         _esc(row["user_id"]),
-                        _esc(row["agent_id"]),
+                        _esc(
+                            f"{row['agent_id']} · plan" if row.get("planned") else row["agent_id"]
+                        ),
                         _esc(row["risk_tier"]),
-                        _esc(row["status"]),
+                        f'<span class="partial">{_esc(row["status"])}</span>'
+                        if row["status"] == "partial"
+                        else _esc(row["status"]),
                         _esc(row["created_at"]),
                     ]
                     for row in rows
@@ -676,7 +719,13 @@ def create_app(
         page = _read_api(f"/runs/{run_id}/events", str(session.get("access_token", "")))
         events = page["events"]
         calls = page["tool_calls"]
-        body = f"<h1>Run {_esc(run_id[:8])}</h1><h2>Events</h2>" + _table(
+        body = f"<h1>Run {_esc(run_id[:8])}</h1>"
+        plan = _plan_rows(events)
+        if plan:
+            body += "<h2>Plan</h2>" + _table(
+                ("Node", "Agent", "Decision", "Outcome", "Reason"), plan
+            )
+        body += "<h2>Events</h2>" + _table(
             ("Seq", "Event", "Actor", "Payload", "At"),
             [
                 [
