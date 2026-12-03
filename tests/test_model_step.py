@@ -18,7 +18,7 @@ from citadel.model.client import parse_reply
 from citadel.policy.version import VersionUnavailable
 from citadel.prompts import assemble
 from citadel.skills import load_pack
-from citadel.workflows.model_step import ModelActivities, ModelStepRequest, _hash
+from citadel.workflows.model_step import ModelActivities, ModelStepRequest, _cache_key, _hash
 
 # One alias pinned to a concrete id, and the two names a pin carries: the id
 # Citadel sends and the name the endpoint must report (ADR-030 decision 3).
@@ -483,6 +483,49 @@ def test_a_cached_answer_skips_the_second_model_call(
         if event["event_type"] == "cache.lookup"
     ]
     assert decisions == ["miss", "exact"]
+
+
+def test_two_planned_nodes_key_the_cache_by_their_own_pack(
+    pinned: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ADR-032 verification 4: a node's key names its own pack, not the primary's.
+
+    Both nodes carry the same task, so only the agent and the pack keep one node's
+    answer from being served to the other through the semantic path.
+    """
+    as_chat_agent(monkeypatch)
+    keys: list[Any] = []
+
+    def spy(request_: ModelStepRequest, prompt: Any, pin: Any) -> Any:  # noqa: ANN401
+        keys.append(_cache_key(request_, prompt, pin))
+        return keys[-1]
+
+    monkeypatch.setattr("citadel.workflows.model_step._cache_key", spy)
+    activities, audit, _, calls = cached_build(
+        [answered(model=PINNED_REPORTS), answered(model=PINNED_REPORTS)]
+    )
+    task = "why is checkout-api restarting?"
+    primary = request(agent_id="docker", task=task, model_alias=PINNED_ALIAS)
+    node = request(agent_id="github", task=task, model_alias=PINNED_ALIAS)
+
+    activities.next_step(primary)
+    activities.next_step(node)
+    again = activities.next_step(primary)
+
+    assert [(key.agent_id, key.prompt_pack_version) for key in keys] == [
+        ("docker", "docker-1.1.0"),
+        ("github", "github-1.1.0"),
+        ("docker", "docker-1.1.0"),
+    ]
+    assert keys[0].partition() != keys[1].partition(), "one node's key is not another's"
+    assert again.rule_id == "cache.hit", "a node reuses its own answer"
+    assert len(calls) == 2, "the second node must not reuse the first node's answer"
+    decisions = [
+        event["payload"]["decision"]
+        for event in audit.events
+        if event["event_type"] == "cache.lookup"
+    ]
+    assert decisions == ["miss", "miss", "exact"]
 
 
 def test_every_cache_event_carries_the_trajectory_schema_fields(
