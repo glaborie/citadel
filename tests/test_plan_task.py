@@ -81,10 +81,11 @@ def build(
 ) -> tuple[ModelActivities, FakeAudit, list[str]]:
     audit = FakeAudit()
     aliases: list[str] = []
+    remaining = iter(replies)
 
     def factory(alias: str) -> ScriptedClient:
         aliases.append(alias)
-        return ScriptedClient(replies)
+        return ScriptedClient([next(remaining)])
 
     activities = ModelActivities(
         dsn="postgres://unused",
@@ -181,15 +182,43 @@ def test_a_credential_in_the_reply_is_not_a_plan() -> None:
     assert "plan.created" not in audit.types()
 
 
-def test_the_planner_never_consults_the_answer_cache() -> None:
+def test_a_planned_run_never_consults_the_answer_cache() -> None:
+    """ADR-032 verification 4: plan, gate and synthesis are not answer-cached."""
     cache = AnswerCache(backend=InMemoryCacheStore())
-    activities, audit, _ = build([answer(json.dumps(PLAN))], cache=cache)
+    replies = [
+        answer(json.dumps(PLAN)),
+        answer(json.dumps({"decision": "run", "reason": "OOMKilled on every start"})),
+        answer("checkout-api is OOMKilled; the issue is filed."),
+    ]
+    activities, audit, _ = build(replies, cache=cache)
 
-    activities.plan_task(request())
-
+    assert activities.plan_task(request()).status == "planned"
     assert "cache.lookup" not in audit.types(), (
         "a similar task can deserve a different plan; planning is not cacheable"
     )
+
+    assert activities.gate_node(gate_request()).status == "run"
+    assert "cache.lookup" not in audit.types(), "a gate depends on the evidence it just read"
+
+    activities.synthesise(
+        SynthesisRequest(
+            run_id="11111111-1111-1111-1111-111111111111",
+            tenant_id="lab-a",
+            user_id="user-alice",
+            task=TASK,
+            nodes=[
+                {
+                    "id": "diagnose",
+                    "agent": "docker",
+                    "outcome": "completed",
+                    "answer": "OOMKilled",
+                },
+                {"id": "file", "agent": "github", "outcome": "completed", "answer": "filed"},
+            ],
+            artefacts=["https://github.com/acme/infra/issues/12"],
+        )
+    )
+    assert "cache.lookup" not in audit.types(), "a synthesis is not a reusable answer"
 
 
 def gate_request(**overrides: Any) -> GateRequest:
