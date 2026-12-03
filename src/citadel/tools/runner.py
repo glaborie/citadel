@@ -25,8 +25,8 @@ from citadel.identity.bearer import require_run_token
 from citadel.identity.run_token import RUNNER_AUDIENCE, RunContext, bind_identity
 from citadel.limits import BoundedArguments
 from citadel.policy.catalog import load_catalog
-from citadel.tools import CommandDenied, build_argv
-from citadel.tools.bounds import DEFAULT_OUTPUT_LIMIT, bound
+from citadel.tools import CommandDenied, build_argv, codemode
+from citadel.tools.bounds import DEFAULT_OUTPUT_LIMIT, Bounded, bound
 
 COMMAND_TIMEOUT_SECONDS = 30
 MAX_OUTPUT_BYTES = int(os.environ.get("CITADEL_TOOL_OUTPUT_MAX_BYTES", DEFAULT_OUTPUT_LIMIT))
@@ -61,6 +61,8 @@ class ExecuteResponse(BaseModel):
     stdout: str
     stderr: str
     truncated: bool
+    # Code mode only: the interpreter was killed at the wall clock or CPU bound.
+    timed_out: bool = False
     # The digest of the stream before it was bounded, so a caller can prove what
     # it did not receive instead of trusting the flag.
     output_sha256: str = ""
@@ -141,8 +143,75 @@ def _output_limit(command: Any) -> int:  # noqa: ANN401 - an allowlist entry
     return int(command.output_limit or MAX_OUTPUT_BYTES)
 
 
+def _code_source(request: ExecuteRequest) -> str:
+    code = request.arguments.get("code")
+    if set(request.arguments) != {"code"} or not isinstance(code, str):
+        raise HTTPException(status_code=403, detail="run_code takes one string argument, code")
+    if len(code) > codemode.CODE_MAX_SOURCE_CHARS:
+        raise HTTPException(
+            status_code=403,
+            detail=f"code exceeds {codemode.CODE_MAX_SOURCE_CHARS} characters",
+        )
+    return code
+
+
+def _gate_code_streams(
+    outcome: codemode.CodeResult, reports: list[dict[str, Any]]
+) -> tuple[Bounded, Bounded]:
+    """Gate both streams before either is bounded, then bound them."""
+    stdout_checked, report = _guard(outcome.stdout, surface="output")
+    reports.append(report)
+    stderr_checked, report = _guard(outcome.stderr, surface="output")
+    reports.append(report)
+    return (
+        bound(stdout_checked, limit=MAX_OUTPUT_BYTES),
+        bound(stderr_checked, limit=MAX_OUTPUT_BYTES),
+    )
+
+
+def _run_code(code: str) -> codemode.CodeResult:
+    try:
+        return codemode.run(code)
+    except codemode.CodeModeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+def _execute_code(request: ExecuteRequest, reports: list[dict[str, Any]]) -> ExecuteResponse:
+    """Code mode: the same identity, DLP and bound as a CLI call, no argv.
+
+    The arguments were already gated as an input surface before this point. The
+    interpreter's two streams are gated as output surfaces and bounded after the
+    full text was scanned, exactly like command output.
+    """
+    outcome = _run_code(_code_source(request))
+    bounded_stdout, bounded_stderr = _gate_code_streams(outcome, reports)
+    return ExecuteResponse(
+        allowlist_id="code.python",
+        exit_code=outcome.exit_code,
+        stdout=bounded_stdout.text,
+        stderr=bounded_stderr.text,
+        truncated=outcome.truncated or bounded_stdout.truncated or bounded_stderr.truncated,
+        timed_out=outcome.timed_out,
+        output_sha256=bounded_stdout.sha256,
+        original_bytes=bounded_stdout.original_bytes,
+        omitted_bytes=bounded_stdout.omitted_bytes,
+        dlp=reports,
+    )
+
+
+def _code_response(
+    request: ExecuteRequest, ctx: RunContext, reports: list[dict[str, Any]]
+) -> ExecuteResponse | None:
+    spec = load_catalog().get(request.tool)
+    if spec is None or spec.transport != "code":
+        return None
+    if spec.agent != ctx.agent_id:
+        raise HTTPException(status_code=403, detail="agent may not run this command")
+    return _execute_code(request, reports)
+
+
 @app.post("/execute")
-def execute(
+def execute(  # noqa: SC210 - one dispatch branch; the handlers own the complexity
     request: ExecuteRequest,
     ctx: Annotated[RunContext, Depends(partial(require_run_token, audience=RUNNER_AUDIENCE))],
 ) -> ExecuteResponse:
@@ -164,6 +233,10 @@ def execute(
     reports.append(report)
 
     _refuse_write(request.tool)
+
+    code_response = _code_response(request, ctx, reports)
+    if code_response is not None:
+        return code_response
 
     try:
         argv, command = build_argv(request.tool, request.arguments)

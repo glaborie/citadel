@@ -13,7 +13,7 @@ from typing import Any
 @dataclass(frozen=True)
 class Param:
     name: str
-    kind: str  # positional | flag | text | body_file
+    kind: str  # positional | flag | text | body_file | code
     flag: str | None = None
     required: bool = False
     max_length: int = 64
@@ -31,7 +31,8 @@ class ToolSpec:
     # secrets can fix the flag that decides how much it prints.
     args: tuple[str, ...] = ()
     # "command" runs an allowlisted CLI; "http" calls one internal service
-    # (`service` names it) through the worker, never through the sandbox.
+    # (`service` names it) through the worker, never through the sandbox;
+    # "code" hands the source to the sandbox runner's code-mode interpreter.
     transport: str = "command"
     service: str = ""
     # Who wrote the output: "internal" is the tenant's own infrastructure
