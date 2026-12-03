@@ -15,22 +15,25 @@ cd ~/projects/citadel
 set -a; . ./.env; set +a
 
 scripts/start-run.py --task "Call inspect_containers, then name one running container." --wait
-# run 4f61bb68-7044-4f24-ae22-0c6389690880 created for alice (docker, docker-1.1.0)
+# run 4f61bb68-7044-4f24-ae22-0c6389690880 created for alice (agent docker)
 # run 4f61bb68-7044-4f24-ae22-0c6389690880: completed
 ```
 
 `make run TASK="…"` is the same thing, and `make token` prints a bearer token when you want
-`curl` instead.
+`curl` instead. Neither names an agent: the API reads the task and selects the specialist
+(ADR-031), and the response says which one it picked. `--agent github`, or
+`make run RUN_AGENT=github TASK="…"` (`make run-github` is the same shorthand), is the
+explicit override for the cases the routing table gets wrong.
 
 ## What the request carries
 
-| field | why it is required |
+| field | why it is there |
 | --- | --- |
-| `agent_id` | selects the skill pack; an unknown one is a 400, not a fallback |
-| `prompt_pack_version` | must be the pack's real name, or provenance lies |
+| `agent_id` | optional override: forces that specialist's skill pack; an unknown one is a 400, not a fallback. Omitted, the API routes on the task and the response returns the `agent_id` it selected plus the `candidates` it authorised |
+| `prompt_pack_version` | must be the pack's real name, or provenance lies. Only with `agent_id`: before selection a caller cannot name the pack that will run, so one without the other is a 400 |
 | `model_alias` | what OmniRoute is asked for; the trajectory records the alias, not a vendor model |
 | `risk_tier` | decides the approval path for side-effecting tools |
-| `task` | the work. **Empty means no workflow starts** — the API only records the run, which is what the tenancy and policy tests need |
+| `task` | the work. **Empty means no workflow starts** — the API only records the run, which is what the tenancy and policy tests need, and it still needs an `agent_id` because there is nothing to route |
 
 The tenant and the user are **not** body fields. They come from the Keycloak token, so a
 caller cannot submit a run as somebody else.

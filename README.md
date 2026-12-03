@@ -45,7 +45,7 @@ healthy; the other four are one-shot: `postgres-roles`, `postgres-migrate`,
 `openfga-migrate` and `mlflow-bootstrap`. Two more one-shot tools, `ingest` and
 `policy-bootstrap`, sit behind the `tools` profile and `make up` does not start
 them. The offline suite
-collects 1579 tests: 1526 pass and 53 skip as live-network or live-model cases. A
+collects 1580 tests: 1527 pass and 53 skip as live-network or live-model cases. A
 fresh clone installs and runs that suite; the live cases opt in with
 `CITADEL_LIVE_TESTS=1` against the running stack.
 
