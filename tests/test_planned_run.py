@@ -8,13 +8,15 @@ specialist workflows are real; their policy and tool activities are stubbed.
 from __future__ import annotations
 
 import asyncio
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AsyncExitStack
 from typing import Any
 
 from temporalio import activity
+from temporalio.client import WorkflowHistory
 from temporalio.testing import WorkflowEnvironment
-from temporalio.worker import Worker
+from temporalio.worker import Replayer, Worker
 
 from citadel.contracts import TASK_QUEUES
 from citadel.retrieval.types import RetrievalOutcome
@@ -62,6 +64,48 @@ PLAN: list[dict[str, Any]] = [
     },
 ]
 
+# The #455 scenario: two enquiries with no path between them.
+INDEPENDENT: list[dict[str, Any]] = [
+    {
+        "id": "diagnose",
+        "agent": "docker",
+        "task": "Inspect checkout-api and read its logs.",
+        "depends_on": [],
+        "when": None,
+    },
+    {
+        "id": "deploy",
+        "agent": "github",
+        "task": "Does the deploy workflow set a memory limit?",
+        "depends_on": [],
+        "when": None,
+    },
+]
+
+# One root is denied; its dependant must block, the sibling must still finish.
+SIBLINGS: list[dict[str, Any]] = [
+    *INDEPENDENT,
+    {
+        "id": "document",
+        "agent": "researcher",
+        "task": "Write up the diagnosis.",
+        "depends_on": ["diagnose"],
+        "when": None,
+    },
+]
+
+# One gate reading two roots: it may only run once both answers exist.
+GATED: list[dict[str, Any]] = [
+    *INDEPENDENT,
+    {
+        "id": "report",
+        "agent": "researcher",
+        "task": "Report on both enquiries.",
+        "depends_on": ["diagnose", "deploy"],
+        "when": "both enquiries concluded",
+    },
+]
+
 
 def answered(content: str) -> ModelStepResult:
     return ModelStepResult(
@@ -100,11 +144,16 @@ class Script:
         synthesis: str = "answered",
         plan: str = "planned",
         refuse: str | None = None,
+        nodes: list[dict[str, Any]] | None = None,
+        barrier: threading.Barrier | None = None,
     ) -> None:
         self.gate = gate
         self.synthesis = synthesis
         self.plan_status = plan
         self.refuse = refuse
+        self.nodes = nodes or PLAN
+        self.barrier = barrier
+        self.history: WorkflowHistory | None = None
         self.plan_calls: list[PlanRequest] = []
         self.gates: list[tuple[GateRequest, GateResult]] = []
         self.steps: list[PlanStep] = []
@@ -126,9 +175,9 @@ class Script:
         return PlanResult(
             status="planned",
             rule_id="plan.created",
-            detail="2 nodes",
+            detail=f"{len(self.nodes)} nodes",
             plan_digest="sha256:plan",
-            nodes=PLAN,
+            nodes=self.nodes,
             prompt_pack="planner-1.1.0",
             prompt_tokens=10,
             completion_tokens=5,
@@ -174,6 +223,10 @@ class Script:
     def next_step(self, request: ModelStepRequest) -> ModelStepResult:
         self.requests.append(request)
         self.previous[request.agent_id] = self.previous.get(request.agent_id, 0) + 1
+        if self.barrier is not None and self.previous[request.agent_id] == 1:
+            # Both root nodes must be in flight at once or this raises: a serial
+            # orchestrator can never fill the barrier.
+            self.barrier.wait(timeout=10)
         if request.agent_id == self.refuse:
             return ModelStepResult(
                 status="refused", rule_id="model.no_tool_call", detail="no tool call"
@@ -182,6 +235,8 @@ class Script:
             if self.previous["docker"] == 1:
                 return requested("read_logs", service="checkout-api")
             return answered("checkout-api is OOMKilled on every start; raise its memory limit.")
+        if request.agent_id == "researcher":
+            return answered("the deploy workflow sets no memory limit")
         if self.previous["github"] == 1:
             return requested(
                 "create_issue",
@@ -278,8 +333,17 @@ async def run(
     synthesis: str = "answered",
     plan: str = "planned",
     refuse: str | None = None,
+    nodes: list[dict[str, Any]] | None = None,
+    barrier: threading.Barrier | None = None,
 ) -> tuple[ToolResult, Script]:
-    script = Script(gate=gate, synthesis=synthesis, plan=plan, refuse=refuse)
+    script = Script(
+        gate=gate,
+        synthesis=synthesis,
+        plan=plan,
+        refuse=refuse,
+        nodes=nodes,
+        barrier=barrier,
+    )
 
     @activity.defn(name="authorize_tool")
     def authorize(_call: ToolCall) -> PolicyOutcome:
@@ -299,6 +363,8 @@ async def run(
             rule_id="tool.executed",
             detail="stub ran",
             output={"stdout": stdout},
+            # Both roots read external sources, so the same label arrives twice.
+            content_flags=["untrusted_external"],
         )
 
     env = await WorkflowEnvironment.start_time_skipping()
@@ -347,7 +413,9 @@ async def run(
                 id="run-planned",
                 task_queue=QUEUE,
             )
-            return await handle.result(), script
+            result = await handle.result()
+            script.history = await handle.fetch_history()
+            return result, script
     finally:
         executor.shutdown(wait=False)
         await env.shutdown()
@@ -414,3 +482,68 @@ def test_a_single_candidate_run_spends_no_planner_call() -> None:
     assert script.gates == []
     assert script.synthesis_calls == []
     assert [request.agent_id for request in script.requests] == ["docker", "docker"]
+
+
+def test_independent_nodes_run_together() -> None:
+    barrier = threading.Barrier(2)
+    result, script = asyncio.run(run(nodes=INDEPENDENT, barrier=barrier))
+
+    assert _outcome(result) == "completed", result.detail
+    assert {step.node_id: step.outcome for step in script.steps} == {
+        "diagnose": "completed",
+        "deploy": "completed",
+    }
+    assert sorted(call.agent_id for call in script.executed) == ["docker", "github"]
+    assert len(script.synthesis_calls) == 1
+    assert script.ends[0].safety_flags.count("untrusted_external") == 1, (
+        "a flag earned by two nodes is recorded once"
+    )
+
+
+def test_a_denied_sibling_does_not_cancel_the_other_and_blocks_dependants() -> None:
+    result, script = asyncio.run(
+        run(
+            nodes=SIBLINGS,
+            refuse="docker",
+            tokens={"docker": "token-docker", "github": "token-github", "researcher": "token-r"},
+        )
+    )
+
+    assert _outcome(result) == "partial"
+    assert {step.node_id: step.outcome for step in script.steps} == {
+        "diagnose": "denied",
+        "deploy": "completed",
+        "document": "blocked",
+    }
+    assert "researcher" not in {request.agent_id for request in script.requests}, (
+        "a blocked node never reaches its specialist"
+    )
+    assert ISSUE in result.output["answer"], "the sibling's artefact is reported"
+    assert "did not finish" in result.output["answer"], "the answer names the gap"
+    assert script.ends[0].outcome == "partial"
+
+
+def test_a_gate_reads_every_dependency_answer() -> None:
+    result, script = asyncio.run(run(nodes=GATED))
+
+    assert _outcome(result) == "completed", result.detail
+    request, _ = script.gates[0]
+    assert request.node_id == "report"
+    assert [answer["id"] for answer in request.answers] == ["diagnose", "deploy"]
+    assert {answer["answer"] for answer in request.answers} == {
+        "checkout-api is OOMKilled on every start; raise its memory limit.",
+        f"Filed the finding as {ISSUE}",
+    }
+
+
+def test_the_recorded_plan_replays_without_divergence() -> None:
+    _, script = asyncio.run(run(nodes=INDEPENDENT))
+    assert script.history is not None
+
+    replayed = asyncio.run(
+        Replayer(workflows=[RunWorkflow]).replay_workflow(
+            script.history, raise_on_replay_failure=False
+        )
+    )
+
+    assert replayed.replay_failure is None, replayed.replay_failure

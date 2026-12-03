@@ -16,9 +16,10 @@ non-deterministically.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import re
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
@@ -316,16 +317,18 @@ class RunWorkflow:
             flags=flags,
             spend=spend,
         )
-        exceeded = state.spend.exceeded()
-        if exceeded is not None:
-            return _out_of_budget(exceeded, citations, flags, spend)
         try:
-            for node in state.nodes:
-                if await self._plan_blocked(state, node) or not await self._gate_allows(
-                    state, node
-                ):
-                    continue
-                await self._run_planned_node(state, node)
+            # Level by level: nodes with no unmet dependency start together and a
+            # dependant waits until every dependency is terminal (ADR-032 decision 12).
+            # shortcut: concurrent nodes can pass the step check together and
+            # overshoot max_steps by at most the batch size; cost/token ceilings hold.
+            for batch in _batches(state.nodes):
+                if (exceeded := state.spend.exceeded()) is not None:
+                    return _out_of_budget(exceeded, citations, flags, spend)
+                outcomes = await _gather_nodes(state, batch, self._run_planned_node)
+                failure = _failure(outcomes)
+                if failure is not None:
+                    raise failure
         except _PlanBudget as stop:
             return _out_of_budget(str(stop), citations, flags, spend)
         return await self._planned_answer(state)
@@ -383,6 +386,9 @@ class RunWorkflow:
         return False
 
     async def _run_planned_node(self, state: _PlanState, node: PlanNode) -> None:
+        """Block, gate or run one node; a sibling's failure never reaches it."""
+        if await self._plan_blocked(state, node) or not await self._gate_allows(state, node):
+            return
         node_result = await self._model_loop(
             state.item,
             agent_id=node.agent,
@@ -750,6 +756,35 @@ def _plan_node(raw: Mapping[str, Any]) -> PlanNode:
         depends_on=tuple(str(dep) for dep in raw.get("depends_on", [])),
         when=raw.get("when"),
     )
+
+
+def _batches(nodes: tuple[PlanNode, ...]) -> list[tuple[PlanNode, ...]]:
+    """Nodes grouped by dependency level, in plan order within a level.
+
+    The plan validator only allows earlier dependencies, so a node's level is one
+    more than its deepest dependency and every dependency sits in an earlier batch.
+    """
+    level: dict[str, int] = {}
+    for node in nodes:
+        level[node.id] = 1 + max((level[dep] for dep in node.depends_on), default=-1)
+    return [
+        tuple(node for node in nodes if level[node.id] == depth)
+        for depth in sorted(set(level.values()))
+    ]
+
+
+def _failure(outcomes: list[None | BaseException]) -> BaseException | None:
+    """The first exception a batch raised; siblings are never cancelled by it."""
+    return next((outcome for outcome in outcomes if isinstance(outcome, BaseException)), None)
+
+
+async def _gather_nodes(
+    state: _PlanState,
+    batch: tuple[PlanNode, ...],
+    run_node: Callable[[_PlanState, PlanNode], Awaitable[None]],
+) -> list[None | BaseException]:
+    """Run one dependency level together; ``return_exceptions`` keeps siblings alive."""
+    return await asyncio.gather(*(run_node(state, node) for node in batch), return_exceptions=True)
 
 
 def _by_id(nodes: tuple[PlanNode, ...], node_id: str) -> str:
