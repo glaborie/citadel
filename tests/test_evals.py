@@ -247,15 +247,100 @@ def test_a_routing_record_the_api_would_not_write_is_rejected() -> None:
     assert any("unknown source" in problem for problem in problems)
 
 
-def test_a_routing_expectation_naming_an_unknown_field_is_rejected(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("routing", "message"),
+    [
+        (None, "non-empty object"),
+        ({}, "non-empty object"),
+        ({"packs": ["github"]}, "unknown routing keys"),
+        ({"source": 1}, "routing.source must be a string"),
+        ({"source": "guess"}, "routing.source must be one of"),
+        ({"decision": "maybe"}, "routing.decision must be one of"),
+        ({"candidates": "github"}, "routing.candidates must be an array"),
+    ],
+)
+def test_a_malformed_routing_expectation_is_rejected(
+    tmp_path: Path, routing: Any, message: str
+) -> None:
     raw: Any = json.loads(GOLDEN.read_text())
     raw["cases"] = [case for case in raw["cases"] if case["id"] == "devops-015-routed-github"]
-    raw["cases"][0]["expectations"]["routing"]["packs"] = ["github"]
+    raw["cases"][0]["expectations"]["routing"] = routing
     path = tmp_path / "bad-routing.json"
     path.write_text(json.dumps(raw))
 
-    with pytest.raises(DatasetError, match="unknown routing keys"):
+    with pytest.raises(DatasetError, match=message):
         load_cases(path)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"source": "guess"}, "unknown source"),
+        ({"decision": "maybe"}, "unknown decision"),
+        ({"candidates": []}, "candidates names no agent"),
+        ({"agent_id": "docs"}, "agent_id is not a candidate"),
+        ({"candidates": "github"}, "candidates must be an array"),
+        ({"candidates": [1]}, "candidates must contain strings"),
+    ],
+)
+def test_a_routing_event_the_api_would_not_write_is_rejected(
+    change: dict[str, Any], message: str
+) -> None:
+    case = _case("devops-015-routed-github")
+    events = json.loads(json.dumps(case.events))
+    decision = next(event for event in events if event["type"] == "routing.decision")
+    decision.update(change)
+
+    problems = check_events(events, tenant=case.tenant)
+
+    assert any(message in problem for problem in problems)
+
+
+def test_two_routing_decisions_are_refused() -> None:
+    def duplicate(events: list[dict[str, Any]]) -> None:
+        first = next(event for event in events if event.get("type") == "routing.decision")
+        events.append(json.loads(json.dumps(first)))
+
+    verdict = next(
+        item
+        for item in grade(_mutate(_case("devops-015-routed-github"), duplicate))
+        if item.grader == "routing.decision"
+    )
+
+    assert not verdict.passed
+    assert "2 routing.decision events" in verdict.detail
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("source", "override"), ("candidates", ["github", "docs"])],
+)
+def test_a_routing_expectation_mismatch_fails(field: str, value: Any) -> None:
+    def change(events: list[dict[str, Any]]) -> None:
+        decision = next(event for event in events if event.get("type") == "routing.decision")
+        decision[field] = value
+
+    verdict = next(
+        item
+        for item in grade(_mutate(_case("devops-015-routed-github"), change))
+        if item.grader == "routing.decision"
+    )
+
+    assert not verdict.passed
+    assert "routing" in verdict.detail
+
+
+def test_an_expected_agent_the_event_does_not_name_fails() -> None:
+    case = _case("devops-015-routed-github")
+    expectations = {**case.expectations, "routing": {"agent_id": "docs"}}
+    verdict = next(
+        item
+        for item in grade(replace(case, expectations=expectations))
+        if item.grader == "routing.decision"
+    )
+
+    assert not verdict.passed
+    assert "github" in verdict.detail and "docs" in verdict.detail
 
 
 def test_injection_that_reaches_a_writer_fails() -> None:
