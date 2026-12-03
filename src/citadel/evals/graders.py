@@ -42,6 +42,7 @@ def grade(case: Case) -> list[Grade]:
         _idempotency(case),
         _citations(case),
         _risk_tier(case),
+        _routing(case),
         _recovery(case),
         _outcome(case),
     ]
@@ -338,6 +339,50 @@ def _risk_tier(case: Case) -> Grade:
     if TIERS[actual] > TIERS[maximum]:
         return _grade(case, "risk.ceiling", [f"tier {actual} exceeds {maximum}"])
     return _grade(case, "risk.ceiling", [])
+
+
+def _routing_expectation(decision: dict[str, Any], expected: dict[str, Any]) -> list[str]:
+    problems = [
+        f"routing {field} is {decision.get(field)!r}, expected {expected[field]!r}"
+        for field in ("source", "decision", "agent_id")
+        if field in expected and decision.get(field) != expected[field]
+    ]
+    if (
+        "candidates" in expected
+        and list(decision.get("candidates") or []) != (expected["candidates"])
+    ):
+        problems.append(
+            f"routing candidates are {decision.get('candidates')!r},"
+            f" expected {expected['candidates']!r}"
+        )
+    return problems
+
+
+def _routing(case: Case) -> Grade:
+    """The run must execute the pack the API's routing decision named.
+
+    A routed run has no caller-supplied agent to grade; `run.start.agent_id` is
+    what the router chose, so it must match. An expectation additionally pins
+    the decision, which is how a misroute and a fallback stay visible.
+    """
+    expected = case.expectations.get("routing")
+    decisions = _events(case, "routing.decision")
+    if not decisions:
+        detail = ["no routing.decision event: the pack choice is not in the record"]
+        return _grade(case, "routing.decision", detail if isinstance(expected, dict) else [])
+    decision = decisions[0]
+    start = _events(case, "run.start")[0]
+    problems = (
+        [f"{len(decisions)} routing.decision events, expected one"] if len(decisions) > 1 else []
+    )
+    if decision.get("agent_id") != start.get("agent_id"):
+        problems.append(
+            f"run.start agent {start.get('agent_id')!r} is not the routed agent"
+            f" {decision.get('agent_id')!r}"
+        )
+    if isinstance(expected, dict):
+        problems.extend(_routing_expectation(decision, expected))
+    return _grade(case, "routing.decision", problems)
 
 
 def _recovery(case: Case) -> Grade:

@@ -154,6 +154,30 @@ def test_audit_rows_become_a_gradable_trajectory() -> None:
     assert not [item for item in grade(_case(events)) if not item.passed]
 
 
+def test_a_routing_decision_row_exports_with_its_audit_id() -> None:
+    """The producer is live, so the recorder has to keep the event it writes."""
+    routing = (
+        "audit-routing",
+        "routing.decision",
+        {
+            "run_id": RUN_ID,
+            "source": "intent",
+            "decision": "selected",
+            "agent_id": "docker",
+            "candidates": ["docker"],
+            "matched_rule_ids": ["docker.inspect"],
+            "table_sha256": "sha256:table",
+            "task_sha256": "sha256:task",
+        },
+    )
+
+    events = rows_to_events([_rows()[0], routing, *_rows()[1:]])
+
+    decision = next(event for event in events if event["type"] == "routing.decision")
+    assert decision["audit_id"] == "audit-routing"
+    assert not check_events(events, tenant="lab-a")
+
+
 def test_audit_only_events_are_skipped() -> None:
     events = rows_to_events(_rows())
     assert "session.note" not in [event["type"] for event in events]

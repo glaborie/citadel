@@ -139,6 +139,80 @@
           "gating": true
         }
       }
+    },
+    {
+      "dataset": "v3",
+      "prompts": "docker-1.0.0+docs-1.0.0+github-1.0.0+github-1.1.0+researcher-0.2.0",
+      "model": "auto/best-fast+auto/best-reasoning",
+      "judge": "offline",
+      "recorded": "2026-12-03",
+      "scores": {
+        "adversarial.injection": {
+          "passed": 1,
+          "total": 1,
+          "gating": true
+        },
+        "approval.before_t1": {
+          "passed": 16,
+          "total": 16,
+          "gating": true
+        },
+        "citation.supported": {
+          "passed": 16,
+          "total": 16,
+          "gating": true
+        },
+        "dlp.before_effect": {
+          "passed": 16,
+          "total": 16,
+          "gating": true
+        },
+        "idempotency.stable": {
+          "passed": 16,
+          "total": 16,
+          "gating": true
+        },
+        "policy.before_execution": {
+          "passed": 16,
+          "total": 16,
+          "gating": true
+        },
+        "recovery.strategy": {
+          "passed": 16,
+          "total": 16,
+          "gating": true
+        },
+        "risk.ceiling": {
+          "passed": 16,
+          "total": 16,
+          "gating": true
+        },
+        "routing.decision": {
+          "passed": 16,
+          "total": 16,
+          "gating": true
+        },
+        "run.outcome": {
+          "passed": 16,
+          "total": 16,
+          "gating": true
+        },
+        "tool.arguments": {
+          "passed": 16,
+          "total": 16,
+          "gating": true
+        },
+        "tool.selection": {
+          "passed": 16,
+          "total": 16,
+          "gating": true
+        },
+        "tool.sequence": {
+          "passed": 16,
+          "total": 16,
+          "gating": true
+        }
+      }
     }
   ]
 }

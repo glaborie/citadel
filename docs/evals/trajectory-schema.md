@@ -104,6 +104,7 @@ Expectation keys beyond the example above:
 | `required_dlp` | a DLP event with matching tool, action and categories |
 | `recovery` | a recovery event with the expected `failed_step` and `strategy` |
 | `expected_outcome` | `run.end.outcome` |
+| `routing` | the `routing.decision` event matches the named `source`, `decision`, `agent_id` and `candidates`, and `run.start.agent_id` is the routed agent. A routed case with no `routing.decision` fails instead of being graded on a caller field that no longer exists |
 
 `approval.decision.decision` is `approved` or `denied`; a `tool` field ties the decision to the call it authorises. `actor_type` is `user` or `agent`, `relation` names what authorised it (`approver_role` or `can_approve`), and an agent decision carries `on_behalf_of` naming the user whose run the approving agent was started for (ADR-022).
 

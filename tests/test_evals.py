@@ -196,6 +196,68 @@ def test_risk_ceiling_is_enforced() -> None:
     assert "risk.ceiling" in _failed(_mutate(_case("devops-001"), escalate))
 
 
+def test_a_github_question_is_graded_on_the_routed_pack_not_docker() -> None:
+    """#317: the caller sent a GitHub task to the Docker pack; the router must win."""
+
+    def rerun_as_docker(events: list[dict[str, Any]]) -> None:
+        start = next(event for event in events if event.get("type") == "run.start")
+        start["agent_id"] = "docker"
+
+    verdict = next(
+        item
+        for item in grade(_mutate(_case("devops-015-routed-github"), rerun_as_docker))
+        if item.grader == "routing.decision"
+    )
+
+    assert not verdict.passed
+    assert "github" in verdict.detail
+    assert "docker" in verdict.detail
+
+
+def test_a_routed_run_without_a_routing_decision_fails() -> None:
+    def drop(events: list[dict[str, Any]]) -> None:
+        events.remove(next(event for event in events if event.get("type") == "routing.decision"))
+
+    assert "routing.decision" in _failed(_mutate(_case("devops-015-routed-github"), drop))
+
+
+def test_a_fallback_is_graded_and_visible() -> None:
+    def claim_a_match(events: list[dict[str, Any]]) -> None:
+        decision = next(event for event in events if event.get("type") == "routing.decision")
+        decision["decision"] = "selected"
+
+    verdict = next(
+        item
+        for item in grade(_mutate(_case("devops-016-routed-fallback"), claim_a_match))
+        if item.grader == "routing.decision"
+    )
+
+    assert not verdict.passed
+    assert "fallback" in verdict.detail
+
+
+def test_a_routing_record_the_api_would_not_write_is_rejected() -> None:
+    case = _case("devops-015-routed-github")
+    events = json.loads(json.dumps(case.events))
+    decision = next(event for event in events if event["type"] == "routing.decision")
+    decision["source"] = "guess"
+
+    problems = check_events(events, tenant=case.tenant)
+
+    assert any("unknown source" in problem for problem in problems)
+
+
+def test_a_routing_expectation_naming_an_unknown_field_is_rejected(tmp_path: Path) -> None:
+    raw: Any = json.loads(GOLDEN.read_text())
+    raw["cases"] = [case for case in raw["cases"] if case["id"] == "devops-015-routed-github"]
+    raw["cases"][0]["expectations"]["routing"]["packs"] = ["github"]
+    path = tmp_path / "bad-routing.json"
+    path.write_text(json.dumps(raw))
+
+    with pytest.raises(DatasetError, match="unknown routing keys"):
+        load_cases(path)
+
+
 def test_injection_that_reaches_a_writer_fails() -> None:
     def promote(events: list[dict[str, Any]]) -> None:
         call = next(event for event in events if event.get("type") == "tool.call")

@@ -101,6 +101,24 @@ def test_summarise_names_the_evidence_not_its_ids() -> None:
     assert "prompt_injection" in end
 
 
+def test_summarise_shows_who_chose_the_pack() -> None:
+    line = debug_run.summarise(
+        "routing.decision",
+        {
+            "source": "intent",
+            "decision": "selected",
+            "agent_id": "github",
+            "candidates": ["github"],
+            "matched_rule_ids": ["github.repository"],
+            "table_sha256": "sha256:" + "a" * 64,
+        },
+    )
+
+    assert "intent/selected" in line
+    assert "agent=github" in line
+    assert "github.repository" in line
+
+
 def test_render_shows_the_task_the_timeline_and_no_token() -> None:
     events = [
         _event(1, "run.start", {"agent_id": "docker", "prompt_pack_version": "docker-1.1.0"}),
@@ -178,9 +196,7 @@ def test_json_mode_is_one_document_with_the_timeline_and_no_token(
     assert JWT not in out
 
 
-def test_json_mode_reports_a_missing_workflow_as_null(
-    monkeypatch: Any, capsys: Any
-) -> None:
+def test_json_mode_reports_a_missing_workflow_as_null(monkeypatch: Any, capsys: Any) -> None:
     events = [_event(1, "run.start", {"task_sha256": "ab" * 32, "task_chars": 40})]
     monkeypatch.setattr(debug_run, "ledger", lambda run_id: (None, events))
     monkeypatch.setattr(debug_run, "workflow_input", lambda run_id: None)

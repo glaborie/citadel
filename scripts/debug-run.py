@@ -198,6 +198,14 @@ def summarise(kind: str, payload: dict[str, Any]) -> str:
             f"{payload.get('agent_id', '?')} pack={payload.get('prompt_pack_version', '?')}"
             f" alias={payload.get('model_alias', '?')} tier={payload.get('risk_tier', '?')}"
         )
+    if kind == "routing.decision":
+        candidates = ",".join(payload.get("candidates") or []) or "-"
+        rules = ",".join(payload.get("matched_rule_ids") or []) or "-"
+        return (
+            f"{payload.get('source')}/{payload.get('decision')}"
+            f" agent={payload.get('agent_id')} candidates={candidates}"
+            f" rules={rules} table={_prefix(payload.get('table_sha256'), 16)}"
+        )
     if kind == "retrieval.query":
         return (
             f"{payload.get('collection', '?')} top_k={payload.get('top_k')}"
@@ -314,9 +322,7 @@ def report(doc: dict[str, Any]) -> str:
     run = doc.get("run") or {}
     events = doc.get("events") or []
     task = doc.get("task")
-    started = next(
-        (event["payload"] for event in events if event.get("type") == "run.start"), {}
-    )
+    started = next((event["payload"] for event in events if event.get("type") == "run.start"), {})
     ended = next((event["payload"] for event in events if event.get("type") == "run.end"), {})
     run_id = doc.get("run_id") or run.get("id") or started.get("run_id") or "?"
     tenant = run.get("tenant_id") or (task or {}).get("tenant_id") or started.get("tenant_id")
