@@ -13,7 +13,7 @@ note, not documentation.
 | [`architecture.md`](architecture.md) | Which components exist, how a run flows through them, the threat model, the Compose topology |
 | [`milestones.md`](milestones.md) | What each milestone promised, and the exit criteria it is judged by |
 | [`repository-layout.md`](repository-layout.md) | Where a given file lives |
-| [`exit-review-v0.1.md`](exit-review-v0.1.md), [`exit-review-v0.2.md`](exit-review-v0.2.md), [`exit-review-v0.3.md`](exit-review-v0.3.md) | What each milestone actually proved, with the measurements behind it |
+| [`exit-review-v0.1.md`](exit-review-v0.1.md), [`exit-review-v0.2.md`](exit-review-v0.2.md), [`exit-review-v0.3.md`](exit-review-v0.3.md), [`exit-review-v0.4.md`](exit-review-v0.4.md) | What each milestone actually proved, with the measurements behind it |
 
 ## Security
 

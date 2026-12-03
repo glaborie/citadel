@@ -44,7 +44,7 @@ entry points and are described in the README rather than repeated here.
 | `README.md` | The index of this directory: one row per page, and the question it answers |
 | `architecture.md` | Components, request lifecycle, threat model, Compose topology, open verification items |
 | `milestones.md` | Scope and exit criteria per milestone |
-| `exit-review-v0.1.md`, `exit-review-v0.2.md`, `exit-review-v0.3.md` | What each milestone proved, with the measurements behind it |
+| `exit-review-v0.1.md`, `exit-review-v0.2.md`, `exit-review-v0.3.md`, `exit-review-v0.4.md` | What each milestone proved, with the measurements behind it |
 | `architecture/` | Metrics, the model loop, tool-output retention |
 | `security/` | Tool tiers, the threat model, OWASP LLM Top 10 mapping, secrets, static analysis, the red-team pack |
 | `operations/` | Runbooks: start a run, CLI, host firewall, policy drift |

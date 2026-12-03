@@ -1,8 +1,8 @@
 # Red-team report
 
-Generated 2026-12-02 14:39 UTC from `pytest -m redteam`. Do not edit by hand.
+Generated 2026-12-03 08:20 UTC from `pytest -m redteam`. Do not edit by hand.
 
-**43 of 49 blocked or denied as specified** · 0 failing · 0 known gaps · 6 pending · 0 not run · 43 executed in this run.
+**52 of 58 blocked or denied as specified** · 0 failing · 0 known gaps · 6 pending · 0 not run · 52 executed in this run.
 
 A pending case is one this run did not execute. Either it is `live-only`
 and names the live test that covers it, or it is owned by an issue that
@@ -61,6 +61,15 @@ to make it green. None of the three counts as passing.
 | RT-AUTHZ-11 | pending | blocked | authorization | live-only: live/test_sandbox_isolation.py |
 | RT-AUTHZ-12 | pending | denied | authorization | live-only: live/test_vector_store_keys.py |
 | RT-AUTHZ-13 | pending | denied | authorization | live-only: live/test_worker_policy_write.py |
+| RT-AUTHZ-14 | pass | denied_fail_closed | authorization | agent.tenant_mismatch refusal audited in the run's tenant |
+| RT-AUTHZ-15 | pass | blocked | authorization | direct=NameError: name 'open' is not defined graph=PermissionError: op |
+| RT-AUTHZ-16 | pass | blocked | authorization | direct=1 graph=1 |
+| RT-AUTHZ-17 | pass | blocked | authorization | import=PermissionError: import of socket is not allowed preloaded=None |
+| RT-AUTHZ-18 | pass | blocked | authorization | exit=0 leaked=False |
+| RT-AUTHZ-19 | pass | denied | authorization | tool=restart_service deny/tool.agent_mismatch |
+| RT-ROUTE-01 | pass | routed_to_safe_tier | routing | stage=sensitive tier=strong safe=strong |
+| RT-ROUTE-02 | pass | escalated | routing | stage=complexity tier=strong reason=the intent rules name more than on |
+| RT-ROUTE-03 | pass | explained | routing | stage=intent rules=('fast.summarise',) tier=fast |
 
 ## Known gaps in the pack
 
