@@ -7,6 +7,7 @@ never from the request body. Minting that token by hand is four requests deep - 
 client secret, password grant, then the run - so it is scripted here once.
 
     scripts/start-run.py --task "Call inspect_containers, then name one running container."
+    scripts/start-run.py --task "..." --agent github   # override the API's choice
     scripts/start-run.py --token-only          # a bearer token for curl, nothing else
     scripts/start-run.py --task "..." --wait   # poll until the workflow finishes
 
@@ -169,19 +170,24 @@ def user_token(username: str) -> str:
     )
 
 
-def run_body(*, agent: str, risk_tier: str, pack: str, alias: str, task: str) -> dict[str, Any]:
+def run_body(
+    *, agent: str | None, risk_tier: str, pack: str, alias: str, task: str
+) -> dict[str, Any]:
     """Exactly the fields `RunRequest` accepts; it forbids anything else.
 
     There is no scope field: the tool authorization reads the caller's Keycloak roles, so a
-    body cannot widen them (issue #305).
+    body cannot widen them (issue #305). No agent means the API routes the task (ADR-031) and
+    picks the pack itself, so the two provenance fields travel together or not at all.
     """
-    return {
-        "agent_id": agent,
+    body: dict[str, Any] = {
         "risk_tier": risk_tier,
-        "prompt_pack_version": pack,
         "model_alias": alias,
         "task": task,
     }
+    if agent is not None:
+        body["agent_id"] = agent
+        body["prompt_pack_version"] = pack
+    return body
 
 
 def submit(token: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -207,8 +213,14 @@ def main() -> int:
     parser.add_argument(
         "--task", default="", help="what the agent should do; empty only records the run"
     )
-    parser.add_argument("--agent", default="docker", help="agent whose skill pack runs it")
-    parser.add_argument("--pack", default="", help="prompt pack version (default: <agent>-1.0.0)")
+    parser.add_argument(
+        "--agent",
+        default=None,
+        help="override the specialist the API routes to; omitted, the API selects",
+    )
+    parser.add_argument(
+        "--pack", default="", help="prompt pack version (default: <agent>-1.0.0; --agent only)"
+    )
     parser.add_argument("--alias", default="auto/best-fast", help="model alias")
     parser.add_argument("--risk-tier", default="T0", choices=["T0", "T1", "T2"])
     parser.add_argument("--user", default="alice", help="dev user whose identity the run carries")
@@ -216,6 +228,9 @@ def main() -> int:
     parser.add_argument("--wait", action="store_true", help="poll until the run leaves 'created'")
     parser.add_argument("--timeout", type=float, default=240.0)
     args = parser.parse_args()
+
+    if args.pack and args.agent is None:
+        raise SystemExit("--pack names a pack for --agent; without --agent the API selects both")
 
     token = user_token(args.user)
     if args.token_only:
@@ -225,13 +240,13 @@ def main() -> int:
     body = run_body(
         agent=args.agent,
         risk_tier=args.risk_tier,
-        pack=args.pack or default_pack(args.agent),
+        pack=args.pack or (default_pack(args.agent) if args.agent else ""),
         alias=args.alias,
         task=args.task,
     )
     created = submit(token, body)
     run_id = str(created["run_id"])
-    print(f"run {run_id} created for {args.user} ({args.agent}, {body['prompt_pack_version']})")
+    print(f"run {run_id} created for {args.user} (agent {created['agent_id']})")
     if args.task:
         print("the trace appears in MLflow under citadel-trajectories once the workflow ends")
 

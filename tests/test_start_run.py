@@ -40,6 +40,20 @@ def test_the_body_is_exactly_the_fields_the_api_accepts() -> None:
     assert RunRequest.model_validate(body)
 
 
+def test_without_an_agent_the_body_lets_the_api_route_and_pick_the_pack() -> None:
+    from citadel.api.app import RunRequest
+    from citadel.routing import load_table, route
+
+    launcher = _launcher()
+    body = launcher.run_body(
+        agent=None, risk_tier="T0", pack="", alias="auto/best-fast", task="Open a draft PR"
+    )
+    assert "agent_id" not in body
+    assert "prompt_pack_version" not in body
+    assert RunRequest.model_validate(body)
+    assert route(body["task"], load_table()).primary == "github"
+
+
 def test_the_tenant_and_user_are_never_in_the_body() -> None:
     """Both come from the token; a body that names them is a request to be someone else."""
     body = _launcher().run_body(

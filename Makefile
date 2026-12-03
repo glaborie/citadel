@@ -182,10 +182,8 @@ ci: check  ## Run the CI gates that work offline, then the security scanners
 doctor:  ## Report whether each dependency answers (same as `citadel doctor`)
 	@uv run --quiet citadel doctor
 
-RUN_AGENT ?= docker
-
 run:  ## Start a run: make run TASK="call inspect_containers, then name one container"
-	@set -a; . ./.env; set +a; scripts/start-run.py --agent "$(RUN_AGENT)" --task "$(TASK)" --wait
+	@set -a; . ./.env; set +a; scripts/start-run.py $(if $(RUN_AGENT),--agent "$(RUN_AGENT)") --task "$(TASK)" --wait
 
 run-github:  ## Start a run on the GitHub agent: make run-github TASK="..."
 run-github: RUN_AGENT = github
