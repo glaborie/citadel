@@ -26,6 +26,7 @@ from citadel.routing import (
 
 ROOT = pathlib.Path(skills.__file__).resolve().parents[2] / "skills"
 PACKS = skills.pack_names(ROOT)
+SWEEP_TASK = pathlib.Path(__file__).resolve().parents[1] / "deploy" / "sweep" / "task.md"
 # Pinned because a silent table edit is exactly what this file exists to catch.
 SHIPPED_DIGEST = "sha256:a26230bfedf8c200fc2799d9a98ca3ece2596b461e0ae9d33f5add61127406f4"
 SCENARIO = (
@@ -170,3 +171,19 @@ def test_the_shipped_table_digest_is_pinned() -> None:
 
 def test_pack_names_sees_every_shipped_pack() -> None:
     assert frozenset({"docker", "docs", "github", "planner", "researcher"}) == PACKS
+
+
+def test_the_sweep_task_is_a_docker_docs_and_github_plan() -> None:
+    """The sweep's candidates are reviewed text, not a prompt typed at a keyboard.
+
+    docker is the primary because no action rule matches: the request asks for a
+    triage, and filing is conditional on what the triage finds.
+    """
+    task = SWEEP_TASK.read_text(encoding="utf-8").replace("@REPO@", "glaborie/citadel")
+
+    decision = route(task, load_table(installed_packs=PACKS))
+
+    assert decision.candidates == ("docker", "github", "docs")
+    assert decision.primary == "docker"
+    assert decision.decision == PLANNED
+    assert decision.matched_rule_ids == ("docker.inspect", "github.repository", "docs.corpus")

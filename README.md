@@ -45,7 +45,7 @@ healthy; the other four are one-shot: `postgres-roles`, `postgres-migrate`,
 `openfga-migrate` and `mlflow-bootstrap`. Two more one-shot tools, `ingest` and
 `policy-bootstrap`, sit behind the `tools` profile and `make up` does not start
 them. The offline suite
-collects 1618 tests: 1565 pass and 53 skip as live-network or live-model cases. A
+collects 1621 tests: 1568 pass and 53 skip as live-network or live-model cases. A
 fresh clone installs and runs that suite; the live cases opt in with
 `CITADEL_LIVE_TESTS=1` against the running stack.
 
@@ -79,6 +79,7 @@ comment in `.env.example`.
 | Tool | Tier | Where it runs |
 |---|---|---|
 | `inspect_containers`, `get_service_health` | T0 | sandbox, read-only Docker proxy |
+| `list_problems` | T0 | sandbox, `docker ps` pinned to non-running statuses, so the list fits the model's window |
 | `read_logs` | T0 | sandbox, `docker logs` on the container derived from the service name |
 | `get_pr_status` | T0 | sandbox, `gh` over the egress proxy |
 | `search_repos` | T0 | sandbox, `gh search repos` over the egress proxy |
