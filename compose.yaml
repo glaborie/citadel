@@ -810,6 +810,11 @@ services:
       # The model step runs here, so this worker needs the pack on disk, the
       # detector and the gateway. It is the only worker that talks to a model.
       CITADEL_SKILLS_DIR: /app/skills
+      # v0.4 MCP source seam (#469): at most one server, empty by default. An
+      # unreachable source costs the run that source, never its policy; the
+      # adapter refuses any URL on OmniRoute's origin or control-plane paths.
+      CITADEL_MCP_SOURCE_NAME: ${CITADEL_MCP_SOURCE_NAME:-}
+      CITADEL_MCP_SOURCE_URL: ${CITADEL_MCP_SOURCE_URL:-}
       CITADEL_DLP_URL: http://presidio:3000
       CITADEL_MODEL: ${CITADEL_MODEL:-openrouter/deepseek/deepseek-v4.1-flash-1017}
       OMNIROUTE_URL: ${OMNIROUTE_URL:-http://omniroute:20128/v1}

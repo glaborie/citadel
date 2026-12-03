@@ -1,3 +1,4 @@
+# smellcheck: disable-file SC508 -- the probe exists to check the adapter, not its fan-out.
 """`citadel doctor`: does each dependency answer, and what would fix the ones that do not.
 
 The point is the hint. "mlflow: down" is a fact; "make mlflow-ui" is the next action, and an
@@ -15,6 +16,7 @@ from typing import TYPE_CHECKING, Final
 
 from citadel.cli import EXIT_OK, EXIT_UNAVAILABLE, emit
 from citadel.cli.http import reachable
+from citadel.tools.mcp import McpConfigError, McpUnavailable, from_env
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -108,12 +110,46 @@ def _temporal_ui() -> Check:
     return _http_check("temporal-ui", "http://localhost:18080", "make up")
 
 
+class _Discard:  # noqa: SC306 - a null ledger is the point of a probe
+    """Doctor is a probe: it reads the decision, it does not write the ledger."""
+
+    def append(self, **row: object) -> None:
+        return None
+
+
+def _mcp_source() -> Check:
+    """The one configured source: absent is fine, configured-and-dead is not.
+
+    Unreachable is not a policy failure (#469): the run loses that source's tools
+    and keeps the catalog, the policy decisions and the other tools. The check
+    still says DOWN, because a configured source that never answers is a
+    configuration an operator should see.
+    """
+    url = os.environ.get("CITADEL_MCP_SOURCE_URL", "").strip()
+    if not url:
+        return Check("mcp-source", SKIP, "no MCP source configured")
+    try:
+        source = from_env(ledger=_Discard(), tenant_id="doctor", actor_id="doctor")
+        offers = source.discover() if source is not None else ()
+    except McpConfigError as exc:
+        return Check("mcp-source", DOWN, str(exc), "fix CITADEL_MCP_SOURCE_URL")
+    except McpUnavailable:
+        return Check(
+            "mcp-source",
+            DOWN,
+            f"{url} did not answer",
+            "the run loses this source; policy is unaffected",
+        )
+    return Check("mcp-source", OK, f"{len(offers)} registered tools")
+
+
 PROBES: tuple[Callable[[], Check], ...] = (
     _compose_services,
     _api,
     _mlflow,
     _keycloak,
     _temporal_ui,
+    _mcp_source,
 )
 
 
