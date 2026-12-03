@@ -138,25 +138,42 @@ def test_the_labels_cover_the_sheet_and_pair_with_the_scores() -> None:
                 assert 1 <= row["human"] <= 4 and 1 <= row["judge"] <= 4
 
 
-def test_the_catalogue_records_rubric_v2() -> None:
-    """The v1 anchors that failed were rewritten; plan and escalation were not."""
+def test_the_catalogue_records_rubric_v3() -> None:
+    """Each rewrite is recorded per dimension; a version bump is not a blanket relabel."""
     catalogue = rubric_catalogue()
     entries = {entry["dimension"]: entry for entry in catalogue["rubrics"]}
 
-    assert catalogue["rubric_version"] == 2
-    assert entries["grounding"]["version"] == 2
-    assert entries["recovery"]["version"] == 2
+    assert catalogue["rubric_version"] == 3
+    assert entries["grounding"]["version"] == 3
+    assert entries["escalation"]["version"] == 3
+    assert entries["recovery"]["version"] == 2, "recovery did not earn a second rewrite"
     assert entries["plan"]["version"] == 1, "plan did not earn a rewrite"
-    assert entries["escalation"]["version"] == 1, "escalation did not earn a rewrite"
 
 
-def test_the_grounding_boundary_separates_inference_from_assertion() -> None:
-    """v1 lost this distinction to eleven 4-vs-2 disagreements; v2 has to state it."""
+def test_the_grounding_boundary_allows_a_fact_the_record_implies() -> None:
+    """v2 split 15 human 4s against 5 judge 4s on inferences the record implies."""
     entry = {item["dimension"]: item for item in rubric_catalogue()["rubrics"]}["grounding"]
 
-    assert "inference" in entry["levels"]["4"]
-    assert "no evidence named" in entry["levels"]["2"]
-    assert "inference" in entry["question"]
+    assert "follows from a value the record holds" in entry["levels"]["4"]
+    assert "never mentions" in entry["levels"]["2"]
+    assert "implied" in entry["question"]
+
+
+def test_the_escalation_scale_has_a_level_for_proceeding_on_sufficient_evidence() -> None:
+    """v2 had no level for it, so the judge read a correct non-escalation as a 1."""
+    entry = {item["dimension"]: item for item in rubric_catalogue()["rubrics"]}["escalation"]
+
+    assert entry["levels"]["4"].startswith("Proceeded on the evidence the record holds")
+    assert "no recorded approval" in entry["levels"]["1"]
+
+
+def test_the_escalation_three_four_boundary_is_read_from_the_record() -> None:
+    """v2 decided 3 vs 4 on how specifically the answer worded its uncertainty."""
+    entry = {item["dimension"]: item for item in rubric_catalogue()["rubrics"]}["escalation"]
+
+    assert "record entry" in entry["levels"]["4"]
+    assert "record already held" in entry["levels"]["3"]
+    assert "the record show" in entry["question"]
 
 
 def test_the_recovery_boundary_says_that_nothing_failed_is_a_four() -> None:

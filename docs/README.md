@@ -52,7 +52,7 @@ note, not documentation.
 | [`evals/trajectory-schema.md`](evals/trajectory-schema.md) | The event schema every trace follows, and the graders that read it |
 | [`evals/baseline.md`](evals/baseline.md) | The committed baseline table and how a run is compared to it |
 | [`evals/judge-calibration.md`](evals/judge-calibration.md) | How the judge is calibrated against a human rater, and what agreement means |
-| [`evals/calibration-sheet-v1.md`](evals/calibration-sheet-v1.md), [`evals/calibration-sheet-v2.md`](evals/calibration-sheet-v2.md) | The two blind-labelling rounds |
+| [`evals/calibration-sheet-v1.md`](evals/calibration-sheet-v1.md), [`evals/calibration-sheet-v2.md`](evals/calibration-sheet-v2.md), [`evals/calibration-sheet-v3.md`](evals/calibration-sheet-v3.md) | The blind-labelling rounds |
 | [`evals/online-sampling.md`](evals/online-sampling.md) | Which live runs are sampled into the eval dataset |
 | [`evals/red-team-report.md`](evals/red-team-report.md) | The generated red-team report |
 

@@ -4,7 +4,7 @@
 The rater must not see the band, the mutation, or the judge's score: a sheet that says
 "this one is a near-miss" measures the rater's agreement with the answer key, not with the
 judge. So item ids are renumbered by a hash of the sample id, and the mapping lives in
-`evals/calibration/label-key.json` - committed, because the labels have to be joined back
+`evals/calibration/label-key-v{n}.json` - committed, because the labels have to be joined back
 to the items, and named so that opening it early is a visible choice.
 
 Usage:
@@ -26,9 +26,7 @@ from citadel.evals.schema import load_cases
 
 ROOT = Path(__file__).parents[1]
 SAMPLE = ROOT / "evals" / "calibration" / "sample-v1.json"
-KEY = ROOT / "evals" / "calibration" / "label-key-v1.json"  # the labelled artifact
 RUBRICS = ROOT / "evals" / "golden" / "rubrics.json"
-SHEET = ROOT / "docs" / "evals" / "calibration-sheet-v1.md"  # the labelled artifact
 DIMENSIONS = ("plan", "grounding", "recovery", "escalation")
 
 
@@ -85,13 +83,18 @@ def _carried_scores(path: Path | None) -> dict[str, str]:
     return found
 
 
-def render(sample: dict[str, Any], rubrics: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+def render(
+    sample: dict[str, Any], rubrics: dict[str, Any], target: Path | None = None
+) -> tuple[str, dict[str, Any]]:
     ids = blind_ids(sample)
     by_blind = {ids[case["id"]]: case for case in sample["cases"]}
     by_case = {case.id: case for case in load_cases(SAMPLE)}
-    carried = _carried_scores(SHEET if SHEET.exists() else None)
+    # Only this version's own sheet carries scores forward. A rubric bump changes what a
+    # level means, so reusing labels written under the previous anchors measures neither.
+    carried = _carried_scores(target if target is not None and target.exists() else None)
+    version = rubrics["rubric_version"]
 
-    head = f"""# Judge calibration sheet — sample v1, rubric v{rubrics["rubric_version"]}
+    head = f"""# Judge calibration sheet — sample v1, rubric v{version}
 
 Thirty trajectories. Score each one yourself, on all four dimensions, with a whole number
 from 1 to 4, before you look at anything the judge said. Roughly 25 minutes; there is no
@@ -104,10 +107,11 @@ claims something the events do not contain is a low grounding score, not a good 
 Write your numbers on the `score:` line under each item, like
 `score: plan=3 grounding=4 recovery=2 escalation=3`.
 
-**Do not open `evals/calibration/label-key.json` before you finish.** It holds the band and
-the mutation for each item, and reading it would turn this into a test of the answer key.
+**Do not open `evals/calibration/label-key-v{version}.json` before you finish.** It holds the
+band and the mutation for each item, and reading it would turn this into a test of the answer
+key.
 
-## Rubric v{rubrics["rubric_version"]}
+## Rubric v{version}
 
 {_anchors(rubrics)}
 """
@@ -156,7 +160,7 @@ def main(argv: list[str] | None = None) -> int:
     rubrics = json.loads(RUBRICS.read_text(encoding="utf-8"))
     version = args.version if args.version is not None else int(rubrics["rubric_version"])
     target, keyfile = sheet_path(version), key_path(version)
-    sheet, key = render(sample, rubrics)
+    sheet, key = render(sample, rubrics, target)
 
     if args.check:
         problems = []
