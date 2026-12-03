@@ -45,7 +45,7 @@ class FakeDB:
         self.statements: list[tuple[str, tuple[Any, ...]]] = []
         self.tenants: list[str] = []
         self.known = True
-        self.runs = [(RUN, "lab-a", "user-alice", "docker", "T1", "created", "2026-01-01")]
+        self.runs = [(RUN, "lab-a", "user-alice", "docker", "T1", "created", "2026-01-01", True)]
         self.events = [(1, "policy.decision", "agent", "docker", {"run_id": RUN}, "now")]
         self.calls = [("restart_service", "executed", "now")]
         self.pending: list[tuple[Any, ...]] = [
@@ -188,6 +188,7 @@ def test_the_run_list_is_scoped_to_the_token_tenant(
     assert response.json()["tenant_id"] == "lab-a"
     assert db.tenants == ["lab-a"]
     assert response.json()["runs"][0]["created_at"] == "2026-01-01"
+    assert response.json()["runs"][0]["planned"] is True
 
 
 def test_another_tenants_run_events_are_404(

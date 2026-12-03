@@ -249,6 +249,33 @@ def summarise(kind: str, payload: dict[str, Any]) -> str:
         )
     if kind == "cache.lookup":
         return f"{payload.get('decision')} score={payload.get('score')}"
+    if kind == "plan.created":
+        nodes = ", ".join(
+            f"{node.get('id')}:{node.get('agent')}"
+            for node in payload.get("nodes") or []
+            if isinstance(node, dict)
+        )
+        candidates = ",".join(payload.get("candidates") or []) or "-"
+        return (
+            f"{payload.get('planner_pack')} candidates={candidates}"
+            f" nodes={nodes or '-'} plan={_prefix(payload.get('plan_digest'), 16)}"
+        )
+    if kind == "plan.rejected":
+        return (
+            f"{payload.get('planner_pack')} reason={_short(payload.get('reason'), 80)}"
+            f" prompt={_prefix(payload.get('prompt_digest'), 16)}"
+        )
+    if kind == "plan.gate":
+        return (
+            f"{payload.get('node_id')} {payload.get('decision')}"
+            f" reason={_short(payload.get('reason'), 80)}"
+        )
+    if kind == "plan.step":
+        inputs = ",".join(payload.get("inputs_from") or []) or "-"
+        return (
+            f"{payload.get('node_id')} {payload.get('agent')} {payload.get('outcome')}"
+            f" inputs={inputs} task={_prefix(payload.get('task_sha256'))}"
+        )
     if kind == "run.end":
         flags = ",".join(payload.get("safety_flags") or []) or "-"
         return (

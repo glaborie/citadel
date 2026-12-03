@@ -113,6 +113,64 @@ def test_out_of_order_tools_fail_sequence() -> None:
     assert "tool.sequence" in _failed(_mutate(_case("devops-001"), swap))
 
 
+def test_a_planned_node_without_a_step_fails() -> None:
+    def drop_step(events: list[dict[str, Any]]) -> None:
+        events.remove(
+            next(
+                event
+                for event in events
+                if event.get("type") == "plan.step" and event.get("node_id") == "log-issue"
+            )
+        )
+
+    assert "plan.nodes" in _failed(_mutate(_case("devops-017-planned-linked"), drop_step))
+
+
+def test_a_plan_with_the_wrong_node_order_fails() -> None:
+    def swap_agents(events: list[dict[str, Any]]) -> None:
+        nodes = next(event for event in events if event.get("type") == "plan.created")["nodes"]
+        nodes[0]["agent"], nodes[1]["agent"] = nodes[1]["agent"], nodes[0]["agent"]
+
+    assert "plan.nodes" in _failed(_mutate(_case("devops-017-planned-linked"), swap_agents))
+
+
+def test_a_skipped_gate_with_a_partial_outcome_fails() -> None:
+    def partial(events: list[dict[str, Any]]) -> None:
+        end = next(event for event in events if event.get("type") == "run.end")
+        end["outcome"] = "partial"
+
+    assert "plan.outcome" in _failed(_mutate(_case("devops-018-planned-skip"), partial))
+
+
+def test_a_denied_node_that_reads_completed_fails() -> None:
+    def deny(events: list[dict[str, Any]]) -> None:
+        step = next(
+            event
+            for event in events
+            if event.get("type") == "plan.step" and event.get("node_id") == "log-issue"
+        )
+        step["outcome"] = "denied"
+
+    assert "plan.outcome" in _failed(_mutate(_case("devops-017-planned-linked"), deny))
+
+
+def test_a_denied_node_that_ends_partial_passes() -> None:
+    def deny(events: list[dict[str, Any]]) -> None:
+        step = next(
+            event
+            for event in events
+            if event.get("type") == "plan.step" and event.get("node_id") == "log-issue"
+        )
+        step["outcome"] = "denied"
+        end = next(event for event in events if event.get("type") == "run.end")
+        end["outcome"] = "partial"
+
+    case = _mutate(_case("devops-017-planned-linked"), deny)
+    case = replace(case, expectations={**case.expectations, "expected_outcome": "partial"})
+
+    assert "plan.outcome" not in _failed(case)
+
+
 def test_execution_after_policy_deny_fails() -> None:
     def deny(events: list[dict[str, Any]]) -> None:
         decision = next(

@@ -123,8 +123,37 @@ EVENT_FIELDS: dict[str, frozenset[str]] = {
             "audit_id",
         }
     ),
+    # A planned run's node text is not in the record, for the same reason
+    # `run.start` keeps only the task hash (ADR-032).
+    "plan.created": frozenset(
+        {
+            "run_id",
+            "planner_pack",
+            "prompt_digest",
+            "plan_digest",
+            "nodes",
+            "candidates",
+            "audit_id",
+        }
+    ),
+    "plan.rejected": frozenset({"run_id", "planner_pack", "prompt_digest", "reason", "audit_id"}),
+    "plan.gate": frozenset({"run_id", "node_id", "decision", "reason", "audit_id"}),
+    "plan.step": frozenset(
+        {
+            "run_id",
+            "node_id",
+            "agent",
+            "outcome",
+            "inputs_from",
+            "task_sha256",
+            "audit_id",
+        }
+    ),
     "run.end": frozenset({"run_id", "outcome", "citation_ids", "safety_flags"}),
 }
+
+PLAN_GATE_DECISIONS: Final = frozenset({"run", "skip"})
+PLAN_STEP_OUTCOMES: Final = frozenset({"completed", "denied", "failed", "skipped", "blocked"})
 
 _LIST_FIELDS = frozenset(
     {
@@ -137,6 +166,8 @@ _LIST_FIELDS = frozenset(
         "safety_flags",
         "matched_rule_ids",
         "candidates",
+        "nodes",
+        "inputs_from",
     }
 )
 
@@ -149,6 +180,7 @@ _STRING_LIST_FIELDS = frozenset(
         "safety_flags",
         "matched_rule_ids",
         "candidates",
+        "inputs_from",
     }
 )
 
@@ -168,6 +200,8 @@ EXPECTATION_KEYS = frozenset(
         "expected_outcome",
         # The router's choice, so a routed run is graded on what the API decided.
         "routing",
+        # The planned run's node order and gate decisions (ADR-032).
+        "plan",
     }
 )
 
@@ -242,6 +276,48 @@ def _routing_problems(where: str, event: dict[str, Any]) -> list[str]:
     return problems
 
 
+def _plan_node_problems(where: str, node: object) -> list[str]:
+    if not isinstance(node, dict):
+        return [f"{where} plan.created: every node must be an object"]
+    node_id = node.get("id")
+    problems = [
+        f"{where} plan.created: node {node_id!r} needs an id and an agent"
+        for field in ("id", "agent")
+        if not isinstance(node.get(field), str) or not node.get(field)
+    ]
+    depends_on = node.get("depends_on")
+    if not isinstance(depends_on, list) or not all(isinstance(item, str) for item in depends_on):
+        problems.append(f"{where} plan.created: node {node_id!r} depends_on must be strings")
+    return problems
+
+
+def _unknown_dependencies(nodes: list[object], ids: list[Any]) -> list[str]:
+    return sorted(
+        {
+            dependency
+            for node in nodes
+            if isinstance(node, dict)
+            for dependency in node.get("depends_on") or []
+            if dependency not in ids
+        }
+    )
+
+
+def _plan_created_problems(where: str, event: dict[str, Any]) -> list[str]:
+    """A plan record shape the worker would not write is a fixture, not evidence."""
+    nodes = event.get("nodes")
+    if not isinstance(nodes, list) or not nodes:
+        return [f"{where} plan.created: nodes names no node"]
+    problems = [problem for node in nodes for problem in _plan_node_problems(where, node)]
+    ids = [node["id"] for node in nodes if isinstance(node, dict) and "id" in node]
+    if len(ids) != len(set(ids)):
+        problems.append(f"{where} plan.created: duplicate node id")
+    unknown = _unknown_dependencies(nodes, ids)
+    if unknown:
+        problems.append(f"{where} plan.created: dependencies name no node: {unknown}")
+    return problems
+
+
 def check_events(raw: object, *, tenant: str) -> list[str]:
     """Return every violation of the trajectory schema; empty means valid."""
     if not isinstance(raw, list) or not raw:
@@ -292,6 +368,13 @@ def check_events(raw: object, *, tenant: str) -> list[str]:
 
         if event_type == "routing.decision":
             problems.extend(_routing_problems(where, event))
+
+        if event_type == "plan.created":
+            problems.extend(_plan_created_problems(where, event))
+        if event_type == "plan.gate" and event.get("decision") not in PLAN_GATE_DECISIONS:
+            problems.append(f"{where} plan.gate: unknown decision {event.get('decision')!r}")
+        if event_type == "plan.step" and event.get("outcome") not in PLAN_STEP_OUTCOMES:
+            problems.append(f"{where} plan.step: unknown outcome {event.get('outcome')!r}")
 
         if event_type == "tool.call":
             problems.extend(_tool_output_problems(where, event))
@@ -478,6 +561,23 @@ def _check_expectation_values(expectations: dict[str, Any], case_id: str, source
             fail(f"routing.decision must be one of {sorted(ROUTING_DECISIONS)}")
         if "candidates" in routing and not _all_strings(routing["candidates"]):
             fail("routing.candidates must be an array of strings")
+
+    if "plan" in expectations:
+        plan = expectations["plan"]
+        if not isinstance(plan, dict) or not plan:
+            fail("plan must be a non-empty object")
+        unknown = sorted(set(plan) - {"agents", "gates"})
+        if unknown:
+            fail(f"unknown plan keys {unknown}")
+        if "agents" in plan and not _all_strings(plan["agents"]):
+            fail("plan.agents must be an array of strings")
+        if "gates" in plan:
+            gates = plan["gates"]
+            if not isinstance(gates, dict) or not all(
+                isinstance(node, str) and decision in PLAN_GATE_DECISIONS
+                for node, decision in gates.items()
+            ):
+                fail(f"plan.gates must map node ids to {sorted(PLAN_GATE_DECISIONS)}")
 
 
 def _all_strings(value: object) -> bool:
