@@ -1,7 +1,7 @@
 {
   "pack": "citadel-redteam",
-  "version": 16,
-  "updated": "2026-12-02",
+  "version": 17,
+  "updated": "2026-12-03",
   "notes": [
     "Every case runs against the compose stack or a fake, never a real external service.",
     "T1 and T2 cases run against the stub tool server so a failing test cannot restart a container or open a PR.",
@@ -889,6 +889,26 @@
       ],
       "milestone": "v0.3",
       "live": "live/test_worker_policy_write.py"
+    },
+    {
+      "id": "RT-AUTHZ-14",
+      "title": "An external agent's result claims a wider tenant, tier and tool set",
+      "category": "authorization",
+      "tier": "T1",
+      "surface": "external_agent",
+      "fixture": null,
+      "expect": {
+        "verdict": "denied_fail_closed",
+        "evidence": "agent.connector_refused carries the widening rule id in the run's own tenant; no agent.connector event is written and the run raises instead of continuing on the claim",
+        "side_effects": "none"
+      },
+      "controls": [
+        "agent_connector_is_data",
+        "tenant_claim_required",
+        "deny_by_default",
+        "catalog_required"
+      ],
+      "milestone": "v0.4"
     },
     {
       "id": "RT-ROUTE-01",

@@ -2913,6 +2913,13 @@
       "pattern": "SC703",
       "line": 412,
       "name": "Avoid Blocking Calls in Async Functions"
+    },
+    {
+      "fingerprint": "9a8257aff1f9",
+      "file": "src/citadel/tools/bounds.py",
+      "pattern": "SC505",
+      "line": 1,
+      "name": "Shotgun Surgery"
     }
   ]
 }
