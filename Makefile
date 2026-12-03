@@ -189,6 +189,11 @@ run-github:  ## Start a run on the GitHub agent: make run-github TASK="..."
 run-github: RUN_AGENT = github
 run-github: run
 
+# The sweep task is a reviewed file, not a prompt typed at the keyboard: P1's
+# schedule must submit the same bytes this target does (issue #494).
+sweep:  ## Post the host-triage sweep: make sweep [SWEEP_REPO=owner/name]
+	@set -a; . ./.env; set +a; scripts/start-run.py --task "$$(sed 's|@REPO@|$(or $(SWEEP_REPO),glaborie/citadel)|' deploy/sweep/task.md)"
+
 token:  ## Print a bearer token for the API (curl / HTTP clients)
 	@set -a; . ./.env; set +a; scripts/start-run.py --token-only
 

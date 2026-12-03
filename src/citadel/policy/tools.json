@@ -33,6 +33,28 @@
       "command": "docker.ps",
       "params": []
     },
+    "list_problems": {
+      "tier": "T0",
+      "agent": "docker",
+      "command": "docker.ps",
+      "args": [
+        "--all",
+        "--format",
+        "{{.Names}} {{.State}} {{.Status}} {{.Image}}",
+        "--filter",
+        "label=com.docker.compose.project=citadel",
+        "--filter",
+        "status=exited",
+        "--filter",
+        "status=restarting",
+        "--filter",
+        "status=dead",
+        "--filter",
+        "status=created"
+      ],
+      "params": [],
+      "note": "Only this deployment's containers that are not running. Measured on the host: `docker ps` as a table is 12 KB, as `{{json .}}` 102 KB (every row carries Labels, compose hashes and host paths), and pinned this way 310 bytes for the four one-shots. A full list reaches the model truncated to 2,000 characters (#479), so a sweep could not see the last row. The compose-project label is pinned for the same reason `container_name()` pins `citadel-` (invoke.py): the daemon is shared with other projects and their stopped containers are not this tenant's incident. `Exited (N)` in Status carries the exit code the runbook needs. T0 and internal: container state is the tenant's own infrastructure answering, and the result still passes DLP."
+    },
     "restart_service": {
       "tier": "T1",
       "agent": "docker",
