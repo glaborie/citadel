@@ -281,6 +281,21 @@
         }
       ],
       "note": "Diffs routinely contain credentials, so output is gated: a hard-rule hit blocks the result rather than redacting it, because a redacted diff is not the change under review. The change itself was written by whoever opened the PR (#240), so the output is labelled untrusted_external and scanned for injection too."
+    },
+    "run_code": {
+      "tier": "T0",
+      "agent": "docker",
+      "command": null,
+      "transport": "code",
+      "params": [
+        {
+          "name": "code",
+          "in": "code",
+          "max_length": 20000,
+          "required": true
+        }
+      ],
+      "note": "The source runs only in the sandbox runner's code-mode interpreter (citadel.tools.codemode), never through the argv builder or an operator: empty environment, empty cwd, rlimits and a deny-by-default import/audit hook. Its output is DLP-gated and bounded before it reaches a model (#471)."
     }
   }
 }

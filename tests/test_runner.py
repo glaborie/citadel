@@ -541,3 +541,57 @@ def test_a_log_above_the_default_cap_is_still_cut(client: TestClient) -> None:
     assert payload["truncated"] is True
     assert len(payload["stdout"].encode()) <= runner.MAX_OUTPUT_BYTES
     assert payload["original_bytes"] == len(body.encode())
+
+
+CODE = body("docker", "run_code", {"code": "print(6 * 7)"})
+
+
+def test_code_mode_runs_through_the_runner_and_never_the_argv_builder(
+    client: TestClient,
+) -> None:
+    payload = client.post("/execute", json=CODE).json()
+
+    assert payload["allowlist_id"] == "code.python"
+    assert payload["exit_code"] == 0
+    assert payload["stdout"] == "42\n"
+    assert payload["timed_out"] is False
+    assert {report["surface"] for report in payload["dlp"]} == {"input", "output"}
+    assert "argv" not in client.captured, "code mode must not become a command"
+
+
+def test_code_mode_refuses_another_agents_token(
+    client: TestClient, tokens: Callable[..., str]
+) -> None:
+    response = client.post(
+        "/execute",
+        json=CODE,
+        headers={"Authorization": f"Bearer {tokens('github')}"},
+    )
+
+    assert response.status_code == 403
+    assert "agent" in response.json()["detail"]
+
+
+def test_code_mode_takes_only_the_code_argument(client: TestClient) -> None:
+    response = client.post(
+        "/execute",
+        json=body("docker", "run_code", {"code": "print(1)", "command": "id"}),
+    )
+
+    assert response.status_code == 403
+    assert "code" in response.json()["detail"]
+
+
+def test_code_mode_output_is_redacted_by_dlp(
+    client: TestClient, analyzer: dict[str, list[dict[str, Any]]]
+) -> None:
+    analyzer["alice@example.com\n"] = [
+        {"entity_type": "EMAIL_ADDRESS", "start": 0, "end": 17, "score": 1.0}
+    ]
+
+    payload = client.post(
+        "/execute", json=body("docker", "run_code", {"code": "print('alice@example.com')"})
+    ).json()
+
+    assert payload["stdout"] == "<EMAIL_ADDRESS>\n"
+    assert any(report["surface"] == "output" for report in payload["dlp"])

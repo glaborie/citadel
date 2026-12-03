@@ -6,7 +6,7 @@ Every tool is classified before it can be registered. Unclassified tools are den
 
 **Default: allowed without HITL.**
 
-Registered in v0.1: `inspect_containers`, `inspect_container`, `read_logs`, `get_service_health`, `compose_config`, `search_code`, `get_pr_status`, `pr_diff`, `search_repos`. Registered in v0.2: `search_web`, `fetch_page` (Researcher only). Design placeholders, not yet registered: `read_file` (allowlisted paths), `search_docs`.
+Registered in v0.1: `inspect_containers`, `inspect_container`, `read_logs`, `get_service_health`, `compose_config`, `search_code`, `get_pr_status`, `pr_diff`, `search_repos`. Registered in v0.2: `search_web`, `fetch_page` (Researcher only). Registered in v0.4: `run_code` (Docker agent, sandbox code mode). Design placeholders, not yet registered: `read_file` (allowlisted paths), `search_docs`.
 
 Controls: tenant-scoped token, OpenFGA allow, DLP on input and output, source citation for retrieval, cache permitted with full partition key, audit event still emitted, sandbox still applies.
 
@@ -106,6 +106,39 @@ fields and `--limit`, caller-supplied query and optional repository. The match
 snippets are code other people wrote, so the output carries the same
 `untrusted_external` label and injection scan, and goes through the same DLP gate
 because a snippet may contain a secret committed by mistake.
+
+### Code mode
+
+`run_code` is T0 and belongs to the Docker specialist, but it is not a command:
+its catalog entry has `transport: code` and no allowlisted argv, so `build_argv`
+refuses it and the operator never sees it. The source goes only to the sandbox
+runner's `/execute`, where `citadel.tools.codemode` starts a fresh interpreter
+with:
+
+- an empty environment and an empty working directory, so no run token, provider
+  key or `DOCKER_HOST` is in scope;
+- `RLIMIT_CPU`, `RLIMIT_AS`, `RLIMIT_FSIZE`, `RLIMIT_NOFILE` and `RLIMIT_NPROC`
+  plus a wall-clock kill of the whole process group;
+- a deny-by-default audit hook: `open`, `os.*`, `socket.*`, `subprocess.*`,
+  `ctypes.*` and `importlib.*` events raise, so an object-graph route to
+  `FileIO` or `posix` still cannot read `/etc/passwd`, open the Docker socket or
+  start a connection;
+- a preloaded stdlib subset (`math`, `json`, `re`, `collections`, `itertools`,
+  `functools`, `string`, `textwrap`, `decimal`, `fractions`, `datetime`); every
+  other import, including `os`, `subprocess`, `socket`, `ctypes` and
+  `importlib`, is refused. Modules that reach `os` transitively (for example
+  `statistics` through `random`, `dataclasses` through `inspect`) are not in the
+  list.
+
+The input arguments pass the same input DLP gate as any tool call, and both
+output streams pass the output gate and the bound before the worker records or a
+model reads them. The worker's normal `execute_tool` path supplies the
+idempotency key and audit event, so code mode has no separate cache or replay
+route. `tests/test_codemode.py` is the red-team evidence: host file, Docker
+socket, outbound socket, secret environment, denied import, time bound, output
+bound and the import-boundary test that only `citadel.tools.runner` can reach
+the module. The interpreter controls are defence in depth inside ADR-012's
+container boundary; gVisor remains the isolation upgrade.
 
 ## T1 — Reversible write
 

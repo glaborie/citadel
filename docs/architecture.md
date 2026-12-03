@@ -80,7 +80,7 @@ flowchart TB
 - **OmniRoute** — provider abstraction, model aliases, fallback/quotas and cost headers only.
 - **MLflow** — OTLP trace store, eval datasets, scorer results and comparison UI, behind a Keycloak OAuth2 proxy.
 - **SearXNG + fetcher** — untrusted public-web research isolated from internal networks.
-- **Sandboxed runner** — ephemeral, network-restricted container for tool execution and any future code mode.
+- **Sandboxed runner** — ephemeral, network-restricted container for tool execution. Code mode is a fresh interpreter inside it (`citadel.tools.codemode`), never an argv the operator could run; see `docs/security/tool-tiers.md`.
 
 ## 3. Identity and tenant propagation
 

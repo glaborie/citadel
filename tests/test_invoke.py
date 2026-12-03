@@ -98,6 +98,11 @@ def test_every_advertised_tool_can_actually_be_built() -> None:
             if spec.transport == "http":
                 assert spec.service, f"{spec.name} calls no service"
                 continue
+            if spec.transport == "code":
+                # Code mode reaches the interpreter in the sandbox runner, never
+                # the argv builder; the parameter is a source blob, not a token.
+                assert [param.kind for param in spec.params] == ["code"]
+                continue
             arguments = {param.name: "x" for param in spec.params if param.required}
             argv, _ = build_argv(spec.name, arguments, body_path=BODY, catalog=catalog)
             assert argv
