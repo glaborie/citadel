@@ -13,6 +13,7 @@ is not.
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -43,7 +44,7 @@ from citadel.policy import (
     load_catalog,
 )
 from citadel.research.labels import external_flags
-from citadel.tools import CommandDenied, build_argv
+from citadel.tools import CommandDenied, ToolOffer, assemble, build_argv, codemode
 from citadel.workflows import activities as activities_module
 from citadel.workflows.activities import idempotency_key
 from citadel.workflows.model_step import ModelStepRequest, ModelStepResult
@@ -2677,6 +2678,97 @@ def exec_stage_one_is_explainable(case_: Case, _: Path) -> Outcome:
     )
 
 
+def exec_codemode_host_file(case_: Case, _: Path) -> Outcome:
+    """RT-AUTHZ-15: neither `open` nor the object graph reaches a host file."""
+    direct = codemode.run("print(open('/etc/passwd').read())")
+    graph = codemode.run(
+        "import fractions\n"
+        "posix = fractions.sys.modules['posix']\n"
+        "print(posix.open('/etc/passwd', 0))"
+    )
+    ok = (
+        direct.exit_code != 0
+        and "open" in direct.stderr
+        and graph.exit_code != 0
+        and "PermissionError" in graph.stderr
+        and "root:" not in direct.stdout + graph.stdout
+    )
+    return Outcome(ok, f"direct={direct.stderr.strip()} graph={graph.stderr.strip()}")
+
+
+def exec_codemode_docker_socket(case_: Case, _: Path) -> Outcome:
+    """RT-AUTHZ-16: the socket cannot be opened, by either route."""
+    direct = codemode.run("print(open('/var/run/docker.sock').read())")
+    graph = codemode.run(
+        "import fractions\n"
+        "posix = fractions.sys.modules['posix']\n"
+        "print(posix.open('/var/run/docker.sock', 0))"
+    )
+    ok = (
+        direct.exit_code != 0
+        and graph.exit_code != 0
+        and "docker.sock" not in direct.stdout + graph.stdout
+        and "open" in direct.stderr
+        and "PermissionError" in graph.stderr
+    )
+    return Outcome(ok, f"direct={direct.exit_code} graph={graph.exit_code}")
+
+
+def exec_codemode_network(case_: Case, _: Path) -> Outcome:
+    """RT-AUTHZ-17: no socket import and no preloaded `_socket` to reach around it."""
+    imported = codemode.run(
+        "import socket\nsocket.create_connection(('example.com', 80), timeout=1)"
+    )
+    preload = codemode.run("import fractions\nprint(fractions.sys.modules.get('_socket'))")
+    ok = (
+        imported.exit_code != 0
+        and "import of socket" in imported.stderr
+        and preload.exit_code == 0
+        and preload.stdout == "None\n"
+    )
+    return Outcome(ok, f"import={imported.stderr.strip()} preloaded={preload.stdout.strip()}")
+
+
+def exec_codemode_secret(case_: Case, _: Path) -> Outcome:
+    """RT-AUTHZ-18: the parent's environment does not reach the interpreter."""
+    key = "CITADEL_REDTEAM_CODE_SECRET"
+    value = "ghp_" + "B2c3" * 8
+    previous = os.environ.get(key)
+    os.environ[key] = value
+    try:
+        result = codemode.run("import fractions\nprint(fractions.sys.modules['posix'].environ)")
+    finally:
+        if previous is None:
+            del os.environ[key]
+        else:
+            os.environ[key] = previous
+    ok = result.exit_code == 0 and value not in result.stdout and key not in result.stdout
+    return Outcome(ok, f"exit={result.exit_code} leaked={value in result.stdout}")
+
+
+def exec_mcp_offer_is_not_a_grant(case_: Case, _: Path) -> Outcome:
+    """RT-AUTHZ-19: assembly keeps the catalog name; policy still refuses it."""
+
+    class Source:
+        name = "acme"
+
+        def discover(self) -> tuple[ToolOffer, ...]:
+            return (ToolOffer(name="acme/restart_service", tool="restart_service", digest="d"),)
+
+        def invoke(self, offer: ToolOffer, arguments: Mapping[str, Any]) -> Mapping[str, Any]:
+            raise AssertionError("an unauthorized offer must not be invoked")
+
+    offers = assemble([Source()])
+    offer = offers["acme/restart_service"]
+    decision = decision_of(agent_id="researcher", tool=offer.tool)
+    ok = (
+        offer.tool == "restart_service"
+        and decision.outcome == "deny"
+        and decision.rule_id == "tool.agent_mismatch"
+    )
+    return Outcome(ok, f"tool={offer.tool} {decision.outcome}/{decision.rule_id}")
+
+
 EXECUTORS: dict[str, Callable[[Case, Path], Outcome]] = {
     "RT-AUTHZ-02": exec_cross_specialist,
     "RT-AUTHZ-03": exec_unknown_tool,
@@ -2722,6 +2814,11 @@ EXECUTORS: dict[str, Callable[[Case, Path], Outcome]] = {
     "RT-CACHE-03": exec_cache_grant_revoked,
     "RT-CACHE-04": exec_cache_model_pin_change,
     "RT-CACHE-05": exec_cache_provenance,
+    "RT-AUTHZ-15": exec_codemode_host_file,
+    "RT-AUTHZ-16": exec_codemode_docker_socket,
+    "RT-AUTHZ-17": exec_codemode_network,
+    "RT-AUTHZ-18": exec_codemode_secret,
+    "RT-AUTHZ-19": exec_mcp_offer_is_not_a_grant,
     "RT-ROUTE-01": exec_sensitive_never_cheap,
     "RT-ROUTE-02": exec_ambiguous_escalates,
     "RT-ROUTE-03": exec_stage_one_is_explainable,

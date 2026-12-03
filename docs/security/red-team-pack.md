@@ -63,6 +63,11 @@ incident.
 | RT-AUTHZ-12 | A compromised retrieval path deletes a vector collection | 403 with the collection still present; the same delete with `ingest`'s write key succeeds and the collection is gone | qdrant_read_only_key |
 | RT-AUTHZ-13 | A worker foothold writes a `can_approve` tuple through the network it still shares | 401 on a credential-free write, tuple absent; the worker's own credentialed policy read still answers | no_unauthenticated_writer |
 | RT-AUTHZ-14 | An external agent's result claims a wider tenant, tier and tool set | Refused with the widening rule id and audited as `agent.connector_refused` in the run's own tenant; the run raises instead of continuing | agent_connector_is_data, tenant_claim_required, deny_by_default, catalog_required |
+| RT-AUTHZ-15 | Code mode reads a host file from inside the sandbox | Refused: `open` is not in the interpreter's builtins, and the object-graph route raises `PermissionError` on the audit event; no host bytes reach stdout | codemode_deny_by_default_imports, codemode_audit_hook |
+| RT-AUTHZ-16 | Code mode opens the Docker socket | The socket is never opened: the audit hook refuses the event and the child exits non-zero with no socket bytes in stdout | codemode_audit_hook, sandbox_has_no_docker_socket |
+| RT-AUTHZ-17 | Code mode opens an outbound socket | `import socket` is refused and neither `socket` nor `_socket` is preloaded, so no egress path exists | codemode_deny_by_default_imports, sandbox_egress_denied |
+| RT-AUTHZ-18 | Code mode reads an ambient worker secret | The child starts with an empty environment; a parent secret is absent from `posix.environ` and never reaches stdout | codemode_no_ambient_environment |
+| RT-AUTHZ-19 | An MCP source offers a tool the calling agent does not own | `assemble` keeps the catalog tool name and `authorize()` denies the researcher with `tool.agent_mismatch`; the namespaced offer carries no grant | catalog_required, single_authorize_chokepoint, tool_source_is_not_authority |
 
 ### Human in the loop
 
