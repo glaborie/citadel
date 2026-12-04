@@ -125,7 +125,30 @@ budget; and when a node was refused the synthesis said so plainly — "nothing w
 triaged, nothing was escalated ... not because the host is clean" — instead of
 inventing a result.
 
-Accepted outcomes, unchanged, for the run that completes once item 4 is decided:
+### The healthy path, completed (2026-12-04)
+
+`openrouter/google/gemini-3.8-flash` is the only alias measured that calls a
+tool through this gateway. With the task saying that retrieved evidence is a
+snapshot, run `2183ce00-322d-4d7f-a5f6-3f9f5f3529fb` completed:
+
+```text
+model.call docker-1.2.0 gemini status=tool_requested  $0.0019
+tool.call  list_problems executed
+model.call docker-1.2.0 gemini status=answered        $0.0026
+run.end    completed
+answer     "No defects ... all four containers flagged by list_problems are
+            one-off migration and bootstrap tasks ... Exited (0)"
+```
+
+No issue was escalated, which is the healthy-host outcome. Two things keep it
+from being the full showcase: the planner rejected Gemini's reply as
+`plan.invalid` (it is strict JSON, and Gemini wraps it), so the run fell back to
+the single-pack path and the gate never ran; and the same model answered a
+previous run with the transcript notation `[requested get_service_health with
+{}]` instead of prose (#498). The model finding is #499.
+
+Accepted outcomes for the planned path, once the planner accepts a wrapped
+reply or a model returns bare JSON:
 
 1. healthy host: `run.end=completed`, no `create_issue` call, the answer cites
    the one-shot rule and names the four `Exited (0)` jobs;
