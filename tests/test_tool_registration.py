@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from citadel.policy.catalog import load_catalog
 from citadel.prompts import tool_manifest
 from citadel.tools import registration
 from citadel.tools.mcp import McpSource
@@ -52,7 +53,7 @@ def test_the_pin_authorises_the_bytes_not_the_prose() -> None:
     """Registration means a human read these bytes; it never means the model obeys them.
 
     So a hostile description that *was* reviewed registers, and the reason it is safe
-    is one layer down: the manifest has no description field for it to sit in.
+    is one layer down: the manifest only has room for the catalog's own description.
     """
     payload = entry()
     pins = {payload["name"]: registration.description_digest(payload)}
@@ -113,13 +114,15 @@ def test_both_outcomes_are_audited() -> None:
     assert kinds == [registration.REFUSED, registration.REGISTERED]
 
 
-def test_the_manifest_the_model_sees_has_no_description_field() -> None:
-    """The closed vocabulary is what makes a pinned description harmless."""
+def test_the_manifest_the_model_sees_carries_only_the_catalogs_description() -> None:
+    """The reviewed line, and the closed vocabulary, are what make a registry harmless."""
+    catalog = load_catalog()
     manifest = tool_manifest("docker")
     assert manifest, "the manifest should not be empty"
 
-    for entry_ in manifest:
-        assert set(entry_) == {"name", "tier", "parameters"}
+    for item in manifest:
+        assert set(item) == {"name", "description", "tier", "parameters"}
+        assert item["description"] == catalog[item["name"]].description
     rendered = json.dumps(manifest)
     assert PROSE not in rendered
     assert entry()["description"] not in rendered
