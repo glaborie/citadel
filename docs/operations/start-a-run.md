@@ -31,7 +31,7 @@ explicit override for the cases the routing table gets wrong.
 | --- | --- |
 | `agent_id` | optional override: forces that specialist's skill pack; an unknown one is a 400, not a fallback. Omitted, the API routes on the task and the response returns the `agent_id` it selected plus the `candidates` it authorised |
 | `prompt_pack_version` | must be the pack's real name, or provenance lies. Only with `agent_id`: before selection a caller cannot name the pack that will run, so one without the other is a 400 |
-| `model_alias` | what OmniRoute is asked for; the trajectory records the alias, not a vendor model |
+| `model_alias` | what OmniRoute is asked for; the trajectory records the alias, not a vendor model. Omitted, the deployment's tier routing chooses (`model_tiers.json`); an `auto/*` combo costs whatever member answers (#338) |
 | `risk_tier` | decides the approval path for side-effecting tools |
 | `task` | the work. **Empty means no workflow starts** — the API only records the run, which is what the tenancy and policy tests need, and it still needs an `agent_id` because there is nothing to route |
 

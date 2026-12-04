@@ -48,6 +48,10 @@ Add an entry under `tools`:
 
 Pinned arguments are the only way to bound a result: a caller cannot ask for a
 different JSON shape, an unbounded page, or a format that prints `.Config.Env`.
+Bound by selecting fields, not by adding structure: measured on this host,
+`docker ps --format '{{json .}}'` is 102 KB because every row carries labels,
+compose hashes and bind-mount paths, while a four-field template is 310 bytes
+(#494). If the caller needs fewer than the command prints, pin a template.
 
 ## 3. Allowlist: `src/citadel/tools/commands.json`
 
@@ -76,6 +80,13 @@ tool needs no hand-written tuple. Run `make policy-bootstrap` to write them and
 `make policy-model` only if `policy/model.fga` itself changed. `make
 policy-drift` reports a tool with no tuple; drift means the tool is denied in
 production even though tests pass.
+
+Read the order literally. CI is green the moment the catalog changes, and the
+next `make rebuild` still fails its post-deploy gate with `tuples: N of M
+present` naming the new tool, because nothing seeds the store on deploy. That is
+the gate working: run `make policy-bootstrap`, then `make policy-drift` and
+expect 0, before suspecting the build (#494 lost a rebuild to this). If the
+target fails after a tool merge, check drift first.
 
 `authorize` needs no change: it reads the catalog, checks identity, tier and
 agent ownership, then asks OpenFGA. A new branch there would bypass the
@@ -116,6 +127,14 @@ Add all of these, in the existing files:
 ## 7. Docs
 
 Add the tool to the registered list in `docs/security/tool-tiers.md` and the
-tool table in `README.md`. Edit `skills/<agent>/SKILL.md` only when the pack
-must teach the query shape; skills grant nothing, and a pack edit needs a
-version bump plus `make skills-lock`.
+tool table in `README.md`. Edit `skills/<agent>/SKILL.md` when the pack must
+teach the query shape **or reach for the tool at all**: an acting pack
+(`requires_tool: true`) whose first turn is prose is refused as
+`model.no_tool_call`, and retrieved evidence that looks like an answer (a host
+inventory snapshot, a cached report) makes that likely. Say what is live, which
+tool settles it, and that the snapshot is not live. #494's sweep failed its
+Docker node exactly this way.
+
+A pack edit is a version bump plus `make skills-lock`; the hash change is the
+signal it happened. Any test that hard-codes the old pack name should read
+`load_pack(agent).name` instead, or the next bump fails six files.

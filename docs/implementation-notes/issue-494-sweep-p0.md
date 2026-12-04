@@ -61,7 +61,7 @@ behaviour change.
 
 ## Verified offline
 
-`make check` green: 1621 collected, 1568 passed, 53 skipped; ruff, mypy,
+`make check` green: 1622 collected, 1569 passed, 53 skipped; ruff, mypy,
 docs-check and the smell gate at `info`.
 
 - `build_argv("list_problems", {})` produces the pinned argv above and
@@ -71,20 +71,61 @@ docs-check and the smell gate at `info`.
 - The tool manifest the Docker pack sees contains `list_problems` with no
   parameters, which is what the model is offered.
 
-## Live drill — pending a rebuild
+## Live drill — four findings, one still open
 
-The running stack still serves the previous image, so a live run would refuse
-`list_problems` as an unknown tool; the drill is deferred rather than faked.
+The first rebuild after the merge failed its post-deploy gate:
 
-When the stack carries this commit:
-
-```bash
-cp deploy/sweep/host-triage.md knowledge/runbooks/
-make knowledge-sync                 # the runbook must be retrievable
-make sweep                          # healthy host: expect no escalation
+```text
+store <store-id> (enforcing model <model-id>)
+model: matches policy/model.json
+tuples: 81 of 85 present, 0 unexpected
+  missing     agent:lab-a/docker agent tool:lab-a/list_problems
 ```
 
-Accepted when:
+Adding a tool adds OpenFGA tuples derived from the catalog, and nothing seeds
+the store on deploy. `make policy-bootstrap` wrote the four; drift went 87 of 87
+with the runbook's document tuples included. The gate was right.
+
+Then the drill itself, on a rebuilt stack:
+
+1. **Tier routing was unreachable.** `start-run.py` always sent
+   `model_alias: auto/best-fast`, and the orchestrator routes only when the field
+   is absent. The combo routed the planner to a premium member: 3,952 tokens for
+   **$0.0606**, six times the whole `max_cost_usd` of $0.01, so the run ended
+   `budget_exceeded` after planning. With the field omitted the same plan cost
+   **$0.00086** and the nodes executed. Fixed here.
+2. **The pack never named the tool.** The Docker pack listed three read-only
+   tools and not `list_problems`, and the retrieved host inventory reads like an
+   answer while being a snapshot. The node replied in prose, `requires_tool`
+   refused it (`model.no_tool_call`), its dependency failed and the GitHub node
+   was blocked. The pack now says what is stale and which tool settles it;
+   `docker-1.1.0` → `1.2.0`. Fixed here.
+3. **A role password was never rotated.** `provision-secrets.sh` generates a role
+   password per checkout and keeps it, and `03-service-roles.sh` only *created*
+   a role. A second checkout therefore presented a password the volume was never
+   created with: `pq: password authentication failed for user "temporal"`, and
+   `postgres-roles` exited 0 saying `ALTER ROLE` because CREATEDB was the only
+   ALTER it ran. Fixed here: the script now sets the password on every run, and a
+   text gate pins it. Until it runs, two checkouts on one volume cannot both
+   authenticate.
+4. **Open: the shipped tier model cannot call tools through the gateway.** With
+   routing restored, the Docker node emitted DeepSeek's native tool-call markup
+   (`｜DSML｜`), which `contains_tool_markup` refuses as `model.tool_markup`; the
+   run ended `denied`. `auto/best-fast` is the only alias observed producing
+   real `tool_calls` in this deployment, and its planner call is the one that
+   breaks the cost ceiling. Naming a tool-calling model, or a gateway adapter for
+   the markup, is a reviewed policy decision (`model_tiers.json`, ADR-018
+   decision 4) and is not made here.
+
+What the drill did prove, independently of the model: the router returned
+`candidates=docker,github,docs` with `docker` primary; retrieval returned
+`fs:runbooks/host-triage.md` for the task; the planner produced a three-node plan
+(`runbook:docs`, `containers:docker`, `escalate:github`) under the 12-step
+budget; and when a node was refused the synthesis said so plainly — "nothing was
+triaged, nothing was escalated ... not because the host is clean" — instead of
+inventing a result.
+
+Accepted outcomes, unchanged, for the run that completes once item 4 is decided:
 
 1. healthy host: `run.end=completed`, no `create_issue` call, the answer cites
    the one-shot rule and names the four `Exited (0)` jobs;
