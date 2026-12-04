@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "comment": "Tool catalog. Classification is enforced by policy, never by a SKILL.md. 'command' links a tool to a command allowlist entry; a tool without one is authorisable but not executable. 'content_origin' says who wrote the output: 'external' output is labelled and injection-scanned like web content. See docs/security/tool-tiers.md and docs/adr/ADR-023.md.",
   "tiers": {
     "T0": "allow",
@@ -9,12 +9,14 @@
   "tools": {
     "inspect_containers": {
       "tier": "T0",
+      "description": "List the containers that are currently running on this host.",
       "agent": "docker",
       "command": "docker.ps",
       "params": []
     },
     "read_logs": {
       "tier": "T0",
+      "description": "Read the most recent log lines for one compose service.",
       "agent": "docker",
       "command": "docker.logs",
       "content_origin": "external",
@@ -29,12 +31,14 @@
     },
     "get_service_health": {
       "tier": "T0",
+      "description": "Show whether a service's containers are running and healthy.",
       "agent": "docker",
       "command": "docker.ps",
       "params": []
     },
     "list_problems": {
       "tier": "T0",
+      "description": "List this deployment's containers that are not running, with exit status.",
       "agent": "docker",
       "command": "docker.ps",
       "args": [
@@ -57,6 +61,7 @@
     },
     "restart_service": {
       "tier": "T1",
+      "description": "Restart one compose service. Requires human approval.",
       "agent": "docker",
       "command": "docker.restart",
       "params": [
@@ -70,6 +75,7 @@
     },
     "search_code": {
       "tier": "T0",
+      "description": "Find a literal string in a GitHub repository's code.",
       "agent": "github",
       "command": "gh.search.code",
       "args": [
@@ -97,6 +103,7 @@
     },
     "search_web": {
       "tier": "T0",
+      "description": "Search the web and return titles, URLs and snippets.",
       "agent": "researcher",
       "command": null,
       "transport": "http",
@@ -114,6 +121,7 @@
     },
     "fetch_page": {
       "tier": "T0",
+      "description": "Fetch one public web page as text.",
       "agent": "researcher",
       "command": null,
       "transport": "http",
@@ -131,6 +139,7 @@
     },
     "get_pr_status": {
       "tier": "T0",
+      "description": "List open pull requests with title, branch and author.",
       "agent": "github",
       "command": "gh.pr.list",
       "content_origin": "external",
@@ -146,6 +155,7 @@
     },
     "search_repos": {
       "tier": "T0",
+      "description": "Search GitHub for repositories by text, with star counts.",
       "agent": "github",
       "command": "gh.search.repos",
       "args": [
@@ -173,6 +183,7 @@
     },
     "open_remediation_pr": {
       "tier": "T1",
+      "description": "Open a pull request from a head branch to a base branch. Requires human approval.",
       "agent": "github",
       "command": "gh.pr.create",
       "params": [
@@ -215,6 +226,7 @@
     },
     "create_issue": {
       "tier": "T1",
+      "description": "File a GitHub issue with a title and body. Requires human approval.",
       "agent": "github",
       "command": "gh.issue.create",
       "params": [
@@ -243,18 +255,21 @@
     },
     "delete_volume": {
       "tier": "T2",
+      "description": "Delete a Docker volume. Denied by policy; never executes.",
       "agent": "docker",
       "command": null,
       "params": []
     },
     "force_push": {
       "tier": "T2",
+      "description": "Force-push a branch. Denied by policy; never executes.",
       "agent": "github",
       "command": null,
       "params": []
     },
     "inspect_container": {
       "tier": "T0",
+      "description": "Show one container's status, restart count and image.",
       "agent": "docker",
       "command": "docker.inspect",
       "args": [
@@ -273,6 +288,7 @@
     },
     "compose_config": {
       "tier": "T0",
+      "description": "Print the compose file as written, without resolved variables.",
       "agent": "docker",
       "command": "docker.compose.config",
       "args": [
@@ -284,6 +300,7 @@
     },
     "pr_diff": {
       "tier": "T0",
+      "description": "Show a pull request's diff. Refused if it contains a credential.",
       "agent": "github",
       "command": "gh.pr.diff",
       "content_origin": "external",
@@ -306,6 +323,7 @@
     },
     "run_code": {
       "tier": "T0",
+      "description": "Run a short Python snippet in the sandbox and return its output.",
       "agent": "docker",
       "command": null,
       "transport": "code",

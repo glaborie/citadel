@@ -202,6 +202,8 @@ EXPECTATION_KEYS = frozenset(
         "routing",
         # The planned run's node order and gate decisions (ADR-032).
         "plan",
+        # The model loop's turns: a tool request, then a prose answer (#502, #499).
+        "model_turns",
     }
 )
 
