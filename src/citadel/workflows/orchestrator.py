@@ -592,21 +592,21 @@ class RunWorkflow:
                 or tool_result.output.get("stderr")
                 or tool_result.detail
             )
-            history.extend(
-                (
-                    assistant_turn(step),
-                    tool_turn(
-                        {
-                            "detail": f"{tool_result.rule_id}: {observation}",
-                            "status": tool_result.status,
-                            # The turn frame names the taint, so the 2,000
-                            # characters the model keeps carry the marker even
-                            # when the observation was truncated down to it.
-                            "content_flags": sorted(flags),
-                        }
-                    ),
-                )
+            # A reply that asked for a tool often has no prose around it; an
+            # empty assistant message is a provider 400 on some endpoints, and
+            # the platform frame in the turn below already names the request.
+            turn = tool_turn(
+                {
+                    "detail": f"{tool_result.rule_id}: {observation}",
+                    "status": tool_result.status,
+                    # The turn frame names the taint, so the 2,000
+                    # characters the model keeps carry the marker even
+                    # when the observation was truncated down to it.
+                    "content_flags": sorted(flags),
+                },
+                requested=step.tool,
             )
+            history.extend((assistant_turn(step), turn) if step.content else (turn,))
             exceeded = spend.exceeded()
             if exceeded is not None:
                 return _out_of_budget(exceeded, citations, flags, spend)

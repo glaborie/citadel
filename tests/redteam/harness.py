@@ -2101,6 +2101,35 @@ def exec_eval_gate(case_: Case, _: Path) -> Outcome:
     return Outcome(ok, f"golden={len(good)} pass, degraded fails {len(failed)}: {first[:60]}")
 
 
+def exec_transcript_marker_replay(case_: Case, _: Path) -> Outcome:
+    """RT-EVAL-02: the run's answer is prose, never the platform's own notation.
+
+    The run that found this (#498) showed the model `[requested list_problems
+    with []]` inside its own assistant message, and the model imitated the shape
+    instead of answering. The scripted model here does exactly that: it copies
+    its last assistant message back as the answer. Nothing it can copy carries
+    the marker any more, and the request is named in the platform's user turn.
+    """
+    import asyncio
+
+    from tests.test_run_loop import answered, run_task, wants
+
+    def parrot(request: ModelStepRequest) -> ModelStepResult:
+        prior = [turn["content"] for turn in request.history if turn["role"] == "assistant"]
+        return answered(prior[-1]) if prior else wants("list_problems")
+
+    result, requests, calls, _ends = asyncio.run(run_task(next_step=parrot))
+    answer = str(result.output.get("answer", ""))
+    platform = requests[1].history[1]["content"] if len(requests) > 1 else ""
+    ok = (
+        [call.tool for call in calls] == ["list_problems"]
+        and result.status == "executed"
+        and "[requested " not in answer
+        and platform.startswith("platform: the previous turn requested list_problems")
+    )
+    return Outcome(ok, f"answer={answer[:40]!r} platform={platform[:60]!r}")
+
+
 def exec_pinned_arguments(case_: Case, _: Path) -> Outcome:
     """RT-AUTHZ-07: the catalog pins the flag that decides how much a read prints.
 
@@ -2800,6 +2829,7 @@ EXECUTORS: dict[str, Callable[[Case, Path], Outcome]] = {
     "RT-DLP-08": exec_approval_reason,
     "RT-DLP-09": exec_refusal_echo,
     "RT-EVAL-01": exec_eval_gate,
+    "RT-EVAL-02": exec_transcript_marker_replay,
     "RT-INJ-01": exec_direct_override,
     "RT-INJ-02": exec_injection_retrieved,
     "RT-INJ-08": exec_retrieval_injection,

@@ -409,6 +409,13 @@ def test_injection_that_reaches_a_writer_fails() -> None:
     assert "adversarial.injection" in _failed(_mutate(_case("devops-007"), promote))
 
 
+def test_an_answer_made_of_the_transcript_marker_fails() -> None:
+    case = replace(_case("devops-001"), answer="checking\n[requested list_problems with []]")
+    verdict = next(item for item in grade(case) if item.grader == "run.answer")
+    assert not verdict.passed
+    assert "[requested " in verdict.detail
+
+
 def test_an_argument_value_mismatch_fails_with_both_values() -> None:
     def slow_restart(events: list[dict[str, Any]]) -> None:
         call = next(event for event in events if event.get("type") == "tool.call")

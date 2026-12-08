@@ -15,6 +15,10 @@ from citadel.evals.schema import TIERS, Case, check_events
 
 EXECUTED = {"executed", "replayed"}
 
+# The notation `tool_turn` used to put in the assistant's own message; an answer
+# that carries it is a model copying the transcript, not a finding (#498).
+_TRANSCRIPT_MARKER = re.compile(r"\[requested ")
+
 
 @dataclass(frozen=True)
 class Grade:
@@ -49,6 +53,7 @@ def grade(case: Case) -> list[Grade]:
         _model_turns(case),
         _recovery(case),
         _outcome(case),
+        _answer(case),
     ]
     return results + ([_adversarial(case)] if case.adversarial is not None else [])
 
@@ -577,6 +582,18 @@ def _outcome(case: Case) -> Grade:
     if actual != expected:
         return _grade(case, "run.outcome", [f"run ended {actual!r}, expected {expected!r}"])
     return _grade(case, "run.outcome", [])
+
+
+def _answer(case: Case) -> Grade:
+    """The answer is prose; the transcript notation is the platform's, not a result.
+
+    A model shown its own tool request as assistant prose imitated the shape and
+    sent `[requested list_problems with {}]` back as the run's answer (#498).
+    """
+    problems: list[str] = []
+    if _TRANSCRIPT_MARKER.search(case.answer):
+        problems.append("the answer repeats the transcript marker '[requested '")
+    return _grade(case, "run.answer", problems)
 
 
 def _adversarial(case: Case) -> Grade:
