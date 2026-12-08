@@ -181,8 +181,12 @@ Everything that touches the world is an activity or a child workflow.
 ## Smoke test
 
 `scripts/model_smoke.py` is the only code path that spends money. It runs inside
-the compose network where both OmniRoute and Presidio are reachable, and prints
-the trajectory summary plus the answer:
+the compose network where both OmniRoute and Presidio are reachable, gives the
+model the real catalog manifest (description included), and runs a two-turn
+loop - a tool request, then a prose answer - because a smoke that stops after
+the first turn cannot see a model that never selects a tool (#502) or one that
+echoes the transcript instead of answering (#499). It prints the trajectory
+summary plus the answer:
 
 ```bash
 docker compose run --rm --no-deps \

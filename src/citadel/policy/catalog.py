@@ -24,6 +24,9 @@ class ToolSpec:
     name: str
     tier: str
     agent: str
+    # The reviewed one-line purpose the model sees. Prose from a registry never
+    # reaches this field: only `tools.json` does (#502).
+    description: str = ""
     command: str | None = None
     params: tuple[Param, ...] = ()
     # Arguments the catalog pins. They are placed before any caller-supplied one
@@ -62,6 +65,7 @@ def load_catalog() -> dict[str, ToolSpec]:
             name=name,
             tier=spec["tier"],
             agent=spec["agent"],
+            description=str(spec.get("description", "")),
             command=spec.get("command"),
             params=tuple(_param(p) for p in spec.get("params", [])),
             args=tuple(spec.get("args", [])),

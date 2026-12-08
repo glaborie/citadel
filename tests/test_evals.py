@@ -589,6 +589,22 @@ def test_a_recorded_output_has_to_be_an_object() -> None:
     assert any("output must be an object" in problem for problem in problems)
 
 
+def test_the_model_loop_case_needs_a_tool_turn_then_an_answer() -> None:
+    """A loop that ends on the tool request is the failure #502 and #499 describe."""
+    case = _case("devops-019-model-loop")
+    assert "model.turns" not in _failed(case)
+
+    def echo_instead_of_answering(events: list[dict[str, Any]]) -> None:
+        for event in events:
+            if event["type"] == "model.call" and event["status"] == "answered":
+                event["status"] = "tool_requested"
+
+    failed = _failed(_mutate(case, echo_instead_of_answering))
+    assert "model.turns" in failed
+
+    assert "model.turns" in _failed(replace(case, answer=""))
+
+
 def test_an_output_over_the_cap_is_refused_not_truncated_silently() -> None:
     """A trajectory carrying more than the cap is a writer bug, not a large answer."""
     case = _case("devops-001")

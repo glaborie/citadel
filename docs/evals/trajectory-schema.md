@@ -13,7 +13,7 @@ Citadel grades **agent trajectories**, not just final text. The unit of evaluati
 | `plan.rejected` | run_id, planner_pack, prompt_digest, reason, audit_id | A bounded reason, never the reply text; the run continues as a single-pack run. ADR-032 |
 | `plan.gate` | run_id, node_id, decision, reason, audit_id | `decision` is `run` or `skip`; `reason` is bounded and passed through the `record` DLP surface - it is model text, and "no issue warranted" has to be readable |
 | `plan.step` | run_id, node_id, agent, outcome, inputs_from, task_sha256, audit_id | `outcome` is `completed`, `denied`, `failed`, `skipped` (a gate said no) or `blocked` (a dependency failed); `audit_id` is the node's child workflow |
-| `model.call` | run_id, alias, provider, model, input/output hashes, tokens, cost, latency, audit_id | No raw secrets |
+| `model.call` | run_id, alias, provider, model, input/output hashes, tokens, cost, latency, audit_id | No raw secrets. `status` is `tool_requested` when the reply named a tool, `answered` when it did not, and the refusal's own rule id otherwise |
 | `retrieval.query` | run_id, tenant_id, filter_set_hash, top_k, collection, audit_id | ACL filter set is recorded, not inferred |
 | `retrieval.result` | run_id, chunk_ids, source_uris, revisions, scores | Post-redaction metadata only |
 | `policy.decision` | run_id, subject, tool, args_hash, decision, rule_id, audit_id | Allow, deny, or requires_approval |
@@ -94,7 +94,7 @@ docker compose exec -T api python -m citadel.evals.recorder \
   --tenant lab-a --run <run-id> --out /tmp/run.json
 ```
 
-The golden set includes recorded runs: a T0 read (`devops-013-recorded`), a T1 write with an approval (`devops-014-recorded`), and two planned runs whose primary is Docker with a gated GitHub node - one filed (`devops-017-planned-linked`) and one skipped (`devops-018-planned-skip`). The approval reason and the issue URL are redacted before they enter a fixture.
+The golden set includes recorded runs: a T0 read (`devops-013-recorded`), a T1 write with an approval (`devops-014-recorded`), and two planned runs whose primary is Docker with a gated GitHub node - one filed (`devops-017-planned-linked`) and one skipped (`devops-018-planned-skip`). It also carries the two-turn tool loop (`devops-019-model-loop`): the first model call requests `list_problems`, the second answers, and `model_turns` fails a record that stops after the request (#502). The approval reason and the issue URL are redacted before they enter a fixture.
 
 Expectation keys beyond the example above:
 
@@ -107,6 +107,7 @@ Expectation keys beyond the example above:
 | `expected_outcome` | `run.end.outcome` |
 | `routing` | the `routing.decision` event matches the named `source`, `decision`, `agent_id` and `candidates`, and `run.start.agent_id` is the routed agent. A routed case with no `routing.decision` fails instead of being graded on a caller field that no longer exists |
 | `plan` | a planned run's `plan.created` node agents are `agents` in that order; `gates` maps a node id to the expected `run`/`skip` decision. A planned node with no `plan.step`, a step before its dependency, or a gate that disagrees with the step fails. A gate `skip` is a normal outcome, so it keeps the run `completed`; a `denied`, `failed` or `blocked` node makes it `partial`. `expected_outcome` accepts `partial` |
+| `model_turns` | the `model.call` statuses contain this subsequence, the last one is `answered`, and the case carries answer text. A loop that ends on the tool request is the failure a one-turn smoke cannot see (#502, #499) |
 
 `approval.decision.decision` is `approved` or `denied`; a `tool` field ties the decision to the call it authorises. `actor_type` is `user` or `agent`, `relation` names what authorised it (`approver_role` or `can_approve`), and an agent decision carries `on_behalf_of` naming the user whose run the approving agent was started for (ADR-022).
 
