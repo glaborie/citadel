@@ -17,7 +17,7 @@ that stops after the first tool call.
 Policy is deliberately a stub here. Authorisation is covered by the unit and
 red-team suites, which must not need a provider to run.
 
-Run it inside the compose network, where both services are reachable:
+Run it inside the compose network, in the worker that holds the model seam:
 
     make model-smoke
 """
