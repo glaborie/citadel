@@ -190,9 +190,14 @@ summary plus the answer:
 
 ```bash
 docker compose run --rm --no-deps \
-  -v ~/projects/citadel:/repo:ro -e PYTHONPATH=/repo/src \
-  api python /repo/scripts/model_smoke.py
+  -v $(pwd):/repo:ro -e PYTHONPATH=/repo/src \
+  worker-orchestrator python /repo/scripts/model_smoke.py
 ```
+
+It runs in `worker-orchestrator`, the one service that already holds the model
+seam - `OMNIROUTE_URL`, the key as a mounted secret (`OMNIROUTE_API_KEY_FILE`)
+and `CITADEL_DLP_URL` - so the smoke needs no gateway config of its own and no
+plaintext key in any container environment (#497).
 
 It caught two things the unit tests could not: the stack's `OMNIROUTE_URL`
 pointed at another gateway's port, and the API image carries a stale install, so
