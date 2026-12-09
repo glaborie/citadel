@@ -1,6 +1,7 @@
 [![Ask DeepWiki](docs/badge.svg)](https://deepwiki.com/glaborie/citadel)
 [![CI](https://github.com/glaborie/citadel/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/glaborie/citadel/actions/workflows/ci.yml)
 [![Security](https://github.com/glaborie/citadel/actions/workflows/security.yml/badge.svg?branch=master)](https://github.com/glaborie/citadel/actions/workflows/security.yml)
+[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/glaborie/citadel/badge)](https://securityscorecards.dev/viewer/?uri=github.com/glaborie/citadel)
 [![License](https://img.shields.io/github/license/glaborie/citadel)](LICENSE)
 [![codecov](https://codecov.io/gh/glaborie/citadel/graph/badge.svg?token=WGH3GPX1KG)](https://codecov.io/gh/glaborie/citadel)
 # Citadel
