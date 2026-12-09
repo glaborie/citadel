@@ -144,10 +144,14 @@ jobs:
           sarif_file: semgrep.sarif
           category: semgrep
 
+  # Deliberately not gated on `changes`: OpenSSF Scorecard's SAST check scores a
+  # tool by the commits it ran on, so a path filter leaves every docs-only merge
+  # unscreened and the check reads 9/10 instead of 10. The cost is one extra job
+  # on a docs-only PR, which is cheaper than an unscored commit.
   codeql:
     name: SAST · CodeQL
     needs: [changes, semgrep]
-    if: always() && needs.changes.outputs.python == 'true'
+    if: always()
     runs-on: ubuntu-24.04
     permissions:
       contents: read
