@@ -213,6 +213,21 @@ def status_of(token: str, run_id: str) -> str | None:
     return {row["id"]: row["status"] for row in listing.get("runs", [])}.get(run_id)
 
 
+def poll_status(token: str, run_id: str, user: str) -> tuple[str | None, str]:
+    """The run's status and the token that read it, re-minting once if it aged out.
+
+    The access token lives 300 s; a planned run with `--wait --timeout 300` outlives it,
+    so the last poll would raise 401 instead of printing the outcome (#501).
+    """
+    try:
+        return status_of(token, run_id), token
+    except urllib.error.HTTPError as exc:
+        if exc.code != 401:
+            raise
+    fresh = user_token(user)
+    return status_of(fresh, run_id), fresh
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -264,7 +279,11 @@ def main() -> int:
         outcome: str | None = "created"
         while time.time() < deadline and outcome not in TERMINAL:
             time.sleep(3)
-            outcome = status_of(token, run_id)
+            try:
+                outcome, token = poll_status(token, run_id, args.user)
+            except urllib.error.HTTPError as exc:
+                print(f"run {run_id}: status unknown (poll failed: {exc.code})")
+                return 1
         print(f"run {run_id}: {outcome}")
         return 0 if outcome == "completed" else 1
     return 0
