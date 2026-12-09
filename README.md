@@ -1,4 +1,5 @@
 # Citadel
+[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/glaborie/citadel)
 
 **A zero-trust agentic runtime for homelab DevOps — built as a reference architecture, not a demo toy.**
 
