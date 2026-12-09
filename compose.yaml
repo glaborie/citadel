@@ -25,7 +25,7 @@ x-app: &app
   build:
     context: .
     target: app
-  image: citadel-app:0.4.0
+  image: citadel-app:0.4.1
   restart: unless-stopped
   security_opt:
     - no-new-privileges:true
@@ -610,7 +610,7 @@ services:
     build:
       context: .
       dockerfile: docker/reranker.Dockerfile
-    image: citadel-reranker:0.4.0
+    image: citadel-reranker:0.4.1
     command: ["--model-id", "/models", "--port", "8080", "--max-client-batch-size", "64"]
     user: "10001:10001"
     read_only: true
@@ -674,7 +674,7 @@ services:
     build:
       context: .
       target: fetcher
-    image: citadel-fetcher:0.4.0
+    image: citadel-fetcher:0.4.1
     user: "10001:10001"
     read_only: true
     cap_drop:
@@ -1018,7 +1018,7 @@ services:
     build:
       context: .
       target: operator
-    image: citadel-operator:0.4.0
+    image: citadel-operator:0.4.1
     # The only component that writes. It never sees model output; it accepts a
     # validated (tenant, run, tool, arguments) tuple plus the audit reference of
     # the approval. See ADR-023 item 3 and ADR-024.
@@ -1143,7 +1143,7 @@ services:
     build:
       context: .
       target: sandbox
-    image: citadel-sandbox:0.4.0
+    image: citadel-sandbox:0.4.1
     # Hardened sandbox per ADR-012/ADR-023. gVisor runsc is unavailable on this
     # host, so these flags plus the proxy split are the whole isolation boundary.
     command:

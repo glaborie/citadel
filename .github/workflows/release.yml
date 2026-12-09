@@ -24,6 +24,7 @@ jobs:
       contents: write   # create the GitHub Release and attach assets
       packages: write   # push to ghcr.io
       id-token: write   # cosign keyless, via the workflow's OIDC identity
+      attestations: write   # the provenance attestation is stored on the repo
     steps:
       # The workflow builds repository code and holds a package-write token, so
       # the runner's reach is pinned the same way ci.yml pins it. Every host named
@@ -134,6 +135,28 @@ jobs:
             cosign sign-blob --yes --bundle "${asset}.sigstore.json" "$asset"
           done
 
+      # SLSA provenance for the same assets, attested by GitHub against this
+      # workflow run. It is the stronger of the two claims: a signature says who
+      # signed, provenance says what was built from which commit by which
+      # workflow, and `gh attestation verify <asset> -R glaborie/citadel` checks
+      # it. Scorecard reads the `.intoto.jsonl` suffix and calls that release
+      # fully scored, which is where the last two points sit.
+      - name: Attest build provenance
+        id: provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.whl
+            dist/*.tar.gz
+            compose.yaml
+            images.txt
+            citadel-sbom.spdx.json
+
+      - name: Name the provenance bundle for the release
+        run: |
+          set -euo pipefail
+          cp "${{ steps.provenance.outputs.bundle-path }}" "citadel-${VERSION}.intoto.jsonl"
+
       - name: Create the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -144,4 +167,4 @@ jobs:
             --generate-notes \
             dist/*.whl dist/*.tar.gz compose.yaml images.txt citadel-sbom.spdx.json \
             dist/*.sigstore.json compose.yaml.sigstore.json images.txt.sigstore.json \
-            citadel-sbom.spdx.json.sigstore.json
+            citadel-sbom.spdx.json.sigstore.json "citadel-${VERSION}.intoto.jsonl"
