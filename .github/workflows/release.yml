@@ -153,9 +153,11 @@ jobs:
             citadel-sbom.spdx.json
 
       - name: Name the provenance bundle for the release
+        env:
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
         run: |
           set -euo pipefail
-          cp "${{ steps.provenance.outputs.bundle-path }}" "citadel-${VERSION}.intoto.jsonl"
+          cp "$BUNDLE" "citadel-${VERSION}.intoto.jsonl"
 
       - name: Create the GitHub Release
         env:
