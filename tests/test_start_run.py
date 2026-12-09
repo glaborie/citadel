@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import importlib.util
 import pathlib
+import urllib.error
+from email.message import Message
 from typing import Any
 
 import pytest
@@ -105,3 +107,49 @@ def test_a_setting_that_exists_nowhere_is_empty_not_an_error(
     monkeypatch.delenv("CITADEL_DEV_PASSWORD", raising=False)
     monkeypatch.delenv("CITADEL_DEV_PASSWORD_FILE", raising=False)
     assert launcher.setting("CITADEL_DEV_PASSWORD") == ""
+
+
+def _awaiting(launcher: Any, monkeypatch: pytest.MonkeyPatch, tokens: list[str]) -> None:
+    """Drive `main --wait` with the clock stopped and a fake API."""
+    minted = iter(tokens)
+    monkeypatch.setattr(launcher, "user_token", lambda user: next(minted))
+    monkeypatch.setattr(
+        launcher, "submit", lambda token, body: {"run_id": "r1", "agent_id": "docker"}
+    )
+    monkeypatch.setattr(launcher.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr("sys.argv", ["start-run.py", "--task", "hi", "--wait"])
+
+
+def test_a_poll_after_the_token_expired_re_mints_instead_of_failing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The access token lives 300 s, and `--wait --timeout 300` outlives it (#501)."""
+    launcher = _launcher()
+    _awaiting(launcher, monkeypatch, ["stale", "fresh"])
+
+    def status_of(token: str, run_id: str) -> str:
+        if token == "stale":
+            raise urllib.error.HTTPError(launcher.API_URL, 401, "Unauthorized", Message(), None)
+        return "completed"
+
+    monkeypatch.setattr(launcher, "status_of", status_of)
+
+    assert launcher.main() == 0
+    assert "run r1: completed" in capsys.readouterr().out
+
+
+def test_a_poll_that_keeps_failing_reports_the_status_as_unknown(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    launcher = _launcher()
+    _awaiting(launcher, monkeypatch, ["stale", "fresh"])
+
+    def status_of(token: str, run_id: str) -> str:
+        raise urllib.error.HTTPError(launcher.API_URL, 401, "Unauthorized", Message(), None)
+
+    monkeypatch.setattr(launcher, "status_of", status_of)
+
+    assert launcher.main() == 1
+    out = capsys.readouterr().out
+    assert "status unknown" in out
+    assert "Traceback" not in out
