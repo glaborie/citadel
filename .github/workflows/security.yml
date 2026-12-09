@@ -189,8 +189,13 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           enable-cache: true
       - run: uv sync --frozen
-      - name: Export runtime requirements (excludes dev deps)
-        run: uv export --format requirements-txt --no-dev --no-hashes -o requirements-audit.txt
+      # `--no-emit-project` keeps `citadel` itself out of the file. Without it
+      # pip-audit looks the local project up on PyPI, where an unrelated package
+      # of that name exists: at 0.1.0 it audited someone else's code, and at 0.4.0
+      # `--strict` failed with "Dependency not found on PyPI". Neither answer is
+      # about this repository.
+      - name: Export runtime requirements (excludes dev deps and the project)
+        run: uv export --format requirements-txt --no-dev --no-hashes --no-emit-project -o requirements-audit.txt
       - name: Audit
         run: uv run --with pip-audit pip-audit -r requirements-audit.txt --strict
 
