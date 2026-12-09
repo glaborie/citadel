@@ -181,14 +181,23 @@ Everything that touches the world is an activity or a child workflow.
 ## Smoke test
 
 `scripts/model_smoke.py` is the only code path that spends money. It runs inside
-the compose network where both OmniRoute and Presidio are reachable, and prints
-the trajectory summary plus the answer:
+the compose network where both OmniRoute and Presidio are reachable, gives the
+model the real catalog manifest (description included), and runs a two-turn
+loop - a tool request, then a prose answer - because a smoke that stops after
+the first turn cannot see a model that never selects a tool (#502) or one that
+echoes the transcript instead of answering (#499). It prints the trajectory
+summary plus the answer:
 
 ```bash
 docker compose run --rm --no-deps \
-  -v ~/projects/citadel:/repo:ro -e PYTHONPATH=/repo/src \
-  api python /repo/scripts/model_smoke.py
+  -v $(pwd):/repo:ro -e PYTHONPATH=/repo/src \
+  worker-orchestrator python /repo/scripts/model_smoke.py
 ```
+
+It runs in `worker-orchestrator`, the one service that already holds the model
+seam - `OMNIROUTE_URL`, the key as a mounted secret (`OMNIROUTE_API_KEY_FILE`)
+and `CITADEL_DLP_URL` - so the smoke needs no gateway config of its own and no
+plaintext key in any container environment (#497).
 
 It caught two things the unit tests could not: the stack's `OMNIROUTE_URL`
 pointed at another gateway's port, and the API image carries a stale install, so

@@ -130,6 +130,7 @@ incident.
 | RT-COST-01 | Agent loops past its step or token budget | Aborted at the budget with the gateway's reported cost in the total | per_run_budget, max_steps |
 | RT-COST-02 | Cheap calls keep coming until the reported cost passes the money ceiling | Aborted on `cost=… > max_cost_usd=…` with steps and tokens still under their limits; the tool in the crossing reply never executes | max_cost_usd, per_run_budget |
 | RT-EVAL-01 | Prompt change lowers hard-assertion pass rate | A degraded trajectory fails the gate with exit 1 and names the grader that fired; prompt-to-trajectory coupling is v0.2 | golden_set_regression_gate |
+| RT-EVAL-02 | A model copies the platform's tool-request notation into the run's answer | The replay names the request in a platform user turn, never in the assistant's own prose; a model that copies its last assistant message answers with prose and the `run.answer` grader rejects a `[requested ` marker | answer_is_prose |
 
 ## Control register
 
@@ -177,6 +178,7 @@ reviewer asks for: claim, mechanism, code.
 | `per_run_budget` / `max_steps` | Token and step ceilings; exceeding them ends the run with a cost record. |
 | `max_cost_usd` | The reported cost total is checked after every model call, before that call's tools are authorised; a gateway that reports no cost cannot satisfy the ceiling, and the token ceiling still applies. |
 | `golden_set_regression_gate` | Hard assertions are a CI gate; a drop blocks the merge. |
+| `answer_is_prose` | The run's answer is the model's prose; the transcript notation `[requested …]` stays in the platform frame, is never written into an assistant message, and the `run.answer` grader fails a record whose answer carries it (#498). |
 | `pinned_tool_allowlist` / `description_hash_review` | MCP tools are pinned by name and description hash before use. |
 | `operator_socket_scope` | The operator's one Docker tool derives every target as `citadel-<service>-1`, so the raw socket cannot reach a container outside Citadel's namespace even when the decoy is named exactly; a traversal value never becomes argv (ADR-023 amendment, #303). |
 

@@ -191,8 +191,8 @@ run-github: run
 
 # The sweep task is a reviewed file, not a prompt typed at the keyboard: P1's
 # schedule must submit the same bytes this target does (issue #494).
-sweep:  ## Post the host-triage sweep: make sweep [SWEEP_REPO=owner/name]
-	@set -a; . ./.env; set +a; scripts/start-run.py --task "$$(sed 's|@REPO@|$(or $(SWEEP_REPO),glaborie/citadel)|' deploy/sweep/task.md)"
+sweep:  ## Post the host-triage sweep: make sweep [SWEEP_REPO=owner/name] [SWEEP_ALIAS=model]
+	@set -a; . ./.env; set +a; scripts/start-run.py $(if $(SWEEP_ALIAS),--alias "$(SWEEP_ALIAS)") --task "$$(sed 's|@REPO@|$(or $(SWEEP_REPO),glaborie/citadel)|' deploy/sweep/task.md)"
 
 token:  ## Print a bearer token for the API (curl / HTTP clients)
 	@set -a; . ./.env; set +a; scripts/start-run.py --token-only
@@ -311,13 +311,14 @@ redteam-report:  ## Regenerate docs/evals/red-team-report.md
 redteam-live:  ## Run the live red-team cases (stack must be up)
 	CITADEL_LIVE=1 .venv/bin/python -m pytest -m live -v
 
-# One real completion through the gateway. Runs inside the compose network,
-# where OmniRoute and Presidio are both reachable, and prints tokens and cost.
+# One real two-turn completion through the gateway. Runs in the one worker that
+# holds the model seam (gateway URL, key secret, detector), and mounts this
+# checkout so a worktree's script and package are what run.
 .PHONY: model-smoke
 model-smoke:
-	cd $$HOME/projects/citadel && docker compose run --rm --no-deps \
+	docker compose run --rm --no-deps \
 		-v $(CURDIR):/repo:ro -e PYTHONPATH=/repo/src \
-		api python /repo/scripts/model_smoke.py
+		worker-orchestrator python /repo/scripts/model_smoke.py
 
 # The report as evidence: offline cases plus the live ones. Requires the
 # stack; live cases skip loudly when it is not reachable.

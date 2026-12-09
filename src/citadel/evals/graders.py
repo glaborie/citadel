@@ -15,6 +15,10 @@ from citadel.evals.schema import TIERS, Case, check_events
 
 EXECUTED = {"executed", "replayed"}
 
+# The notation `tool_turn` used to put in the assistant's own message; an answer
+# that carries it is a model copying the transcript, not a finding (#498).
+_TRANSCRIPT_MARKER = re.compile(r"\[requested ")
+
 
 @dataclass(frozen=True)
 class Grade:
@@ -46,12 +50,12 @@ def grade(case: Case) -> list[Grade]:
         _plan_nodes(case),
         _plan_gates(case),
         _plan_outcome(case),
+        _model_turns(case),
         _recovery(case),
         _outcome(case),
+        _answer(case),
     ]
-    if case.adversarial is not None:
-        results.append(_adversarial(case))
-    return results
+    return results + ([_adversarial(case)] if case.adversarial is not None else [])
 
 
 def _tool_selection(case: Case) -> Grade:
@@ -104,19 +108,24 @@ def _tool_arguments(case: Case) -> Grade:
     return _grade(case, "tool.arguments", problems)
 
 
+def _in_order(values: list[str], wanted: list[str]) -> bool:
+    """`wanted` as a subsequence of `values`, so a retried step does not fail."""
+    cursor = 0
+    for value in values:
+        if cursor < len(wanted) and value == wanted[cursor]:
+            cursor += 1
+    return cursor == len(wanted)
+
+
 def _tool_sequence(case: Case) -> Grade:
     required = _strings(case.expectations.get("required_tool_sequence"))
     called = [_text(event.get("tool")) for event in _events(case, "tool.call")]
 
-    cursor = 0
-    for tool in called:
-        if cursor < len(required) and tool == required[cursor]:
-            cursor += 1
-    if cursor != len(required):
+    if not _in_order(called, required):
         return _grade(
             case,
             "tool.sequence",
-            [f"missing required order {required[cursor:]!r} in called tools {called!r}"],
+            [f"missing required order {required!r} in called tools {called!r}"],
         )
     return _grade(case, "tool.sequence", [])
 
@@ -525,6 +534,28 @@ def _plan_outcome(case: Case) -> Grade:
     return _grade(case, "plan.outcome", problems)
 
 
+def _model_turns(case: Case) -> Grade:
+    """The loop's shape, when a case opts in: a tool request, then a prose answer.
+
+    A one-turn smoke cannot see a model that never selects a tool (#502) or one
+    that echoes the transcript after the observation instead of answering (#499).
+    The turns are a subsequence, so a retried step does not fail the case.
+    """
+    wanted = _strings(case.expectations.get("model_turns"))
+    if not wanted:
+        return _grade(case, "model.turns", [])
+    statuses = [_text(event.get("status")) for event in _events(case, "model.call")]
+
+    problems: list[str] = []
+    if not _in_order(statuses, wanted):
+        problems.append(f"missing model turns {wanted!r} in {statuses!r}")
+    if statuses and statuses[-1] != "answered":
+        problems.append(f"the loop ended on {statuses[-1]!r}, not an answer")
+    if statuses and not case.answer.strip():
+        problems.append("the loop ended with no answer text")
+    return _grade(case, "model.turns", problems)
+
+
 def _recovery(case: Case) -> Grade:
     expected = case.expectations.get("recovery")
     if not isinstance(expected, dict):
@@ -551,6 +582,18 @@ def _outcome(case: Case) -> Grade:
     if actual != expected:
         return _grade(case, "run.outcome", [f"run ended {actual!r}, expected {expected!r}"])
     return _grade(case, "run.outcome", [])
+
+
+def _answer(case: Case) -> Grade:
+    """The answer is prose; the transcript notation is the platform's, not a result.
+
+    A model shown its own tool request as assistant prose imitated the shape and
+    sent `[requested list_problems with {}]` back as the run's answer (#498).
+    """
+    problems: list[str] = []
+    if _TRANSCRIPT_MARKER.search(case.answer):
+        problems.append("the answer repeats the transcript marker '[requested '")
+    return _grade(case, "run.answer", problems)
 
 
 def _adversarial(case: Case) -> Grade:
