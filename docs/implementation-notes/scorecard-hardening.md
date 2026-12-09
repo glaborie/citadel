@@ -12,13 +12,20 @@ Measured on 2026-12-09, commit `cb68e07`: **7.6**.
 |---|---|---|---|
 | SAST | 9 | the CodeQL job was gated on `needs.changes.outputs.python`, so a docs-only merge left master commits unscreened and the check scored a tool that had not run on them | the job now runs on every event |
 | Packaging | -1 | nothing was published | `release.yml` builds the five compose images, pushes them to `ghcr.io/glaborie/citadel-*` on a `v*` tag and signs them by digest |
-| Signed-Releases | -1 | no tags and no releases | the same workflow attaches the wheel, sdist, compose file, image digests and SBOM to the release, each with a `<asset>.sigstore.json` cosign bundle |
+| Signed-Releases | -1 | no tags and no releases | the same workflow attaches the wheel, sdist, compose file, image digests and SBOM to the release, each with a `<asset>.sigstore.json` cosign bundle, plus one `citadel-<version>.intoto.jsonl` SLSA provenance bundle attested by `actions/attest-build-provenance` |
 
 Packaging is scored from a **successful run** of a publishing workflow, and
 Signed-Releases reads the last five releases, so both stay at their old value
-until `v0.4.0` is tagged. A cosign bundle scores 8/10; the last two points need a
-SLSA `*.intoto.jsonl` provenance asset, which the SLSA generator produces around
-a build and is a follow-up, not a gap in the signing.
+until the first tag after the workflow lands. A cosign bundle scores 8/10 and a
+provenance asset scores 10/10: the check looks for any `.intoto.jsonl` asset in
+a release, not a matching filename, and the signature it looks for is the first
+one it finds, which is why the first release reported "1 signed artifact".
+
+The score is the rounded-down average of the last five releases. v0.4.0 was cut
+before provenance existed and scores 8, so v0.4.1 alone moves the check to 9;
+10 arrives when v0.4.0 leaves the five-release window. Re-cutting v0.4.0 was the
+alternative and it means moving a published tag, which is the thing the check
+exists to discourage.
 
 The images are pushed under a version tag only, never `latest`: a tag that moves
 is a tag a consumer cannot pin.
