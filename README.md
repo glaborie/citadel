@@ -1,7 +1,9 @@
 [![Ask DeepWiki](docs/badge.svg)](https://deepwiki.com/glaborie/citadel)
-
+[![CI](https://github.com/glaborie/citadel/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/glaborie/citadel/actions/workflows/ci.yml)
+[![Security](https://github.com/glaborie/citadel/actions/workflows/security.yml/badge.svg?branch=master)](https://github.com/glaborie/citadel/actions/workflows/security.yml)
+[![License](https://img.shields.io/github/license/glaborie/citadel)](LICENSE)
+[![codecov](https://codecov.io/gh/glaborie/citadel/graph/badge.svg?token=WGH3GPX1KG)](https://codecov.io/gh/glaborie/citadel)
 # Citadel
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/glaborie/citadel)
 
 **A zero-trust agentic runtime for homelab DevOps — built as a reference architecture, not a demo toy.**
 
