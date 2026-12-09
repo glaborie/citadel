@@ -1,0 +1,147 @@
+name: Release
+
+# A tag is the only way in: the version in `src/citadel/__init__.py` has to match
+# it, and the workflow fails rather than publishing a release that disagrees with
+# the tree. The GitHub Release it creates is also what OpenSSF Scorecard's
+# Packaging and Signed-Releases checks read, which is why the assets are signed
+# blobs and not just a changelog link.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Publish images and release assets
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write   # create the GitHub Release and attach assets
+      packages: write   # push to ghcr.io
+      id-token: write   # cosign keyless, via the workflow's OIDC identity
+    steps:
+      # The workflow builds repository code and holds a package-write token, so
+      # the runner's reach is pinned the same way ci.yml pins it. Every host named
+      # here is one a step below actually calls: the two base-image registries,
+      # PyPI for the wheel build, and Sigstore for keyless signing.
+      - name: Harden the runner (registries, PyPI, Sigstore)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            *.actions.githubusercontent.com:443
+            api.github.com:443
+            auth.docker.io:443
+            codeload.github.com:443
+            files.pythonhosted.org:443
+            fulcio.sigstore.dev:443
+            ghcr.io:443
+            github.com:443
+            objects.githubusercontent.com:443
+            oauth2.sigstore.dev:443
+            pkg-containers.githubusercontent.com:443
+            production.cloudflare.docker.com:443
+            pypi.org:443
+            raw.githubusercontent.com:443
+            rekor.sigstore.dev:443
+            registry-1.docker.io:443
+            tsa.sigstore.dev:443
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The tag and the package version are two places saying the same thing; a
+      # release where they disagree ships an image tagged 0.4.0 built from code
+      # that reports 0.1.0.
+      - name: Check the tag matches the package version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          packaged=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' src/citadel/__init__.py)
+          if [ "$version" != "$packaged" ]; then
+            echo "::error::tag $TAG does not match __version__ $packaged"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Log in to ghcr.io
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+
+      # The five images compose.yaml builds, pushed under the release tag and
+      # signed by digest so the signature survives a re-tag. `latest` is not
+      # published: a tag that moves is a tag a consumer cannot pin.
+      - name: Build, push and sign the images
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          while IFS=: read -r name file target; do
+            image="ghcr.io/${OWNER}/citadel-${name}"
+            branch=()
+            if [ -n "$target" ]; then branch+=(--target "$target"); fi
+            docker build "${branch[@]}" -f "$file" -t "${image}:${VERSION}" .
+            docker push "${image}:${VERSION}"
+            digest=$(docker inspect --format '{{index .RepoDigests 0}}' "${image}:${VERSION}")
+            cosign sign --yes "$digest"
+            echo "$digest" >> images.txt
+          done <<'IMAGES'
+          app:Dockerfile:app
+          operator:Dockerfile:operator
+          sandbox:Dockerfile:sandbox
+          fetcher:Dockerfile:fetcher
+          reranker:docker/reranker.Dockerfile:
+          IMAGES
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.12"
+          enable-cache: false
+
+      - name: Build the wheel and sdist
+        run: uv build
+
+      # The same SBOM security.yml produces, but written to a file so it can be
+      # signed with the rest of the assets instead of uploaded unsigned.
+      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          format: spdx-json
+          output-file: citadel-sbom.spdx.json
+          artifact-name: citadel-sbom.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      # cosign sign-blob writes `<asset>.sigstore.json`, the name OpenSSF
+      # Scorecard's Signed-Releases check looks for next to an asset.
+      - name: Sign the release assets
+        run: |
+          set -euo pipefail
+          for asset in dist/*.whl dist/*.tar.gz compose.yaml images.txt citadel-sbom.spdx.json; do
+            cosign sign-blob --yes --bundle "${asset}.sigstore.json" "$asset"
+          done
+
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "v${VERSION}" \
+            --title "v${VERSION}" \
+            --generate-notes \
+            dist/*.whl dist/*.tar.gz compose.yaml images.txt citadel-sbom.spdx.json \
+            dist/*.sigstore.json compose.yaml.sigstore.json images.txt.sigstore.json \
+            citadel-sbom.spdx.json.sigstore.json

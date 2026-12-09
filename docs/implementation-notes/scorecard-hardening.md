@@ -11,6 +11,18 @@ Measured on 2026-12-09, commit `cb68e07`: **7.6**.
 | Check | Before | Cause | Change |
 |---|---|---|---|
 | SAST | 9 | the CodeQL job was gated on `needs.changes.outputs.python`, so a docs-only merge left master commits unscreened and the check scored a tool that had not run on them | the job now runs on every event |
+| Packaging | -1 | nothing was published | `release.yml` builds the five compose images, pushes them to `ghcr.io/glaborie/citadel-*` on a `v*` tag and signs them by digest |
+| Signed-Releases | -1 | no tags and no releases | the same workflow attaches the wheel, sdist, compose file, image digests and SBOM to the release, each with a `<asset>.sigstore.json` cosign bundle |
+
+Packaging is scored from a **successful run** of a publishing workflow, and
+Signed-Releases reads the last five releases, so both stay at their old value
+until `v0.4.0` is tagged. A cosign bundle scores 8/10; the last two points need a
+SLSA `*.intoto.jsonl` provenance asset, which the SLSA generator produces around
+a build and is a follow-up, not a gap in the signing.
+
+The images are pushed under a version tag only, never `latest`: a tag that moves
+is a tag a consumer cannot pin.
+
 
 ## Fixed in repository settings, not in the tree
 
@@ -60,12 +72,14 @@ be satisfied.
 
 | Check | Score | Why it is not a code change |
 |---|---|---|
-| Packaging | -1 | nothing is published. A `docker/build-push-action` to GHCR with one green run scores it |
-| Signed-Releases | -1 | no tags and no releases. Needs a release on a tag with a cosign or SLSA attestation asset |
 | Maintained | 0 | the repository is under 90 days old (created 2026-11-23); it clears itself |
 | Code-Review | 0 | 0/15 changesets approved. Self-approval does not count, so this needs a second reviewer |
 | Contributors | 0 | no organisation or company behind it |
 | CII-Best-Practices | 0 | an OpenSSF Best Practices questionnaire, claimed by hand at bestpractices.dev |
+
+Once `v0.4.0` is tagged the published score should sit around 9.0: Packaging and
+Signed-Releases fill in, and Code-Review, Contributors and CII hold the rest.
+
 
 Two settings would raise `Branch-Protection` further and were left alone on
 purpose: `required_approving_review_count: 1` and `required_linear_history`.
