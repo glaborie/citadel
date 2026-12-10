@@ -199,6 +199,37 @@ jobs:
       - name: Audit
         run: uv run --with pip-audit pip-audit -r requirements-audit.txt --strict
 
+  # pip-audit asks "is this dependency set vulnerable"; this asks "did this
+  # pull request make it worse" (#517). The called workflow scans the target
+  # branch and the PR head separately and fails only on the difference, so an
+  # advisory carried by a base-branch change does not block an unrelated bump.
+  # Only a pull request has a base to compare against, so nothing else runs it.
+  #
+  # A reusable workflow cannot be wrapped by harden-runner, and it runs its
+  # scanner from a tag-referenced image: the runner's reach is not ours to bound
+  # here. Same call as the Trivy jobs - this executes no repository code, it
+  # parses one lockfile from two commits and diffs the findings.
+  osv:
+    name: SCA · OSV-Scanner
+    needs: [changes]
+    if: needs.changes.outputs.deps == 'true' && github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      security-events: write   # upload-sarif writes here, and nowhere else
+      actions: read            # the called workflow reads the run status for that upload
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable-pr.yml@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+    with:
+      # A fork's pull request gets a read-only token, so the upload would fail and
+      # fail Security · Gate over a finding nobody there can clear. Scan, skip the
+      # upload, same rule the other SARIF steps follow.
+      upload-sarif: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+      fail-on-vuln: true
+      results-file-name: osv-results.sarif
+      # Bounded to the lockfile this repository actually ships: `-r ./` would
+      # also walk the tree for manifests nobody here maintains.
+      scan-args: |-
+        --lockfile=uv.lock
+
   # ─────────────────────────── Secrets ────────────────────────────
   gitleaks:
     name: Secrets · Gitleaks
@@ -497,7 +528,7 @@ jobs:
   # ─────────────────────────── Gate ──────────────────────────────
   security-check:
     name: Security · Gate
-    needs: [changes, bandit, semgrep, codeql, pip-audit, gitleaks, zizmor, sbom, grype-weekly, trivy-dockerfile, trivy-image]
+    needs: [changes, bandit, semgrep, codeql, pip-audit, osv, gitleaks, zizmor, sbom, grype-weekly, trivy-dockerfile, trivy-image]
     if: always()
     runs-on: ubuntu-24.04
     steps:
