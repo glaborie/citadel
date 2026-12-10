@@ -149,6 +149,17 @@ def test_sarif_uploads_are_skipped_for_fork_pulls() -> None:
         assert guard in step, f"unguarded upload: {step.splitlines()[0]!r}"
 
 
+def test_every_security_job_reaches_the_gate() -> None:
+    """#517: a scanner the gate does not wait on reports to the UI and blocks nothing."""
+    jobs = _jobs(ROOT / ".github" / "workflows" / "security.yml")
+
+    needs = re.search(r"^    needs: \[([^\]]+)\]", jobs["security-check"], re.MULTILINE)
+    assert needs is not None, "the gate no longer declares a needs list"
+    gated = {name.strip() for name in needs.group(1).split(",")}
+    missing = set(jobs) - gated - {"security-check"}
+    assert not missing, f"jobs the gate does not wait on: {sorted(missing)}"
+
+
 def _logical_requirements(text: str) -> list[str]:
     """One entry per requirement: backslash continuations joined, comments dropped.
 

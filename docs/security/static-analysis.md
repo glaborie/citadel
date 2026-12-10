@@ -1,9 +1,9 @@
 # Static analysis: the suppressions, and why each is honest
 
 `.github/workflows/security.yml` runs Bandit, Semgrep (`p/python` + `p/security-audit`,
-with `--error`), CodeQL (`security-extended`), Gitleaks, pip-audit, zizmor and a SBOM/grype
-pair. Findings land in code scanning under one alert per tool, so an exception has to be
-visible there.
+with `--error`), CodeQL (`security-extended`), Gitleaks, pip-audit, an OSV-Scanner
+pull-request diff gate (#517), zizmor and a SBOM/grype pair. Findings land in code
+scanning under one alert per tool, so an exception has to be visible there.
 
 There is exactly one suppression in `src/`:
 
