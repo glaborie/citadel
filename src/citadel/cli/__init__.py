@@ -8,18 +8,19 @@ no credentials on stdout, and a hint attached to every failure.
 from __future__ import annotations
 
 import argparse
-import json
-import sys
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING
+
+from citadel.cli.console import (
+    EXIT_FAILED,
+    EXIT_OK,
+    EXIT_REFUSED,
+    EXIT_UNAVAILABLE,
+    EXIT_USAGE,
+    emit,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-
-EXIT_OK: Final = 0
-EXIT_FAILED: Final = 1
-EXIT_USAGE: Final = 2
-EXIT_REFUSED: Final = 3
-EXIT_UNAVAILABLE: Final = 4
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -52,13 +53,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     return EXIT_USAGE
 
 
-def emit(payload: dict[str, object], *, as_json: bool, text: str) -> None:
-    """The one place a subcommand decides between a person and a pipe."""
-    if as_json:
-        print(json.dumps(payload, indent=2, sort_keys=True))
-    else:
-        print(text, end="" if text.endswith("\n") else "\n")
-    sys.stdout.flush()
-
-
-__all__ = ["EXIT_FAILED", "EXIT_OK", "EXIT_REFUSED", "EXIT_UNAVAILABLE", "EXIT_USAGE", "main"]
+__all__ = [
+    "EXIT_FAILED",
+    "EXIT_OK",
+    "EXIT_REFUSED",
+    "EXIT_UNAVAILABLE",
+    "EXIT_USAGE",
+    "emit",
+    "main",
+]

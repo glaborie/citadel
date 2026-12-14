@@ -14,7 +14,7 @@ import urllib.error
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
 
-from citadel.cli import EXIT_OK, EXIT_UNAVAILABLE, emit
+from citadel.cli.console import EXIT_OK, EXIT_UNAVAILABLE, emit
 from citadel.cli.http import reachable
 from citadel.tools.mcp import McpConfigError, McpUnavailable, from_env
 
