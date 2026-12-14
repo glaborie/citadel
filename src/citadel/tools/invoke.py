@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from citadel.policy.catalog import ToolSpec, load_catalog
-from citadel.tools.allowlist import AllowedCommand, CommandDenied, match
+from citadel.tools.allowlist import AllowedCommand, CommandDenied, load_allowlist, match
 
 # Conservative: ids, names, paths inside a repo. No spaces, no separators.
 _VALUE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:@/-]*$")
@@ -102,8 +102,6 @@ def build_argv(
         tokens.extend(_render(param.name, param, value))
 
     # The catalog must not invent flags; re-check the built argv against the list.
-    from citadel.tools import load_allowlist  # local import keeps cycles out
-
     entry = next((c for c in load_allowlist() if c.id == spec.command), None)
     if entry is None:
         raise CommandDenied(f"command {spec.command!r} is not allowlisted")
