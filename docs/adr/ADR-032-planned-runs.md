@@ -213,8 +213,18 @@ both words. A table can bound the candidates; only a model can decompose.
    in practice is a finding, not a footnote.
 2. **Cost and latency** of plan + gate + synthesis on the local stack, against
    the raised `max_steps` ceiling.
-3. **Temporal determinism** of gathered node activities and child workflows
-   under replay, proven by test before the runner ships.
+3. **Resolved.** Temporal determinism of gathered node activities and child
+   workflows under replay:
+   `tests/test_planned_run.py::test_the_recorded_plan_replays_without_divergence`
+   replays the committed `tests/fixtures/planned_run_history.json` through
+   `temporalio.worker.Replayer`, and
+   `test_the_plan_runs_the_same_commands_in_the_same_order_as_the_recorded_run`
+   pins the scheduled command order, because the replayer tolerates the two
+   concurrent nodes swapping places while it does catch a changed child
+   workflow id. A history recorded and replayed in one process proves nothing —
+   the recording follows whatever the code now schedules — so the fixture is
+   committed; `uv run python scripts/record-plan-history.py` re-records it after
+   an intended change (#477).
 4. **No cache leak across nodes**: each node's cache key names its own pack, and a
    plan/gate/synthesis call never consults the answer cache.
 
