@@ -1,11 +1,12 @@
 # Static analysis: the suppressions, and why each is honest
 
 `.github/workflows/security.yml` runs Bandit, Semgrep (`p/python` + `p/security-audit`,
-with `--error`), CodeQL (`security-extended`), Gitleaks, pip-audit, zizmor and a SBOM/grype
-pair. Findings land in code scanning under one alert per tool, so an exception has to be
-visible there.
+with `--error`), CodeQL (`security-extended`), Gitleaks, pip-audit, an OSV-Scanner
+pull-request diff gate (#517), zizmor and a SBOM/grype pair. Findings land in code
+scanning under one alert per tool, so an exception has to be visible there.
 
-There is exactly one suppression in `src/`:
+Suppressions in `src/` and `scripts/` name the rule they silence and are justified
+here. The first one, in `src/citadel/research/fetch.py`, is:
 
 ```python
 # src/citadel/research/fetch.py
@@ -79,6 +80,59 @@ constant `BASE` (`http://127.0.0.1:5000`) and every path is a literal in the fil
 argument, environment variable or response value reaches the URL, so there is nothing to
 name and nothing to validate. Every connection in the script goes through this one call
 site, which is what keeps that claim checkable by reading four lines instead of the file.
+
+The same rule is suppressed in `scripts/read-eval-samples.py`, `scripts/start-run.py` and
+`src/citadel/cli/http.py` for the same reason: every URL is built from operator
+configuration or a fixed base plus a validated path, never from untrusted input.
+
+## Semgrep Code platform rules (`semgrep ci`) — triaged false positives
+
+`semgrep ci` uses the Semgrep Code platform policy, which carries more Pro rules than
+`security.yml`'s `p/python` + `p/security-audit`. Each of these findings is named inline
+so a new rule matching the same line still appears, and each was checked against the code:
+
+- **SQL in `src/citadel/api/app.py` and `src/citadel/migrate.py`:**
+  `python.fastapi.db.generic-sql-fastapi.generic-sql-fastapi`,
+  `python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query`,
+  `python.lang.security.audit.formatted-sql-query.formatted-sql-query`. Caller values are
+  `%s` bound parameters. The only interpolated SQL is the module constants `RUN_CLAUSES`
+  and `LEDGER` and the result of `order_by()` (`src/citadel/reads.py`), which returns only
+  values from the `RUN_SORTS` and `AUDIT_SORTS` dictionaries and a direction forced to
+  `ASC` or `DESC`. The migrator's `conn.execute(migration.path.read_text())` runs only the
+  repository's checksum-locked migration files.
+- **Command in `src/citadel/tools/runner.py`:**
+  `python.django.security.injection.command.subprocess-injection.subprocess-injection`,
+  `python.fastapi.os.tainted-os-command-stdlib-fastapi.tainted-os-command-stdlib-fastapi`.
+  The call uses `shell=False` with an argv list. `build_argv()` builds the list from the
+  catalog and `allowlist.match()` re-validates the binary prefix, permitted flags,
+  positional count and every token against shell metacharacters, absolute paths and `..`.
+  `_child_env(argv[0])` only decides whether an allowlisted `gh` binary receives
+  `GH_TOKEN`.
+- **HTML in `src/citadel/ui/app.py`:**
+  `python.django.security.injection.raw-html-format.raw-html-format`,
+  `python.flask.security.audit.directly-returned-format-string.directly-returned-format-string`,
+  `python.fastapi.web.tainted-direct-response-fastapi.tainted-direct-response-fastapi`.
+  Every interpolated value goes through `_esc()` (`html.escape(..., quote=True)`) or is an
+  already-escaped cell. The one deliberate raw-HTML path renders prose through
+  `MarkdownIt("commonmark", {"html": False})` with images disabled and markdown-it's own
+  link-scheme validation. Responses also carry `Content-Security-Policy:
+  default-src 'none'`, `X-Frame-Options: DENY` and `nosniff`.
+- **JWT in `src/citadel/ui/app.py`:**
+  `python.jwt.security.audit.jwt-exposed-data.jwt-python-exposed-data`. `_sign()` builds
+  the console session cookie: a signed (not encrypted) HS256 cookie carrying the user's
+  own Keycloak access and refresh tokens. The cookie is `HttpOnly`, `Secure` and
+  `SameSite=Lax`; anyone able to read the payload already holds the session credential.
+  Moving the session to a server-side store would remove this suppression but is not
+  required for v0.1.
+- **Import in `src/citadel/routing.py`, `src/citadel/tools/registration.py`,
+  `src/citadel/tools/allowlist.py`, `src/citadel/policy/catalog.py`,
+  `src/citadel/model_routing.py` and `src/citadel/policy/version.py`:**
+  `python.lang.compatibility.python37.python37-compatibility-importlib2`. The rule warns
+  that `importlib.resources` needs Python 3.7+. The project targets Python 3.12+ and does
+  not support older runtimes.
+
+`tests/test_static_analysis_suppressions.py` asserts that these named suppressions stay
+in place and remain documented here.
 
 ## Why the suppression is also stripped from the SARIF
 

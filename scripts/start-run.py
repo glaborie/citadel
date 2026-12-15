@@ -171,19 +171,24 @@ def user_token(username: str) -> str:
 
 
 def run_body(
-    *, agent: str | None, risk_tier: str, pack: str, alias: str, task: str
+    *, agent: str | None, risk_tier: str, pack: str, alias: str | None, task: str
 ) -> dict[str, Any]:
     """Exactly the fields `RunRequest` accepts; it forbids anything else.
 
     There is no scope field: the tool authorization reads the caller's Keycloak roles, so a
     body cannot widen them (issue #305). No agent means the API routes the task (ADR-031) and
     picks the pack itself, so the two provenance fields travel together or not at all.
+
+    An empty alias is not an omitted one: the orchestrator asks the deployment to route the
+    model only when the field is absent, and `auto/*` is a combo whose member and price change
+    with every call (#338, #494). Omitted, tier routing decides.
     """
     body: dict[str, Any] = {
         "risk_tier": risk_tier,
-        "model_alias": alias,
         "task": task,
     }
+    if alias:
+        body["model_alias"] = alias
     if agent is not None:
         body["agent_id"] = agent
         body["prompt_pack_version"] = pack
@@ -208,6 +213,21 @@ def status_of(token: str, run_id: str) -> str | None:
     return {row["id"]: row["status"] for row in listing.get("runs", [])}.get(run_id)
 
 
+def poll_status(token: str, run_id: str, user: str) -> tuple[str | None, str]:
+    """The run's status and the token that read it, re-minting once if it aged out.
+
+    The access token lives 300 s; a planned run with `--wait --timeout 300` outlives it,
+    so the last poll would raise 401 instead of printing the outcome (#501).
+    """
+    try:
+        return status_of(token, run_id), token
+    except urllib.error.HTTPError as exc:
+        if exc.code != 401:
+            raise
+    fresh = user_token(user)
+    return status_of(fresh, run_id), fresh
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -221,7 +241,11 @@ def main() -> int:
     parser.add_argument(
         "--pack", default="", help="prompt pack version (default: <agent>-1.0.0; --agent only)"
     )
-    parser.add_argument("--alias", default="auto/best-fast", help="model alias")
+    parser.add_argument(
+        "--alias",
+        default=None,
+        help="model alias; omitted, the deployment's tier routing chooses",
+    )
     parser.add_argument("--risk-tier", default="T0", choices=["T0", "T1", "T2"])
     parser.add_argument("--user", default="alice", help="dev user whose identity the run carries")
     parser.add_argument("--token-only", action="store_true", help="print a bearer token and stop")
@@ -255,7 +279,11 @@ def main() -> int:
         outcome: str | None = "created"
         while time.time() < deadline and outcome not in TERMINAL:
             time.sleep(3)
-            outcome = status_of(token, run_id)
+            try:
+                outcome, token = poll_status(token, run_id, args.user)
+            except urllib.error.HTTPError as exc:
+                print(f"run {run_id}: status unknown (poll failed: {exc.code})")
+                return 1
         print(f"run {run_id}: {outcome}")
         return 0 if outcome == "completed" else 1
     return 0

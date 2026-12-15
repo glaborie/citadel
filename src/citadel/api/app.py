@@ -98,7 +98,7 @@ def _is_uuid(value: str) -> bool:
 
 
 def _run_json(row: Any) -> dict[str, Any]:
-    run_id, tenant_id, user_id, agent_id, tier, status, created = row
+    run_id, tenant_id, user_id, agent_id, tier, status, created, planned = row
     return {
         "id": str(run_id),
         "tenant_id": tenant_id,
@@ -107,6 +107,8 @@ def _run_json(row: Any) -> dict[str, Any]:
         "risk_tier": tier,
         "status": status,
         "created_at": created,
+        # A plan marker, so a multi-pack run is visible without opening it.
+        "planned": bool(planned),
     }
 
 
@@ -183,6 +185,7 @@ def _audit_page(conn: Any, view: AuditQuery) -> list[Any]:
     order = order_by(AUDIT_SORTS, view.sort, view.dir, "seq")
     rows: list[Any] = conn.execute(
         # The ORDER BY target is a whitelisted column; the filters are bound.
+        # nosemgrep: python.fastapi.db.generic-sql-fastapi.generic-sql-fastapi
         "SELECT seq, event_type, actor_type, actor_id, payload, created_at"  # nosec B608
         " FROM audit_events"
         " WHERE (%s = '' OR event_type = %s)"
@@ -606,9 +609,7 @@ def create_app(
         try:
             table = load_table()
         except RoutingError as exc:
-            raise HTTPException(
-                status_code=503, detail=f"routing table unusable: {exc}"
-            ) from exc
+            raise HTTPException(status_code=503, detail=f"routing table unusable: {exc}") from exc
         return select_specialists(body.task, table), table.digest
 
     def _select(body: RunRequest) -> tuple[Route, str, str]:
@@ -856,9 +857,14 @@ def create_app(
             params.extend([value, f"%{value}%"])
         order = order_by(RUN_SORTS, query.sort, query.dir, "created")
         with tenant_connection(_dsn(), principal.tenant_id) as conn:
+            # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query  # noqa: E501
             rows = conn.execute(
                 # The ORDER BY target is a whitelisted column; the rest is bound.
-                "SELECT id, tenant_id, user_id, agent_id, risk_tier, status, created_at"  # nosec B608
+                # nosemgrep: python.fastapi.db.generic-sql-fastapi.generic-sql-fastapi
+                "SELECT id, tenant_id, user_id, agent_id, risk_tier, status, created_at,"
+                " EXISTS (SELECT 1 FROM audit_events e WHERE e.tenant_id = runs.tenant_id"
+                " AND e.event_type = 'plan.created'"
+                " AND e.payload->>'run_id' = runs.id::text) AS planned"  # nosec B608
                 " FROM runs WHERE " + RUN_CLAUSES + f" ORDER BY {order} LIMIT %s",
                 (*params, PAGE_LIMIT),
             ).fetchall()

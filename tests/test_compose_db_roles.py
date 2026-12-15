@@ -82,6 +82,24 @@ def test_the_init_script_creates_restricted_roles() -> None:
     assert "ALTER ROLE temporal CREATEDB;" in script
 
 
+def test_the_init_script_rotates_an_existing_role_password() -> None:
+    """A volume outlives a checkout: `CREATE ROLE ... PASSWORD` only wins once.
+
+    `provision-secrets.sh` generates a role password per checkout and keeps it,
+    so a second checkout presents a password the role was never created with.
+    Without an ALTER the server answers "password authentication failed" for the
+    life of the volume, and the rebuild that follows looks like a broken image
+    (#494).
+    """
+    script = INIT.read_text(encoding="utf-8")
+
+    assert "ALTER ROLE %I LOGIN NOBYPASSRLS PASSWORD %L" in script, (
+        "the ALTER is gone; a role keeps whatever password the volume was created with"
+    )
+    for role in ("keycloak", "openfga", "temporal"):
+        assert f"('{role}', :'{role}_pw')" in script, f"{role} is not rotated"
+
+
 def test_the_init_script_reconciles_a_volume_created_before_the_roles() -> None:
     """#392: on an existing volume the roles are absent and the objects belong to POSTGRES_USER.
 

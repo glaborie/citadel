@@ -301,6 +301,33 @@ def test_a_secret_disclosing_command_is_only_wired_with_pinned_arguments() -> No
     assert "--no-interpolate" in load_catalog()["compose_config"].args
 
 
+def test_list_problems_pins_the_filters_that_make_a_sweep_bounded() -> None:
+    """A full `docker ps` is 12 KB against a 2,000-character window (#479).
+
+    Measured on the host: the table form is 12 KB, `{{json .}}` is 102 KB, and
+    these filters bring the four one-shots to 310 bytes. The project label is
+    what keeps other projects' stopped containers out of a triage.
+    """
+    argv, command = build_argv("list_problems", {})
+
+    assert command.id == "docker.ps"
+    assert argv[:3] == ["docker", "ps", "--all"]
+    assert argv.count("--filter") == 5
+    assert "label=com.docker.compose.project=citadel" in argv
+    assert {"status=exited", "status=restarting", "status=dead", "status=created"} <= set(argv)
+    template = argv[argv.index("--format") + 1]
+    assert ".Names" in template and ".State" in template and ".Image" in template
+    assert "json" not in template, "the JSON form carries Labels and host paths for every row"
+    spec = load_catalog()["list_problems"]
+    assert (spec.tier, spec.agent, spec.params) == ("T0", "docker", ())
+
+
+def test_list_problems_takes_no_arguments() -> None:
+    """Pinned means unreachable: the caller cannot widen it back to every container."""
+    with pytest.raises(CommandDenied, match="unexpected arguments"):
+        build_argv("list_problems", {"format": "{{json .Config.Env}}"})
+
+
 def test_inspect_container_pins_a_format_that_cannot_print_the_environment() -> None:
     argv, command = build_argv("inspect_container", {"container": "citadel-checkout-api-1"})
 

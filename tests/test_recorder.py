@@ -178,6 +178,30 @@ def test_a_routing_decision_row_exports_with_its_audit_id() -> None:
     assert not check_events(events, tenant="lab-a")
 
 
+def test_a_plan_row_exports_with_its_audit_id() -> None:
+    """A planned run's node events are trajectory spans, so the recorder keeps them."""
+    plan = (
+        "audit-plan",
+        "plan.created",
+        {
+            "run_id": RUN_ID,
+            "planner_pack": "planner-1.1.0",
+            "prompt_digest": "sha256:prompt",
+            "plan_digest": "sha256:plan",
+            "nodes": [
+                {"id": "diagnose", "agent": "docker", "depends_on": [], "task_sha256": "sha256:t"}
+            ],
+            "candidates": ["docker"],
+        },
+    )
+
+    events = rows_to_events([_rows()[0], plan, *_rows()[1:]])
+
+    created = next(event for event in events if event["type"] == "plan.created")
+    assert created["audit_id"] == "audit-plan"
+    assert not check_events(events, tenant="lab-a")
+
+
 def test_audit_only_events_are_skipped() -> None:
     events = rows_to_events(_rows())
     assert "session.note" not in [event["type"] for event in events]

@@ -1,3 +1,9 @@
+[![Ask DeepWiki](docs/badge.svg)](https://deepwiki.com/glaborie/citadel)
+[![CI](https://github.com/glaborie/citadel/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/glaborie/citadel/actions/workflows/ci.yml)
+[![Security](https://github.com/glaborie/citadel/actions/workflows/security.yml/badge.svg?branch=master)](https://github.com/glaborie/citadel/actions/workflows/security.yml)
+[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/glaborie/citadel/badge)](https://securityscorecards.dev/viewer/?uri=github.com/glaborie/citadel)
+[![License](https://img.shields.io/github/license/glaborie/citadel)](LICENSE)
+[![codecov](https://codecov.io/gh/glaborie/citadel/graph/badge.svg?token=WGH3GPX1KG)](https://codecov.io/gh/glaborie/citadel)
 # Citadel
 
 **A zero-trust agentic runtime for homelab DevOps — built as a reference architecture, not a demo toy.**
@@ -45,7 +51,7 @@ healthy; the other four are one-shot: `postgres-roles`, `postgres-migrate`,
 `openfga-migrate` and `mlflow-bootstrap`. Two more one-shot tools, `ingest` and
 `policy-bootstrap`, sit behind the `tools` profile and `make up` does not start
 them. The offline suite
-collects 1607 tests: 1554 pass and 53 skip as live-network or live-model cases. A
+collects 1699 tests: 1646 pass and 53 skip as live-network or live-model cases. A
 fresh clone installs and runs that suite; the live cases opt in with
 `CITADEL_LIVE_TESTS=1` against the running stack.
 
@@ -79,6 +85,7 @@ comment in `.env.example`.
 | Tool | Tier | Where it runs |
 |---|---|---|
 | `inspect_containers`, `get_service_health` | T0 | sandbox, read-only Docker proxy |
+| `list_problems` | T0 | sandbox, `docker ps` pinned to non-running statuses, so the list fits the model's window |
 | `read_logs` | T0 | sandbox, `docker logs` on the container derived from the service name |
 | `get_pr_status` | T0 | sandbox, `gh` over the egress proxy |
 | `search_repos` | T0 | sandbox, `gh search repos` over the egress proxy |

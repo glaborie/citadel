@@ -32,6 +32,17 @@ def test_the_manifest_carries_the_parameters_policy_will_accept() -> None:
     assert all(isinstance(param["required"], bool) for param in entry["parameters"])
 
 
+def test_every_advertised_tool_carries_the_catalogs_description() -> None:
+    """A tool with no description is one a cheaper model never selects (#502)."""
+    catalog = load_catalog()
+    described = {name for name, spec in catalog.items() if spec.description.strip()}
+    assert described == set(catalog), "every catalog tool needs a reviewed one-line description"
+
+    for agent in {spec.agent for spec in catalog.values()}:
+        for entry in tool_manifest(agent):
+            assert entry["description"] == catalog[entry["name"]].description
+
+
 def test_the_prompt_carries_the_pack_text_and_the_task() -> None:
     pack = load_pack("docker", ROOT)
     prompt = assemble("docker", "why is checkout-api restarting?", pack=pack)

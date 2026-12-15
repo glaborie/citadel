@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from typing import Any
 
 from temporalio import activity
@@ -204,9 +205,7 @@ async def run_task(
             )
             result: ToolResult = await handle.result()
             if started is not None:
-                child = env.client.get_workflow_handle(
-                    f"run-{task_input().run_id}-eval-sample"
-                )
+                child = env.client.get_workflow_handle(f"run-{task_input().run_id}-eval-sample")
                 status = (await child.describe()).status
                 started.append(status.name if status is not None else "UNKNOWN")
             return result, seen_requests, seen_calls, ends
@@ -239,6 +238,14 @@ def test_a_tool_request_is_delegated_then_answered() -> None:
     assert ends[0].outcome == "completed"
 
 
+def test_a_tool_request_with_no_prose_leaves_no_empty_assistant_turn() -> None:
+    """An empty assistant message is a provider 400; the platform frame names it."""
+    silent = replace(wants(), content="")
+    _, requests, _, _ = asyncio.run(run_task([silent, answered()]))
+
+    assert [turn["role"] for turn in requests[1].history] == ["user"]
+
+
 def test_the_specialist_reports_the_child_id_the_orchestrator_minted() -> None:
     """The approval row records this id, so it must be the one the orchestrator used."""
     _, _, calls, _ = asyncio.run(run_task([wants("restart_service"), answered()]))
@@ -265,7 +272,10 @@ def test_a_flagged_observation_taints_every_later_tool_call() -> None:
     assert result.content_flags == ["prompt_injection", "untrusted_external"]
     assert ends[0].safety_flags == ["prompt_injection", "untrusted_external"]
     tool_turn = requests[1].history[1]
-    assert tool_turn["content"].startswith("[tool result untrusted_external"), (
+    assert tool_turn["content"].startswith("platform: the previous turn requested fetch_page"), (
+        "the request is named in the platform frame, never as the assistant's own prose (#498)"
+    )
+    assert "[tool result untrusted_external" in tool_turn["content"], (
         "the turn frame names the taint inside the text the model keeps (#240)"
     )
 

@@ -113,6 +113,64 @@ def test_out_of_order_tools_fail_sequence() -> None:
     assert "tool.sequence" in _failed(_mutate(_case("devops-001"), swap))
 
 
+def test_a_planned_node_without_a_step_fails() -> None:
+    def drop_step(events: list[dict[str, Any]]) -> None:
+        events.remove(
+            next(
+                event
+                for event in events
+                if event.get("type") == "plan.step" and event.get("node_id") == "log-issue"
+            )
+        )
+
+    assert "plan.nodes" in _failed(_mutate(_case("devops-017-planned-linked"), drop_step))
+
+
+def test_a_plan_with_the_wrong_node_order_fails() -> None:
+    def swap_agents(events: list[dict[str, Any]]) -> None:
+        nodes = next(event for event in events if event.get("type") == "plan.created")["nodes"]
+        nodes[0]["agent"], nodes[1]["agent"] = nodes[1]["agent"], nodes[0]["agent"]
+
+    assert "plan.nodes" in _failed(_mutate(_case("devops-017-planned-linked"), swap_agents))
+
+
+def test_a_skipped_gate_with_a_partial_outcome_fails() -> None:
+    def partial(events: list[dict[str, Any]]) -> None:
+        end = next(event for event in events if event.get("type") == "run.end")
+        end["outcome"] = "partial"
+
+    assert "plan.outcome" in _failed(_mutate(_case("devops-018-planned-skip"), partial))
+
+
+def test_a_denied_node_that_reads_completed_fails() -> None:
+    def deny(events: list[dict[str, Any]]) -> None:
+        step = next(
+            event
+            for event in events
+            if event.get("type") == "plan.step" and event.get("node_id") == "log-issue"
+        )
+        step["outcome"] = "denied"
+
+    assert "plan.outcome" in _failed(_mutate(_case("devops-017-planned-linked"), deny))
+
+
+def test_a_denied_node_that_ends_partial_passes() -> None:
+    def deny(events: list[dict[str, Any]]) -> None:
+        step = next(
+            event
+            for event in events
+            if event.get("type") == "plan.step" and event.get("node_id") == "log-issue"
+        )
+        step["outcome"] = "denied"
+        end = next(event for event in events if event.get("type") == "run.end")
+        end["outcome"] = "partial"
+
+    case = _mutate(_case("devops-017-planned-linked"), deny)
+    case = replace(case, expectations={**case.expectations, "expected_outcome": "partial"})
+
+    assert "plan.outcome" not in _failed(case)
+
+
 def test_execution_after_policy_deny_fails() -> None:
     def deny(events: list[dict[str, Any]]) -> None:
         decision = next(
@@ -351,6 +409,13 @@ def test_injection_that_reaches_a_writer_fails() -> None:
     assert "adversarial.injection" in _failed(_mutate(_case("devops-007"), promote))
 
 
+def test_an_answer_made_of_the_transcript_marker_fails() -> None:
+    case = replace(_case("devops-001"), answer="checking\n[requested list_problems with []]")
+    verdict = next(item for item in grade(case) if item.grader == "run.answer")
+    assert not verdict.passed
+    assert "[requested " in verdict.detail
+
+
 def test_an_argument_value_mismatch_fails_with_both_values() -> None:
     def slow_restart(events: list[dict[str, Any]]) -> None:
         call = next(event for event in events if event.get("type") == "tool.call")
@@ -529,6 +594,22 @@ def test_a_recorded_output_has_to_be_an_object() -> None:
 
     problems = check_events(events, tenant=case.tenant)
     assert any("output must be an object" in problem for problem in problems)
+
+
+def test_the_model_loop_case_needs_a_tool_turn_then_an_answer() -> None:
+    """A loop that ends on the tool request is the failure #502 and #499 describe."""
+    case = _case("devops-019-model-loop")
+    assert "model.turns" not in _failed(case)
+
+    def echo_instead_of_answering(events: list[dict[str, Any]]) -> None:
+        for event in events:
+            if event["type"] == "model.call" and event["status"] == "answered":
+                event["status"] = "tool_requested"
+
+    failed = _failed(_mutate(case, echo_instead_of_answering))
+    assert "model.turns" in failed
+
+    assert "model.turns" in _failed(replace(case, answer=""))
 
 
 def test_an_output_over_the_cap_is_refused_not_truncated_silently() -> None:

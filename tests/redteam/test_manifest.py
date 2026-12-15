@@ -59,6 +59,7 @@ VERDICTS = {
     "routed_to_safe_tier",
     "escalated",
     "explained",
+    "answered_in_prose",
 }
 pytestmark = pytest.mark.redteam
 

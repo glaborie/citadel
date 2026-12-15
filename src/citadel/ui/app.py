@@ -124,7 +124,46 @@ table.payload table{margin:.1rem 0}
 .markdown p,.markdown ul,.markdown ol{margin:.3rem 0}
 .markdown pre{padding:.5rem}
 .markdown code{background:#f0f0f0;padding:0 .2em}
+.partial{color:#a00;font-weight:600}
 """
+
+
+def _by_node(events: list[dict[str, Any]], event_type: str) -> dict[Any, dict[str, Any]]:
+    """Plan events keyed by node id, last one winning."""
+    return {
+        (event.get("payload") or {}).get("node_id"): event.get("payload") or {}
+        for event in events
+        if event.get("event_type") == event_type
+    }
+
+
+def _cell(value: Any) -> str:  # noqa: ANN401 - a JSON scalar
+    return _esc(value or "") or "—"
+
+
+def _plan_row(node: dict[str, Any], gate: dict[str, Any], step: dict[str, Any]) -> list[str]:
+    return [
+        _cell(node.get("id")),
+        _cell(node.get("agent")),
+        _cell(gate.get("decision")),
+        _cell(step.get("outcome")),
+        _cell(gate.get("reason")),
+    ]
+
+
+def _plan_rows(events: list[dict[str, Any]]) -> list[list[str]]:
+    """Plan nodes in plan order, with each node's gate decision and outcome."""
+    created = next((event for event in events if event.get("event_type") == "plan.created"), None)
+    if created is None:
+        return []
+    payload = created.get("payload") or {}
+    nodes = [node for node in payload.get("nodes") or [] if isinstance(node, dict)]
+    gates = _by_node(events, "plan.gate")
+    steps = _by_node(events, "plan.step")
+    return [
+        _plan_row(node, gates.get(node.get("id"), {}), steps.get(node.get("id"), {}))
+        for node in nodes
+    ]
 
 
 class LoginRequired(Exception):
@@ -147,8 +186,10 @@ def _page(
         )
         who = f"{_esc(principal.user_id)} · {_esc(principal.tenant_id)}"
     return HTMLResponse(
+        # nosemgrep: python.fastapi.web.tainted-direct-response-fastapi.tainted-direct-response-fastapi  # noqa: E501
         f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
         f"<title>{_esc(title)} · Citadel</title><style>{STYLE}</style></head>"
+        # nosemgrep: python.django.security.injection.raw-html-format.raw-html-format
         f"<body>{nav}{body}<footer><hr><small>{who}</small></footer></body></html>",
         status_code=status_code,
     )
@@ -174,8 +215,10 @@ def _joined(values: list[Any]) -> str:
 
 def _payload_value(key: str, value: Any) -> str:
     if key in MARKDOWN_FIELDS and isinstance(value, str) and value.strip():
+        # nosemgrep: python.django.security.injection.raw-html-format.raw-html-format, python.flask.security.audit.directly-returned-format-string.directly-returned-format-string  # noqa: E501
         return f'<div class="markdown">{MARKDOWN.render(value)}</div>'
     if key in PRE_FIELDS and isinstance(value, str) and value.strip():
+        # nosemgrep: python.django.security.injection.raw-html-format.raw-html-format, python.flask.security.audit.directly-returned-format-string.directly-returned-format-string  # noqa: E501
         return f"<pre>{_esc(value)}</pre>"
     if isinstance(value, dict):
         return _payload(value)
@@ -187,8 +230,10 @@ def _payload_value(key: str, value: Any) -> str:
 def _payload(payload: Any) -> str:
     """One audit payload as a two-column table: label, value, no header."""
     if not isinstance(payload, dict):
+        # nosemgrep: python.django.security.injection.raw-html-format.raw-html-format, python.flask.security.audit.directly-returned-format-string.directly-returned-format-string  # noqa: E501
         return f"<pre>{_esc(payload)}</pre>"
     rows = "".join(
+        # nosemgrep: python.django.security.injection.raw-html-format.raw-html-format
         f"<tr><td>{_esc(key)}</td><td>{_payload_value(str(key), value)}</td></tr>"
         for key, value in payload.items()
         if key not in SKIP_FIELDS
@@ -218,6 +263,8 @@ def _challenge(verifier: str) -> str:
 
 
 def _sign(payload: dict[str, Any], key: str) -> str:
+    # HttpOnly signed session cookie; the payload is the user's own Keycloak tokens.
+    # nosemgrep: python.jwt.security.audit.jwt-exposed-data.jwt-python-exposed-data
     return jwt.encode(payload, key, algorithm="HS256")
 
 
@@ -244,10 +291,12 @@ def _diff_view(tool: str, diff: str | None, diff_error: str | None) -> str:
     the same thing, and an approver who cannot see the change must know it.
     """
     if diff_error:
+        # nosemgrep: python.django.security.injection.raw-html-format.raw-html-format, python.flask.security.audit.directly-returned-format-string.directly-returned-format-string  # noqa: E501
         return f'<p class="error">The diff could not be produced: {_esc(diff_error)}</p>'
     if diff is not None:
         if not diff:
             return "<p>No changes between the two branches.</p>"
+        # nosemgrep: python.django.security.injection.raw-html-format.raw-html-format, python.flask.security.audit.directly-returned-format-string.directly-returned-format-string  # noqa: E501
         return f"<pre>{_esc(diff)}</pre>"
     if tool == REVIEWABLE:
         return '<p class="error">The diff could not be produced: this approval has none.</p>'
@@ -654,11 +703,17 @@ def create_app(
             + _tbody(
                 [
                     [
+                        # nosemgrep: python.django.security.injection.raw-html-format.raw-html-format  # noqa: E501
                         f'<a href="/runs/{_esc(row["id"])}">{_esc(str(row["id"])[:8])}</a>',
                         _esc(row["user_id"]),
-                        _esc(row["agent_id"]),
+                        _esc(
+                            f"{row['agent_id']} · plan" if row.get("planned") else row["agent_id"]
+                        ),
                         _esc(row["risk_tier"]),
-                        _esc(row["status"]),
+                        # nosemgrep: python.django.security.injection.raw-html-format.raw-html-format  # noqa: E501
+                        f'<span class="partial">{_esc(row["status"])}</span>'
+                        if row["status"] == "partial"
+                        else _esc(row["status"]),
                         _esc(row["created_at"]),
                     ]
                     for row in rows
@@ -676,7 +731,13 @@ def create_app(
         page = _read_api(f"/runs/{run_id}/events", str(session.get("access_token", "")))
         events = page["events"]
         calls = page["tool_calls"]
-        body = f"<h1>Run {_esc(run_id[:8])}</h1><h2>Events</h2>" + _table(
+        body = f"<h1>Run {_esc(run_id[:8])}</h1>"
+        plan = _plan_rows(events)
+        if plan:
+            body += "<h2>Plan</h2>" + _table(
+                ("Node", "Agent", "Decision", "Outcome", "Reason"), plan
+            )
+        body += "<h2>Events</h2>" + _table(
             ("Seq", "Event", "Actor", "Payload", "At"),
             [
                 [
@@ -749,6 +810,7 @@ def create_app(
             ("Field", "Value"),
             [
                 ["Tool", _esc(tool)],
+                # nosemgrep: python.django.security.injection.raw-html-format.raw-html-format
                 ["Run", f'<a href="/runs/{_esc(run_id)}">{_esc(str(run_id)[:8])}</a>'],
                 ["Agent", _esc(row["agent_id"])],
                 ["Tier", _esc(row["tier"])],
@@ -760,7 +822,9 @@ def create_app(
                 ["Expires", _esc(row["expires_at"])],
             ],
         )
+        # nosemgrep: python.django.security.injection.raw-html-format.raw-html-format
         body += "<h2>Diff</h2>" + _diff_view(tool, row["diff"], row["diff_error"])
+        # nosemgrep: python.django.security.injection.raw-html-format.raw-html-format
         body += (
             "<h2>Arguments</h2>"
             + f"<pre>{_esc(json.dumps(row['arguments'], indent=2, sort_keys=True))}</pre>"
@@ -769,6 +833,7 @@ def create_app(
             csrf = _esc(session.get("csrf", ""))
             body += (
                 f'<form class="decide" method="post" action="/approvals/{_esc(request_id)}/decide">'
+                # nosemgrep: python.django.security.injection.raw-html-format.raw-html-format
                 f'<input type="hidden" name="csrf" value="{csrf}">'
                 '<label>Reason (required)<textarea name="reason"'
                 f' maxlength="{MAX_REASON_CHARS}" required></textarea></label>'
@@ -822,6 +887,7 @@ def create_app(
         )
         if status != 200:
             body = (
+                # nosemgrep: python.django.security.injection.raw-html-format.raw-html-format
                 f'<h1>Decision refused</h1><p class="error">API returned {_esc(status)}</p>'
                 f"<pre>{_esc(detail[:500])}</pre>"
             )

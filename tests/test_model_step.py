@@ -513,9 +513,9 @@ def test_two_planned_nodes_key_the_cache_by_their_own_pack(
     again = activities.next_step(primary)
 
     assert [(key.agent_id, key.prompt_pack_version) for key in keys] == [
-        ("docker", "docker-1.1.0"),
-        ("github", "github-1.1.0"),
-        ("docker", "docker-1.1.0"),
+        ("docker", load_pack("docker").name),
+        ("github", load_pack("github").name),
+        ("docker", load_pack("docker").name),
     ]
     assert keys[0].partition() != keys[1].partition(), "one node's key is not another's"
     assert again.rule_id == "cache.hit", "a node reuses its own answer"

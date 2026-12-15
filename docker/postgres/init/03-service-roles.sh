@@ -39,6 +39,21 @@ WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'temporal')
 -- connects to the `postgres` maintenance database to do it. CREATEDB allows
 -- that; it is not BYPASSRLS and it grants nothing on another role's tables.
 ALTER ROLE temporal CREATEDB;
+
+-- The volume outlives the checkout. `provision-secrets.sh` generates a role
+-- password per checkout and keeps it, so a second checkout presents a password
+-- the role was never created with; without this the store answers "password
+-- authentication failed" for the life of the volume and the rebuild looks like a
+-- broken image (#494). `postgres-roles` completes before any dependant starts,
+-- so the role follows the mounted file and both checkouts converge on the last
+-- `up`.
+SELECT format('ALTER ROLE %I LOGIN NOBYPASSRLS PASSWORD %L', role_name, pw)
+FROM (VALUES
+    ('keycloak', :'keycloak_pw'),
+    ('openfga', :'openfga_pw'),
+    ('temporal', :'temporal_pw')
+) AS roles(role_name, pw)
+\gexec
 SQL
 
 # Ownership, not a grant: the owner of a database is a member of

@@ -24,7 +24,7 @@ AGENTS = ("docker", "github", "researcher", "docs", "planner")
 # A pack version is bumped by hand when its text changes, so a test that read it from disk
 # would agree with itself. Named here, it fails until the bump is deliberate.
 PACK_VERSIONS = {
-    "docker": "1.1.0",
+    "docker": "1.2.0",
     "github": "1.1.0",
     "researcher": "1.1.0",
     "docs": "1.0.0",

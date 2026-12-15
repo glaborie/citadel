@@ -6,7 +6,7 @@ Every tool is classified before it can be registered. Unclassified tools are den
 
 **Default: allowed without HITL.**
 
-Registered in v0.1: `inspect_containers`, `inspect_container`, `read_logs`, `get_service_health`, `compose_config`, `search_code`, `get_pr_status`, `pr_diff`, `search_repos`. Registered in v0.2: `search_web`, `fetch_page` (Researcher only). Registered in v0.4: `run_code` (Docker agent, sandbox code mode). Design placeholders, not yet registered: `read_file` (allowlisted paths), `search_docs`.
+Registered in v0.1: `inspect_containers`, `inspect_container`, `read_logs`, `get_service_health`, `compose_config`, `search_code`, `get_pr_status`, `pr_diff`, `search_repos`. Registered in v0.2: `search_web`, `fetch_page` (Researcher only). Registered in v0.4: `run_code` (Docker agent, sandbox code mode). Registered for the host sweep (#494): `list_problems` (Docker agent, `docker ps` pinned to non-running statuses). Design placeholders, not yet registered: `read_file` (allowlisted paths), `search_docs`.
 
 Controls: tenant-scoped token, OpenFGA allow, DLP on input and output, source citation for retrieval, cache permitted with full partition key, audit event still emitted, sandbox still applies.
 

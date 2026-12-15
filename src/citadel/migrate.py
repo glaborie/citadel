@@ -96,6 +96,7 @@ def ensure_ledger(conn: psycopg.Connection[Any]) -> None:
 
 
 def applied_checksums(conn: psycopg.Connection[Any]) -> dict[str, str]:
+    # nosemgrep: python.lang.security.audit.formatted-sql-query.formatted-sql-query, python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query  # noqa: E501
     rows = conn.execute(f"SELECT version, checksum FROM {LEDGER}").fetchall()  # nosec B608
     return {str(version): str(checksum) for version, checksum in rows}
 
@@ -107,6 +108,7 @@ def _recorded_checksum(conn: psycopg.Connection[Any], version: str) -> str | Non
     module constant and the version is a bound parameter; naming the check is what
     keeps a real finding on this line visible.
     """
+    # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query  # noqa: E501
     row = conn.execute(
         f"SELECT checksum FROM {LEDGER} WHERE version = %s",  # nosec B608
         (version,),
@@ -120,6 +122,7 @@ def _record(conn: psycopg.Connection[Any], migration: Migration) -> None:
     # server runs every statement in the file, aborting them all on the first
     # error.
     conn.execute(migration.path.read_text(encoding="utf-8"))
+    # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query  # noqa: E501
     conn.execute(
         f"INSERT INTO {LEDGER} (version, checksum) VALUES (%s, %s)",  # nosec B608
         (migration.version, migration.checksum),
