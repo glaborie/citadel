@@ -185,6 +185,7 @@ def _audit_page(conn: Any, view: AuditQuery) -> list[Any]:
     order = order_by(AUDIT_SORTS, view.sort, view.dir, "seq")
     rows: list[Any] = conn.execute(
         # The ORDER BY target is a whitelisted column; the filters are bound.
+        # nosemgrep: python.fastapi.db.generic-sql-fastapi.generic-sql-fastapi
         "SELECT seq, event_type, actor_type, actor_id, payload, created_at"  # nosec B608
         " FROM audit_events"
         " WHERE (%s = '' OR event_type = %s)"
@@ -856,8 +857,10 @@ def create_app(
             params.extend([value, f"%{value}%"])
         order = order_by(RUN_SORTS, query.sort, query.dir, "created")
         with tenant_connection(_dsn(), principal.tenant_id) as conn:
+            # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query  # noqa: E501
             rows = conn.execute(
                 # The ORDER BY target is a whitelisted column; the rest is bound.
+                # nosemgrep: python.fastapi.db.generic-sql-fastapi.generic-sql-fastapi
                 "SELECT id, tenant_id, user_id, agent_id, risk_tier, status, created_at,"
                 " EXISTS (SELECT 1 FROM audit_events e WHERE e.tenant_id = runs.tenant_id"
                 " AND e.event_type = 'plan.created'"

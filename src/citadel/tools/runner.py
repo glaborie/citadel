@@ -91,11 +91,15 @@ def _child_env(binary: str = "") -> dict[str, str]:
 
 def run(argv: list[str]) -> subprocess.CompletedProcess[str]:
     """Executed as an argv list with shell=False. No pipes, no redirection."""
+    # build_argv() and allowlist.match() already validated argv; taint stops there.
+    # nosemgrep: python.django.security.injection.command.subprocess-injection.subprocess-injection
     return subprocess.run(
         argv,
         capture_output=True,
         text=True,
         timeout=COMMAND_TIMEOUT_SECONDS,
+        # argv[0] is the allowlisted binary; only gh receives GH_TOKEN from the file.
+        # nosemgrep: python.fastapi.os.tainted-os-command-stdlib-fastapi.tainted-os-command-stdlib-fastapi  # noqa: E501
         env=_child_env(argv[0] if argv else ""),
         shell=False,
         check=False,
