@@ -11,10 +11,13 @@ import asyncio
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AsyncExitStack
+from pathlib import Path
 from typing import Any
 
 from temporalio import activity
+from temporalio.api.enums.v1 import EventType
 from temporalio.client import WorkflowHistory
+from temporalio.converter import DataConverter
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Replayer, Worker
 
@@ -45,6 +48,8 @@ from citadel.workflows.types import (
 from tests.eval_sample_stub import StubEvalSampleWorkflow
 
 QUEUE = "orchestrator"
+# Recorded by scripts/record-plan-history.py; replayed by the tests at the bottom.
+FIXTURE = Path(__file__).parent / "fixtures" / "planned_run_history.json"
 TASK = "look at what is wrong with container checkout-api, then log an issue in github if needed"
 ISSUE = "https://github.com/acme/infra/issues/12"
 PLAN: list[dict[str, Any]] = [
@@ -536,14 +541,65 @@ def test_a_gate_reads_every_dependency_answer() -> None:
     }
 
 
+def _frozen_history() -> WorkflowHistory:
+    return WorkflowHistory.from_json("planned-run-replay", FIXTURE.read_text(encoding="utf-8"))
+
+
+def _commands(history: WorkflowHistory) -> list[str]:
+    """Every command the workflow scheduled, in the order its history recorded it."""
+    commands: list[str] = []
+    for event in history.events:
+        if event.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED:
+            commands.append(event.activity_task_scheduled_event_attributes.activity_type.name)
+        elif event.event_type == EventType.EVENT_TYPE_START_CHILD_WORKFLOW_EXECUTION_INITIATED:
+            commands.append(
+                event.start_child_workflow_execution_initiated_event_attributes.workflow_id
+            )
+    return commands
+
+
+def _answer(history: WorkflowHistory) -> str:
+    """The answer the recorded run ended with, read back from its completion event."""
+    completed = next(
+        event
+        for event in history.events
+        if event.event_type == EventType.EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED
+    )
+    result = DataConverter.default.payload_converter.from_payloads(
+        completed.workflow_execution_completed_event_attributes.result.payloads
+    )
+    return str(result[0]["output"]["answer"])
+
+
 def test_the_recorded_plan_replays_without_divergence() -> None:
-    _, script = asyncio.run(run(nodes=INDEPENDENT))
-    assert script.history is not None
+    """A frozen history, replayed by today's workflow (ADR-032 verification item 3).
+
+    Replaying a history this process just recorded proves nothing: the recording
+    follows whatever the code now schedules. The fixture is committed for that reason,
+    and `Replayer` refuses a schedule that diverges from it.
+    """
+    history = _frozen_history()
 
     replayed = asyncio.run(
-        Replayer(workflows=[RunWorkflow]).replay_workflow(
-            script.history, raise_on_replay_failure=False
-        )
+        Replayer(workflows=[RunWorkflow]).replay_workflow(history, raise_on_replay_failure=False)
     )
 
     assert replayed.replay_failure is None, replayed.replay_failure
+    # The fixture is the successful two-node run, not a partial one re-recorded in place.
+    assert (
+        _answer(history)
+        == "checkout-api is OOMKilled. Filed https://github.com/acme/infra/issues/12"
+    )
+
+
+def test_the_plan_runs_the_same_commands_in_the_same_order_as_the_recorded_run() -> None:
+    """Order is pinned here as well as in the replay.
+
+    `Replayer` catches a changed child workflow id but tolerates the two concurrent
+    nodes swapping places, which is exactly the change an unthinking edit to the gather
+    makes.
+    """
+    _, script = asyncio.run(run(nodes=INDEPENDENT))
+    assert script.history is not None
+
+    assert _commands(script.history) == _commands(_frozen_history())

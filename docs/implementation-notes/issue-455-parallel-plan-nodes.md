@@ -107,12 +107,17 @@ tool call its pack requires. Neither changes the orchestration finding.
 
 ## Determinism
 
-`test_the_recorded_plan_replays_without_divergence` fetches the real workflow
-history from the time-skipping test environment and replays it with Temporal's
-`Replayer`. It asserts `replay_failure is None`, so the concurrent gather
-regenerates the same commands and the same event order. `asyncio.gather` is the
-deterministic choice; the sandbox rejects `asyncio.wait`, `as_completed` and
-`TaskGroup` for exactly this reason.
+`test_the_recorded_plan_replays_without_divergence` replays the committed
+`tests/fixtures/planned_run_history.json` with Temporal's `Replayer` and asserts
+`replay_failure is None`. The first version of the test recorded the history in
+the same process that replayed it, which proves nothing: the recording follows
+whatever the code now schedules, so a reordered gather still passes. The fixture
+is committed for that reason (#477), and
+`test_the_plan_runs_the_same_commands_in_the_same_order_as_the_recorded_run`
+pins the command order — the replayer tolerates the two concurrent nodes
+swapping places, though it does catch a changed child workflow id. `asyncio.gather`
+is the deterministic choice; the sandbox rejects `asyncio.wait`, `as_completed`
+and `TaskGroup` for exactly this reason.
 
 ## Offline tests
 
