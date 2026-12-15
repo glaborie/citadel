@@ -33,6 +33,9 @@ import threading
 import time
 from dataclasses import dataclass
 from functools import lru_cache
+
+# Python 3.12+ target; the python37 compatibility rule does not apply.
+# nosemgrep: python.lang.compatibility.python37.python37-compatibility-importlib2
 from importlib import resources
 from pathlib import Path
 from typing import Any, Final

@@ -11,6 +11,9 @@ import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+
+# Python 3.12+ target; the python37 compatibility rule does not apply.
+# nosemgrep: python.lang.compatibility.python37.python37-compatibility-importlib2
 from importlib import resources
 from typing import Any
 

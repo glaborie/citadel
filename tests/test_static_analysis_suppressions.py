@@ -25,8 +25,50 @@ from citadel.research import fetch
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = sorted([*(ROOT / "src").rglob("*.py"), *(ROOT / "scripts").rglob("*.py")])
 DYNAMIC_URL = "python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected"
+IMPORTLIB = "python.lang.compatibility.python37.python37-compatibility-importlib2"
 READER = ROOT / "scripts" / "read-eval-samples.py"
 RULE = "python.lang.security.audit.httpsconnection-detected.httpsconnection-detected"
+
+# Suppressions for the Semgrep Code platform rules triaged as false positives (#521).
+# Each entry is (number of `# nosemgrep:` comment lines in the file, rule ids).
+PLATFORM_SUPPRESSIONS: dict[str, tuple[int, set[str]]] = {
+    "src/citadel/api/app.py": (
+        3,
+        {
+            "python.fastapi.db.generic-sql-fastapi.generic-sql-fastapi",
+            "python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query",
+        },
+    ),
+    "src/citadel/migrate.py": (
+        3,
+        {
+            "python.lang.security.audit.formatted-sql-query.formatted-sql-query",
+            "python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query",
+        },
+    ),
+    "src/citadel/tools/runner.py": (
+        2,
+        {
+            "python.django.security.injection.command.subprocess-injection.subprocess-injection",
+            "python.fastapi.os.tainted-os-command-stdlib-fastapi.tainted-os-command-stdlib-fastapi",
+        },
+    ),
+    "src/citadel/ui/app.py": (
+        16,
+        {
+            "python.django.security.injection.raw-html-format.raw-html-format",
+            "python.flask.security.audit.directly-returned-format-string.directly-returned-format-string",
+            "python.fastapi.web.tainted-direct-response-fastapi.tainted-direct-response-fastapi",
+            "python.jwt.security.audit.jwt-exposed-data.jwt-python-exposed-data",
+        },
+    ),
+    "src/citadel/routing.py": (1, {IMPORTLIB}),
+    "src/citadel/tools/registration.py": (1, {IMPORTLIB}),
+    "src/citadel/tools/allowlist.py": (1, {IMPORTLIB}),
+    "src/citadel/policy/catalog.py": (1, {IMPORTLIB}),
+    "src/citadel/model_routing.py": (1, {IMPORTLIB}),
+    "src/citadel/policy/version.py": (1, {IMPORTLIB}),
+}
 
 
 class _Dialled(Exception):
@@ -42,6 +84,23 @@ def test_every_suppression_names_the_rule_it_suppresses() -> None:
         if re.search(r"#\s*nosemgrep\s*$", line)
     ]
     assert not bare, f"name the rule id in the suppression: {bare}"
+
+
+def test_the_platform_suppressions_are_named_counted_and_documented() -> None:
+    """Every triaged platform suppression stays named, counted and justified."""
+    guide = (ROOT / "docs" / "security" / "static-analysis.md").read_text(encoding="utf-8")
+    for relative, (expected_count, expected_rules) in PLATFORM_SUPPRESSIONS.items():
+        path = ROOT / relative
+        comments = [
+            {rule.strip() for rule in match.group(1).split(",")}
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if (match := re.search(r"#\s*nosemgrep:\s*(.+?)(?:\s+#\s*noqa:.*)?$", line))
+        ]
+        assert len(comments) == expected_count, relative
+        assert set().union(*comments) == expected_rules, relative
+        assert relative in guide, f"document the suppressions in {relative}"
+        for rule in expected_rules:
+            assert rule in guide, f"document {rule} in static-analysis.md"
 
 
 def test_the_fetcher_suppresses_exactly_one_rule() -> None:
