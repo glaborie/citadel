@@ -26,6 +26,19 @@ from tests.conftest import AUDIENCE, ISSUER, AnalyzerResponse, StaticKeys, user_
 from tests.redteam.support import REQUEST_ID, FakeDB
 
 ARGS = {"service": "checkout-api"}
+SECOND_REQUEST = "22222222-2222-2222-2222-222222222222"
+
+
+def _add_second_row(db: FakeDB) -> None:
+    """A second pending call, so a test can make two real decisions."""
+    db.pending[SECOND_REQUEST] = (
+        "run-1",
+        "restart_service",
+        [],
+        "run-run-1-1-restart_service",
+        "pending",
+        240.0,
+    )
 
 
 def _payload(**overrides: Any) -> dict[str, Any]:
@@ -47,7 +60,7 @@ def env(
     monkeypatch: pytest.MonkeyPatch,
     rsa_key: rsa.RSAPrivateKey,
     analyzer: dict[str, list[dict[str, Any]]],
-) -> tuple[TestClient, list[dict[str, Any]], str]:
+) -> tuple[TestClient, list[dict[str, Any]], str, FakeDB]:
     db = FakeDB()
     events: list[dict[str, Any]] = []
 
@@ -69,7 +82,7 @@ def env(
             private_key=Ed25519PrivateKey.generate(),
         )
     )
-    return client, events, user_token(rsa_key, roles=["approver"], sub="carol")
+    return client, events, user_token(rsa_key, roles=["approver"], sub="carol"), db
 
 
 async def _no_signal(_app: Any, _workflow_id: str, _decision: Any) -> None:
@@ -86,13 +99,14 @@ def _decide(client: TestClient, token: str, **overrides: Any) -> Any:
 
 
 def test_the_allowance_is_spent_then_refused_with_retry_after(
-    env: tuple[TestClient, list[dict[str, Any]], str],
+    env: tuple[TestClient, list[dict[str, Any]], str, FakeDB],
 ) -> None:
-    client, events, token = env
+    client, events, token, db = env
+    _add_second_row(db)
     with mock.patch("citadel.api.app.signal_decision", new=_no_signal):
         assert _decide(client, token).status_code == 200
-        assert _decide(client, token).status_code == 200
-        refused = _decide(client, token)
+        assert _decide(client, token, request_id=SECOND_REQUEST).status_code == 200
+        refused = _decide(client, token, request_id="33333333-3333-3333-3333-333333333333")
 
     assert refused.status_code == 429
     assert int(refused.headers["Retry-After"]) >= 1
@@ -105,23 +119,24 @@ def test_the_allowance_is_spent_then_refused_with_retry_after(
 
 
 def test_an_unauthenticated_decision_does_not_consume_a_budget(
-    env: tuple[TestClient, list[dict[str, Any]], str],
+    env: tuple[TestClient, list[dict[str, Any]], str, FakeDB],
 ) -> None:
     """Otherwise anyone could drain an approver's allowance without a token."""
-    client, _events, token = env
+    client, _events, token, db = env
+    _add_second_row(db)
     for _ in range(3):
         assert client.post("/approvals", json=_payload()).status_code == 401
 
     with mock.patch("citadel.api.app.signal_decision", new=_no_signal):
         assert _decide(client, token).status_code == 200
-        assert _decide(client, token).status_code == 200
+        assert _decide(client, token, request_id=SECOND_REQUEST).status_code == 200
 
 
 def test_an_oversize_reason_is_refused_before_dlp_or_the_ledger(
     monkeypatch: pytest.MonkeyPatch,
-    env: tuple[TestClient, list[dict[str, Any]], str],
+    env: tuple[TestClient, list[dict[str, Any]], str, FakeDB],
 ) -> None:
-    client, events, token = env
+    client, events, token, _db = env
     seen: list[str] = []
 
     def counting(request: Any, timeout: Any = None) -> AnalyzerResponse:
@@ -139,9 +154,9 @@ def test_an_oversize_reason_is_refused_before_dlp_or_the_ledger(
 
 def test_oversize_arguments_are_refused_before_dlp_or_the_ledger(
     monkeypatch: pytest.MonkeyPatch,
-    env: tuple[TestClient, list[dict[str, Any]], str],
+    env: tuple[TestClient, list[dict[str, Any]], str, FakeDB],
 ) -> None:
-    client, events, token = env
+    client, events, token, _db = env
     seen: list[str] = []
 
     def counting(request: Any, timeout: Any = None) -> AnalyzerResponse:

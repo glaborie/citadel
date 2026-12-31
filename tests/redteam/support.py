@@ -102,6 +102,50 @@ class FakeConn:
         if statement.startswith("SELECT run_id, tool, content_flags, workflow_id, status"):
             return Cursor(self._db.pending.get(str(params[0])))
 
+        if statement.startswith("SELECT status, EXTRACT(EPOCH FROM (expires_at - now()))"):
+            pending = self._db.pending.get(str(params[0]))
+            return Cursor((pending[4], pending[5]) if pending is not None else None)
+
+        if statement.startswith("UPDATE approval_requests SET status = 'deciding'"):
+            rid = str(params[0])
+            pending = self._db.pending.get(rid)
+            if pending is None or pending[4] != "pending" or float(pending[5]) <= 0:
+                return Cursor(None)
+            self._db.pending[rid] = (*pending[:4], "deciding", pending[5])
+            return Cursor((pending[3], pending[5]))
+
+        if statement.startswith("UPDATE approval_requests SET status = %s, decided_at = now()"):
+            state, workflow_id = params
+            for rid, pending in self._db.pending.items():
+                if pending[3] == workflow_id and pending[4] == "pending":
+                    self._db.pending[rid] = (*pending[:4], str(state), pending[5])
+            self._db.approvals.append(params)
+            return Cursor(None)
+
+        if statement.startswith("UPDATE approval_requests SET status = %s WHERE id"):
+            state, rid = params
+            pending = self._db.pending.get(str(rid))
+            if pending is not None and pending[4] == "deciding":
+                self._db.pending[str(rid)] = (*pending[:4], str(state), pending[5])
+            self._db.approvals.append(params)
+            return Cursor(None)
+
+        if statement.startswith("UPDATE approval_requests SET status = %s"):
+            state, _approver, _reason, rid = params
+            pending = self._db.pending.get(str(rid))
+            if pending is not None and pending[4] in {"pending", "deciding"}:
+                self._db.pending[str(rid)] = (*pending[:4], str(state), pending[5])
+            self._db.approvals.append(params)
+            return Cursor(None)
+
+        if statement.startswith("UPDATE approval_requests SET status = 'expired'"):
+            rid = str(params[0])
+            pending = self._db.pending.get(rid)
+            if pending is not None and pending[4] in {"pending", "deciding"}:
+                self._db.pending[rid] = (*pending[:4], "expired", pending[5])
+            self._db.approvals.append(params)
+            return Cursor(None)
+
         if statement.startswith("UPDATE approval_requests"):
             self._db.approvals.append(params)
             return Cursor(None)
