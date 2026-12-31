@@ -26,7 +26,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from citadel import __version__, dlp, metrics, telemetry, tool_outputs
-from citadel.approval_requests import claim_request, close_request, set_request_status
+from citadel.approval_requests import (
+    claim_request,
+    close_request,
+    existing_decision,
+    set_request_status,
+)
 from citadel.audit import AuditLedger
 from citadel.contracts import (
     APPROVE_SIGNAL,
@@ -1217,6 +1222,48 @@ def create_app(
             raise HTTPException(status_code=409, detail=f"approval is already {fresh_state}")
         workflow_id, remaining = claimed
 
+        recorded = existing_decision(
+            dsn=_dsn(),
+            tenant_id=approver.tenant_id,
+            run_id=body.run_id,
+            request_id=str(body.request_id),
+        )
+        if recorded is not None:
+            recorded_ref, kept = recorded
+            requested = "approved" if body.approved else "denied"
+            matches = (
+                str(kept.get("decision")) == requested
+                and str(kept.get("approver")) == decided_by
+                and str(kept.get("run_id")) == body.run_id
+                and str(kept.get("tool")) == body.tool
+                and str(kept.get("agent_id")) == run_agent
+                and str(kept.get("args_hash")) == arguments_hash(body.arguments)
+                and str(kept.get("reason_sha256"))
+                == hashlib.sha256(body.reason.encode()).hexdigest()
+                and kept.get("on_behalf_of") == approver.on_behalf_of
+            )
+            if not matches:
+                set_request_status(
+                    dsn=_dsn(),
+                    tenant_id=approver.tenant_id,
+                    status="pending",
+                    request_id=str(body.request_id),
+                )
+                raise HTTPException(
+                    status_code=409,
+                    detail="approval already has another decision recorded",
+                )
+            return (
+                workflow_id,
+                ApprovalDecision(
+                    approved=body.approved,
+                    approver=str(kept.get("approver", decided_by)),
+                    reason=str(kept.get("reason", reason)),
+                    approval_ref=recorded_ref if body.approved else None,
+                ),
+                recorded_ref,
+            )
+
         redactions = sum(
             1 for finding in reason_report["findings"] if finding["action"] == "redact"
         )
@@ -1242,6 +1289,7 @@ def create_app(
 
         payload: dict[str, Any] = {
             "run_id": body.run_id,
+            "request_id": str(body.request_id),
             "tool": body.tool,
             "agent_id": run_agent,
             "approver": decided_by,
