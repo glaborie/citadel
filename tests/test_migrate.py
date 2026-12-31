@@ -149,6 +149,13 @@ def test_the_real_directory_is_accepted_by_an_empty_and_a_full_ledger() -> None:
     assert plan({m.version: m.checksum for m in migrations}, migrations) == []
 
 
+def test_the_audit_ledger_indexes_run_lookups() -> None:
+    """Run timelines and the planned flag probe by tenant and payload run_id (#532)."""
+    sql = "\n".join(path.read_text(encoding="utf-8") for path in sorted(MIGRATIONS.glob("*.sql")))
+
+    assert "ON audit_events (tenant_id, (payload->>'run_id'), seq)" in sql
+
+
 def test_apply_pending_runs_a_destructive_file_exactly_once(tmp_path: Path) -> None:
     """The point of the ledger: `DROP COLUMN` is fine, because it runs once."""
     write(tmp_path, "0001_drop.sql", "ALTER TABLE runs DROP COLUMN IF EXISTS user_id;")
