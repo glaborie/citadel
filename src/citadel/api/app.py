@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from citadel import __version__, dlp, metrics, telemetry, tool_outputs
-from citadel.approval_requests import close_request
+from citadel.approval_requests import claim_request, close_request, set_request_status
 from citadel.audit import AuditLedger
 from citadel.contracts import (
     APPROVE_SIGNAL,
@@ -560,10 +560,14 @@ def create_app(
     def _checker() -> RelationChecker:
         if checker is not None:
             return checker
-        return build_checker(
-            os.environ.get("OPENFGA_API_URL", "http://openfga:8080"),
-            os.environ.get("OPENFGA_STORE_NAME", "citadel"),
-        )
+        cached: RelationChecker | None = getattr(app.state, "checker", None)
+        if cached is None:
+            cached = build_checker(
+                os.environ.get("OPENFGA_API_URL", "http://openfga:8080"),
+                os.environ.get("OPENFGA_STORE_NAME", "citadel"),
+            )
+            app.state.checker = cached
+        return cached
 
     def _dsn() -> str:
         return dsn if dsn is not None else secret("CITADEL_DB_DSN")
@@ -571,7 +575,11 @@ def create_app(
     def _key() -> Ed25519PrivateKey:
         if private_key is not None:
             return private_key
-        return private_key_from_env(secret("CITADEL_RUN_TOKEN_PRIVATE_KEY"))
+        cached: Ed25519PrivateKey | None = getattr(app.state, "run_token_key", None)
+        if cached is None:
+            cached = private_key_from_env(secret("CITADEL_RUN_TOKEN_PRIVATE_KEY"))
+            app.state.run_token_key = cached
+        return cached
 
     def _pack(agent: str) -> SkillPack:
         try:
@@ -1002,6 +1010,13 @@ def create_app(
             logging.getLogger(__name__).warning(
                 "workflow %s did not accept the approval decision: %s", workflow_id, exc
             )
+            await run_in_threadpool(
+                set_request_status,
+                dsn=_dsn(),
+                tenant_id=approver.tenant_id,
+                status="pending",
+                request_id=str(body.request_id),
+            )
             raise HTTPException(
                 status_code=502,
                 detail=f"workflow {workflow_id} did not accept the decision",
@@ -1172,6 +1187,35 @@ def create_app(
             raise HTTPException(
                 status_code=exc.status, detail={"reason": exc.reason, "dlp": [exc.report]}
             ) from exc
+
+        # Claim the row only now, after the slow detector calls: the first
+        # decision moves it to `deciding`, a concurrent click or an expiry while
+        # the detector ran finds no pending row and cannot double-signal.
+        claimed = claim_request(
+            dsn=_dsn(), tenant_id=approver.tenant_id, request_id=str(body.request_id)
+        )
+        if claimed is None:
+            with tenant_connection(_dsn(), approver.tenant_id) as conn:
+                fresh = conn.execute(
+                    "SELECT status, EXTRACT(EPOCH FROM (expires_at - now()))"
+                    " FROM approval_requests WHERE id = %s::uuid",
+                    (str(body.request_id),),
+                ).fetchone()
+            if fresh is None:
+                raise HTTPException(status_code=404, detail="approval not found in this tenant")
+            fresh_state, fresh_remaining = str(fresh[0]), float(fresh[1] or 0)
+            if fresh_state == "pending" and fresh_remaining < 1:
+                with tenant_connection(_dsn(), approver.tenant_id) as conn:
+                    conn.execute(
+                        "UPDATE approval_requests SET status = 'expired', decided_at = now()"
+                        " WHERE id = %s::uuid AND status = 'pending'",
+                        (str(body.request_id),),
+                    )
+                raise HTTPException(status_code=409, detail="approval expired")
+            if fresh_state == "deciding":
+                raise HTTPException(status_code=409, detail="approval is already being decided")
+            raise HTTPException(status_code=409, detail=f"approval is already {fresh_state}")
+        workflow_id, remaining = claimed
 
         redactions = sum(
             1 for finding in reason_report["findings"] if finding["action"] == "redact"

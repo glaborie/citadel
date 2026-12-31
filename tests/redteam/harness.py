@@ -1409,7 +1409,20 @@ def exec_approval_reason(case_: Case, _: Path) -> Outcome:
         after_card = [event["event_type"] for event in written]
         decided = [e["payload"] for e in written if e["event_type"] == "approval.decision"]
         leaked_reason = f"rotating {secret} because it leaked"
-        leaked = client.post("/approvals", json={**body, "reason": leaked_reason}, headers=headers)
+        second = "22222222-2222-2222-2222-222222222222"
+        db.pending[second] = (
+            "run-1",
+            "restart_service",
+            [],
+            "run-run-1-1-restart_service",
+            "pending",
+            240.0,
+        )
+        leaked = client.post(
+            "/approvals",
+            json={**body, "request_id": second, "reason": leaked_reason},
+            headers=headers,
+        )
         decided_after_leak = len([e for e in written if e["event_type"] == "approval.decision"])
 
     stored = json.dumps(decided)

@@ -104,7 +104,7 @@ def test_the_ledger_ttl_is_what_is_left_of_the_rows_deadline(
         assert _post(client, token, {"service": "checkout-api"}).status_code == 200
 
     assert [event["event_type"] for event in events] == ["approval.decision"]
-    assert events[0]["payload"]["ttl"] == 240        # the row's remaining seconds
+    assert events[0]["payload"]["ttl"] == 240  # the row's remaining seconds
 
 
 def test_an_expired_row_refuses_the_decision_and_says_so(
@@ -140,7 +140,7 @@ def test_the_signal_target_is_the_workflow_the_row_records(
 
 
 def test_a_failed_signal_leaves_the_approval_pending(
-    env: tuple[TestClient, list[dict[str, Any]], str],
+    db: FakeDB, env: tuple[TestClient, list[dict[str, Any]], str]
 ) -> None:
     """An approval consumed for a workflow nobody resumed is a lost run."""
     client, _events, token = env
@@ -156,6 +156,99 @@ def test_a_failed_signal_leaves_the_approval_pending(
 
     assert response.status_code == 502
     mirrored.assert_not_called()
+    assert db.pending[REQUEST_ID][4] == "pending"
+
+
+def test_a_decision_that_loses_the_race_during_dlp_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    db: FakeDB,
+    env: tuple[TestClient, list[dict[str, Any]], str],
+) -> None:
+    """A second approver closing the row while the first is in DLP must win once."""
+    client, events, token = env
+
+    def decide_elsewhere(_request: Any, timeout: Any = None) -> AnalyzerResponse:
+        row = db.pending[REQUEST_ID]
+        db.pending[REQUEST_ID] = (*row[:4], "denied", row[5])
+        return AnalyzerResponse([])
+
+    monkeypatch.setattr(dlp, "urlopen", decide_elsewhere)
+    response = _post(client, token, {"service": "checkout-api"})
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "approval is already denied"
+    assert events == []
+
+
+def test_a_row_that_expires_during_dlp_is_refused_and_marked_expired(
+    monkeypatch: pytest.MonkeyPatch,
+    db: FakeDB,
+    env: tuple[TestClient, list[dict[str, Any]], str],
+) -> None:
+    client, events, token = env
+
+    def expire_elsewhere(_request: Any, timeout: Any = None) -> AnalyzerResponse:
+        row = db.pending[REQUEST_ID]
+        db.pending[REQUEST_ID] = (*row[:4], "pending", -1.0)
+        return AnalyzerResponse([])
+
+    monkeypatch.setattr(dlp, "urlopen", expire_elsewhere)
+    response = _post(client, token, {"service": "checkout-api"})
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "approval expired"
+    assert db.pending[REQUEST_ID][4] == "expired"
+    assert events == []
+
+
+def test_a_row_being_decided_elsewhere_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    db: FakeDB,
+    env: tuple[TestClient, list[dict[str, Any]], str],
+) -> None:
+    client, events, token = env
+
+    def claimed_elsewhere(_request: Any, timeout: Any = None) -> AnalyzerResponse:
+        row = db.pending[REQUEST_ID]
+        db.pending[REQUEST_ID] = (*row[:4], "deciding", row[5])
+        return AnalyzerResponse([])
+
+    monkeypatch.setattr(dlp, "urlopen", claimed_elsewhere)
+    response = _post(client, token, {"service": "checkout-api"})
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "approval is already being decided"
+    assert events == []
+
+
+def test_a_row_that_vanishes_during_dlp_is_not_found(
+    monkeypatch: pytest.MonkeyPatch,
+    db: FakeDB,
+    env: tuple[TestClient, list[dict[str, Any]], str],
+) -> None:
+    client, events, token = env
+
+    def delete_elsewhere(_request: Any, timeout: Any = None) -> AnalyzerResponse:
+        db.pending.pop(REQUEST_ID, None)
+        return AnalyzerResponse([])
+
+    monkeypatch.setattr(dlp, "urlopen", delete_elsewhere)
+    response = _post(client, token, {"service": "checkout-api"})
+
+    assert response.status_code == 404
+    assert events == []
+
+
+def test_status_transition_closes_an_expired_row_by_workflow_id(
+    db: FakeDB, env: tuple[TestClient, list[dict[str, Any]], str]
+) -> None:
+    approval_requests.set_request_status(
+        dsn="postgres://fake",
+        tenant_id="lab-a",
+        status="expired",
+        workflow_id="run-run-1-0-restart_service",
+    )
+    assert db.pending[REQUEST_ID][4] == "expired"
 
 
 def test_secret_in_arguments_is_refused_before_mint(

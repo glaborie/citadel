@@ -56,19 +56,30 @@ def record_request(*, dsn: str, call: ToolCall, tier: str, rule_id: str) -> None
         conn.execute(_INSERT_REQUEST, _request_row(call, tier, rule_id))
 
 
-def expire_request(*, dsn: str, tenant_id: str, workflow_id: str) -> None:
-    """Mark the parked child's row expired when its TTL timer fires.
-
-    Addressed by `workflow_id`, like the review, so the activity can only close
-    the row of the child that waited. A row already decided is left alone: the
-    decision won the race and must keep its own status.
-    """
+def _transition(dsn: str, tenant_id: str, sql: str, params: tuple[Any, ...]) -> None:
     with tenant_connection(dsn, tenant_id) as conn:
-        conn.execute(
-            "UPDATE approval_requests SET status = 'expired', decided_at = now()"
+        conn.execute(sql, params)
+
+
+def set_request_status(
+    *, dsn: str, tenant_id: str, status: str, workflow_id: str = "", request_id: str = ""
+) -> None:
+    """TTL timer closes by workflow_id; a released claim reopens by request_id."""
+    if workflow_id:
+        _transition(
+            dsn,
+            tenant_id,
+            "UPDATE approval_requests SET status = %s, decided_at = now()"
             " WHERE workflow_id = %s AND status = 'pending'",
-            (workflow_id,),
+            (status, workflow_id),
         )
+        return
+    _transition(
+        dsn,
+        tenant_id,
+        "UPDATE approval_requests SET status = %s WHERE id = %s::uuid AND status = 'deciding'",
+        (status, request_id),
+    )
 
 
 def attach_review(
@@ -91,6 +102,25 @@ def attach_review(
         )
 
 
+def claim_request(*, dsn: str, tenant_id: str, request_id: str) -> tuple[str, float] | None:
+    """Take one pending, unexpired row for a decision, atomically.
+
+    The first caller moves the row to `deciding`; a concurrent decision finds no
+    pending row and refuses instead of signalling the same parked child twice.
+    Returns `(workflow_id, seconds_of_ttl_left)` or None.
+    """
+    with tenant_connection(dsn, tenant_id) as conn:
+        row = conn.execute(
+            "UPDATE approval_requests SET status = 'deciding'"
+            " WHERE id = %s::uuid AND status = 'pending' AND expires_at > now()"
+            " RETURNING workflow_id, EXTRACT(EPOCH FROM (expires_at - now()))",
+            (request_id,),
+        ).fetchone()
+    if row is None:
+        return None
+    return str(row[0]), float(row[1])
+
+
 def close_request(
     *,
     dsn: str,
@@ -110,7 +140,7 @@ def close_request(
         closed = conn.execute(
             "UPDATE approval_requests"
             " SET status = %s, decided_by = %s, reason = %s, decided_at = now()"
-            " WHERE id = %s::uuid AND status = 'pending'"
+            " WHERE id = %s::uuid AND status IN ('pending', 'deciding')"
             " RETURNING EXTRACT(EPOCH FROM (now() - created_at))",
             ("approved" if approved else "denied", approver, reason, request_id),
         ).fetchone()

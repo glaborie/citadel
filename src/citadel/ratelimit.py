@@ -34,6 +34,7 @@ from typing import Final
 DEFAULT_RUNS_PER_MINUTE: Final = 30
 DEFAULT_APPROVALS_PER_MINUTE: Final = 30
 SECONDS_PER_MINUTE: Final = 60.0
+DEFAULT_BUCKET_IDLE_SECONDS: Final = 300.0
 
 
 def _per_minute(variable: str, default: int) -> int:
@@ -70,14 +71,32 @@ class _Bucket:
 class RunBudget:
     """A token bucket per principal. One token is one request."""
 
-    def __init__(self, per_minute: int, *, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        per_minute: int,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        idle_seconds: float = DEFAULT_BUCKET_IDLE_SECONDS,
+    ) -> None:
         if per_minute < 1:
             raise ValueError("a run budget needs at least one run per minute")
+        if idle_seconds <= 0:
+            raise ValueError("idle_seconds must be positive")
         self._rate = per_minute / SECONDS_PER_MINUTE
         self._capacity = float(per_minute)
         self._clock = clock
+        self._idle_seconds = idle_seconds
+        self._last_prune = clock()
         self._buckets: dict[tuple[str, str], _Bucket] = {}
         self._lock = threading.Lock()
+
+    def _prune_idle(self, now: float) -> None:
+        """Drop buckets idle past the eviction window."""
+        cutoff = now - self._idle_seconds
+        stale = [key for key, bucket in self._buckets.items() if bucket.updated <= cutoff]
+        for key in stale:
+            del self._buckets[key]
+        self._last_prune = now
 
     def take(self, tenant_id: str, user_id: str) -> float | None:
         """Charge one run.
@@ -88,6 +107,8 @@ class RunBudget:
         key = (tenant_id, user_id)
         with self._lock:
             now = self._clock()
+            if now - self._last_prune >= self._idle_seconds:
+                self._prune_idle(now)
             bucket = self._buckets.get(key)
             if bucket is None:
                 bucket = _Bucket(tokens=self._capacity, updated=now)
