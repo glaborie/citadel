@@ -640,7 +640,7 @@ def create_app(
         try:
             principal = _verifier().verify(token)
         except IdentityError as exc:
-            logging.getLogger(__name__).warning("token verification failed at callback: %s", exc)
+            logging.getLogger(__name__).warning("identity verification failed at callback: %s", exc)
             raise HTTPException(status_code=401, detail="token rejected") from exc
         now = int(time.time())
         session = {
