@@ -160,9 +160,6 @@ def execute(
     except IdentityError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
 
-    if _already_used(_dsn(), ctx.tenant_id, claims.ref):
-        raise HTTPException(status_code=409, detail="approval already used")
-
     # Checked before anything runs: a credential in an argument must never
     # reach a command, and rewriting an argument would run something other than
     # what the human approved. The gate also runs before `build_argv`, because
@@ -188,6 +185,10 @@ def execute(
             argv, command = build_argv(request.tool, request.arguments, body_path=body_path)
             if command.tier not in WRITABLE_TIERS:
                 raise HTTPException(status_code=403, detail=f"{command.id} is not a T1 command")
+            # Claim the single-use reference only once every pre-execution check
+            # has passed: a refused gate or argument must not burn the approval.
+            if _already_used(_dsn(), ctx.tenant_id, claims.ref):
+                raise HTTPException(status_code=409, detail="approval already used")
             completed = executor.run(argv)
     except CommandDenied as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
