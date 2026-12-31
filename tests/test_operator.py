@@ -305,6 +305,25 @@ def test_used_approval_is_refused(client: TestClient, monkeypatch: pytest.Monkey
     assert client.post("/execute", json=body("open_remediation_pr", PR_ARGS)).status_code == 409
 
 
+def test_a_refused_input_does_not_consume_the_approval(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A DLP block before execution must leave the single-use approval unused."""
+    claimed: list[str] = []
+
+    def claim(*args: Any) -> bool:
+        claimed.append(args[-1])
+        return False
+
+    monkeypatch.setattr(operator_module, "_already_used", claim)
+    arguments = {**PR_ARGS, "body": "leaked ghp_" + "a" * 36}
+    response = client.post("/execute", json=body("open_remediation_pr", arguments))
+
+    assert response.status_code == 403
+    assert claimed == [], "the approval reference must not be spent on a refused call"
+    assert "argv" not in client.captured
+
+
 def test_read_only_tool_cannot_be_written_through_the_operator(client: TestClient) -> None:
     """Red team: a T0 tool smuggled in as a 'write'."""
     assert client.post("/execute", json=body("inspect_containers", {})).status_code == 403

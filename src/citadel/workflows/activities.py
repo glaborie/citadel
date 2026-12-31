@@ -20,7 +20,7 @@ from urllib.request import Request
 from temporalio import activity
 
 from citadel import dlp, metrics, tool_outputs
-from citadel.approval_requests import attach_review, expire_request, record_request
+from citadel.approval_requests import attach_review, record_request, set_request_status
 from citadel.audit import AuditLedger
 from citadel.db import tenant_connection
 from citadel.hashing import arguments_hash
@@ -397,7 +397,12 @@ class ToolActivities:
         The workflow is the enforcer, so the row's status follows from it rather
         than from a console page anyone may or may not open (#245).
         """
-        expire_request(dsn=self._dsn, tenant_id=call.tenant_id, workflow_id=call.workflow_id)
+        set_request_status(
+            dsn=self._dsn,
+            tenant_id=call.tenant_id,
+            status="expired",
+            workflow_id=call.workflow_id,
+        )
 
     @activity.defn
     def execute_tool(self, call: ToolCall) -> ToolResult:
