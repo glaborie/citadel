@@ -136,7 +136,7 @@ class FakeConn:
             if pending is not None and pending[4] in {"pending", "deciding"}:
                 self._db.pending[str(rid)] = (*pending[:4], str(state), pending[5])
             self._db.approvals.append(params)
-            return Cursor(None)
+            return Cursor((1.0,))
 
         if statement.startswith("UPDATE approval_requests SET status = 'expired'"):
             rid = str(params[0])
