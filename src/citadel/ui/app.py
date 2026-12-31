@@ -32,6 +32,7 @@ import hashlib
 import hmac
 import html
 import json
+import logging
 import os
 import secrets
 import time
@@ -639,7 +640,8 @@ def create_app(
         try:
             principal = _verifier().verify(token)
         except IdentityError as exc:
-            raise HTTPException(status_code=401, detail=f"token rejected: {exc}") from exc
+            logging.getLogger(__name__).warning("token verification failed at callback: %s", exc)
+            raise HTTPException(status_code=401, detail="token rejected") from exc
         now = int(time.time())
         session = {
             "access_token": token,
