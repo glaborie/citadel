@@ -85,3 +85,25 @@ def test_the_budget_refills_over_time() -> None:
 
     now[0] += 61.0
     assert budget.take("lab-a", "user-alice") is None, "a bucket that refilled is a bucket again"
+
+
+def test_idle_buckets_are_evicted_without_affecting_active_ones() -> None:
+    now = [0.0]
+    budget = RunBudget(2, clock=lambda: now[0], idle_seconds=300.0)
+
+    assert budget.take("lab-a", "user-stale") is None
+
+    now[0] = 200.0
+    assert budget.take("lab-a", "user-active") is None
+    assert budget.take("lab-a", "user-active") is None
+    # Exhausted active user is still rate-limited.
+    assert budget.take("lab-a", "user-active") is not None
+
+    now[0] = 301.0
+    assert budget.take("lab-a", "user-new") is None
+
+    # Stale bucket (idle 301s >= 300s) is evicted; active (idle 101s) and new remain.
+    assert ("lab-a", "user-stale") not in budget._buckets
+    assert ("lab-a", "user-active") in budget._buckets
+    assert ("lab-a", "user-new") in budget._buckets
+    assert len(budget._buckets) == 2

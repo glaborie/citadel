@@ -113,6 +113,48 @@ def _body() -> dict[str, Any]:
     }
 
 
+def test_the_policy_checker_and_signing_key_are_built_once(
+    monkeypatch: pytest.MonkeyPatch, rsa_key: rsa.RSAPrivateKey
+) -> None:
+    """A per-request OpenFGA list_stores and key parse put both on every write (#529)."""
+    checker_calls: list[tuple[str, str]] = []
+    key_calls: list[str] = []
+
+    def fake_checker(url: str, name: str) -> FakeChecker:
+        checker_calls.append((url, name))
+        return FakeChecker()
+
+    def fake_key(value: str) -> Ed25519PrivateKey:
+        key_calls.append(value)
+        return Ed25519PrivateKey.generate()
+
+    monkeypatch.setattr(api_app, "build_checker", fake_checker)
+    monkeypatch.setattr(api_app, "private_key_from_env", fake_key)
+    monkeypatch.setattr(api_app, "secret", lambda _name: "unused")
+    monkeypatch.setattr(api_app, "AuditLedger", lambda _dsn: FakeLedger())
+    monkeypatch.setattr(api_app, "tenant_connection", lambda _dsn, _tenant: _noop_conn())
+    verifier = KeycloakVerifier(ISSUER, AUDIENCE, StaticKeys(rsa_key.public_key()))
+    http = TestClient(create_app(verifier=verifier, dsn="unused"))
+    token = user_token(rsa_key, tenant="lab-a")
+
+    async def fake_start(_app: FastAPI, _item: RunInput) -> None:
+        return None
+
+    monkeypatch.setattr(api_app, "start_run", fake_start)
+    body = _body() | {"task": "which containers are running?"}
+    for _ in range(2):
+        response = http.post("/runs", json=body, headers={"Authorization": f"Bearer {token}"})
+        assert response.status_code == 201, response.text
+
+    assert len(checker_calls) == 1
+    assert len(key_calls) == 1
+
+
+@contextmanager
+def _noop_conn() -> Iterator[Any]:
+    yield SimpleNamespace(execute=lambda *_args, **_kwargs: None)
+
+
 def test_run_start_records_pinned_provenance(
     client: tuple[TestClient, FakeLedger], rsa_key: rsa.RSAPrivateKey
 ) -> None:

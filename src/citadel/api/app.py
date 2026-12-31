@@ -560,10 +560,14 @@ def create_app(
     def _checker() -> RelationChecker:
         if checker is not None:
             return checker
-        return build_checker(
-            os.environ.get("OPENFGA_API_URL", "http://openfga:8080"),
-            os.environ.get("OPENFGA_STORE_NAME", "citadel"),
-        )
+        cached: RelationChecker | None = getattr(app.state, "checker", None)
+        if cached is None:
+            cached = build_checker(
+                os.environ.get("OPENFGA_API_URL", "http://openfga:8080"),
+                os.environ.get("OPENFGA_STORE_NAME", "citadel"),
+            )
+            app.state.checker = cached
+        return cached
 
     def _dsn() -> str:
         return dsn if dsn is not None else secret("CITADEL_DB_DSN")
@@ -571,7 +575,11 @@ def create_app(
     def _key() -> Ed25519PrivateKey:
         if private_key is not None:
             return private_key
-        return private_key_from_env(secret("CITADEL_RUN_TOKEN_PRIVATE_KEY"))
+        cached: Ed25519PrivateKey | None = getattr(app.state, "run_token_key", None)
+        if cached is None:
+            cached = private_key_from_env(secret("CITADEL_RUN_TOKEN_PRIVATE_KEY"))
+            app.state.run_token_key = cached
+        return cached
 
     def _pack(agent: str) -> SkillPack:
         try:
