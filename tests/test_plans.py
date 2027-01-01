@@ -99,11 +99,31 @@ def test_an_agent_outside_the_candidates_is_refused() -> None:
 
 
 def test_a_forward_dependency_is_refused() -> None:
-    with pytest.raises(PlanError, match="not an earlier node"):
+    with pytest.raises(PlanError, match="not an earlier node") as caught:
         parse_plan(
             reply(node("file", "github", depends_on=["diagnose"]), node("diagnose", "docker")),
             candidates=CANDIDATES,
         )
+    assert caught.value.code == "plan.depends_on_forward"
+
+
+@pytest.mark.parametrize(
+    ("text", "code"),
+    [
+        ("not json", "plan.not_json"),
+        ('{"nodes": []}', "plan.empty"),
+        (json.dumps({"nodes": [node(agent="researcher")]}), "plan.agent_not_candidate"),
+        (
+            json.dumps({"nodes": [node("file", "github", depends_on=["missing"])]}),
+            "plan.depends_on_unknown",
+        ),
+        (json.dumps({"nodes": [{"id": "x"}]}), "plan.node_fields"),
+    ],
+)
+def test_plan_errors_carry_a_bounded_reason_code(text: str, code: str) -> None:
+    with pytest.raises(PlanError) as caught:
+        parse_plan(text, candidates=CANDIDATES)
+    assert caught.value.code == code
 
 
 def test_a_repeated_dependency_is_refused() -> None:

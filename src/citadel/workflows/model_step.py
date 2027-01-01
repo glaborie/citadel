@@ -728,7 +728,7 @@ class ModelActivities:
                 step,
                 _PlanRefusal(
                     status="rejected",
-                    rule_id="plan.invalid",
+                    rule_id=error.code,
                     detail=str(error),
                     prompt=created.prompt,
                     reply=reply,
