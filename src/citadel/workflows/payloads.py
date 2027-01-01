@@ -219,5 +219,14 @@ def tool_turn(result: Mapping[str, Any], requested: str = "") -> dict[str, Any]:
     """
     note = _request_note(requested)
     frame = _result_frame(result.get("content_flags"))
-    detail = str(result.get("detail", ""))[: TOOL_TURN_CHARS - len(note) - len(frame)]
+    text = str(result.get("detail", ""))
+    budget = TOOL_TURN_CHARS - len(note) - len(frame)
+    if len(text) <= budget:
+        detail = text
+    else:
+        marker = f"\n[tool result truncated: showing {len(text)} of {len(text)} characters]"
+        keep = max(0, budget - len(marker))
+        detail = (
+            text[:keep] + f"\n[tool result truncated: showing {keep} of {len(text)} characters]"
+        )
     return {"role": "user", "content": f"{note}{frame}{detail}"}

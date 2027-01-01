@@ -88,6 +88,7 @@ def client(
         return Done(stdout=str(captured["stdout"]), stderr=str(captured["stderr"]))
 
     monkeypatch.setattr(runner, "run", fake_run)
+    monkeypatch.setattr(runner, "_docker_logs", fake_run)
     test_client = TestClient(runner.app, headers={"Authorization": f"Bearer {tokens('docker')}"})
     test_client.captured = captured
     return test_client
@@ -206,7 +207,8 @@ def test_execute_runs_the_built_argv(client: TestClient) -> None:
     assert response.status_code == 200
     payload = response.json()
     assert payload["allowlist_id"] == "docker.ps"
-    assert client.captured["argv"] == ["docker", "ps"]
+    assert client.captured["argv"][:2] == ["docker", "ps"]
+    assert "--format" in client.captured["argv"]
 
 
 def test_unknown_tool_is_refused(client: TestClient) -> None:
@@ -595,3 +597,28 @@ def test_code_mode_output_is_redacted_by_dlp(
 
     assert payload["stdout"] == "<EMAIL_ADDRESS>\n"
     assert any(report["surface"] == "output" for report in payload["dlp"])
+
+
+def test_docker_logs_reads_by_name_not_the_resolved_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The CLI turns a name into an id, which the proxy refuses (#479)."""
+    paths: list[str] = []
+
+    def fake_get(path: str) -> bytes:
+        paths.append(path)
+        if path.endswith("/json"):
+            return b'{"Config": {"Tty": false}}'
+        return b"\x01\x00\x00\x00\x00\x00\x00\x02ok\x02\x00\x00\x00\x00\x00\x00\x03err"
+
+    monkeypatch.setattr(runner, "_docker_get", fake_get)
+    result = runner._docker_logs(["docker", "logs", "citadel-checkout-api-1", "--tail", "50"])
+
+    assert result.returncode == 0
+    assert result.stdout == "ok"
+    assert result.stderr == "err"
+    assert paths == [
+        "/containers/citadel-checkout-api-1/json",
+        "/containers/citadel-checkout-api-1/logs?stdout=1&stderr=1&tail=50",
+    ]
+    assert all("/containers/citadel-checkout-api-1/" in path for path in paths)

@@ -452,3 +452,15 @@ def test_a_gateway_outage_fails_the_run() -> None:
 
     assert (result.status, result.rule_id) == ("failed", "model.unavailable")
     assert ends[0].outcome == "failed"
+
+
+def test_a_truncated_tool_turn_names_the_omitted_tail() -> None:
+    """A list cut at the 2,000-character window must not read as complete (#479)."""
+    from citadel.workflows.payloads import TOOL_TURN_CHARS, tool_turn
+
+    turn = tool_turn({"detail": "x" * 5_000}, "inspect_containers")
+
+    assert len(turn["content"]) <= TOOL_TURN_CHARS
+    assert turn["content"].startswith("platform: the previous turn requested inspect_containers")
+    assert "tool result truncated: showing" in turn["content"]
+    assert "of 5000 characters" in turn["content"]
