@@ -57,6 +57,9 @@ from citadel.reads import AuditQuery, RunQuery
 
 COOKIE = "citadel_console"
 LOGIN_COOKIE = "citadel_login"
+# The API decision runs two DLP gates (30 s each) and a Temporal signal; a
+# shorter console timeout shows a 500 while the decision can still be recorded.
+DECISION_TIMEOUT_SECONDS: Final = 70
 # The session cookie carries a Keycloak refresh token, so the hardened form is
 # the default: `Secure` plus the `__Host-` prefix, which a browser accepts only
 # with Secure, Path=/ and no Domain. The prefix follows the same flag rather than
@@ -544,10 +547,17 @@ def create_app(
             method="POST",
         )
         try:
-            with open_url(request, timeout=10) as response:
+            with open_url(request, timeout=DECISION_TIMEOUT_SECONDS) as response:
                 return response.status, response.read().decode()
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read().decode()
+        except (urllib.error.URLError, OSError):
+            # The request may have reached the API and been recorded before the
+            # connection failed or timed out; say so instead of claiming a refusal.
+            return 504, (
+                "the API did not answer in time; the decision may have been recorded."
+                " Reload the approvals list before retrying."
+            )
 
     def _api_url(path: str) -> str:
         """The configured API origin plus a path: a caller can change the path, never
@@ -886,12 +896,13 @@ def create_app(
             },
         )
         if status != 200:
+            heading = "Decision outcome unknown" if status == 504 else "Decision refused"
             body = (
                 # nosemgrep: python.django.security.injection.raw-html-format.raw-html-format
-                f'<h1>Decision refused</h1><p class="error">API returned {_esc(status)}</p>'
+                f'<h1>{heading}</h1><p class="error">API returned {_esc(status)}</p>'
                 f"<pre>{_esc(detail[:500])}</pre>"
             )
-            return _page("Decision refused", body, principal, status_code=502)
+            return _page(heading, body, principal, status_code=502)
         return RedirectResponse("/approvals", status_code=303)
 
     @app.get("/audit")

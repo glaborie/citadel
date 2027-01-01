@@ -49,6 +49,7 @@ class FakeDB:
         # id -> (run_id, tool, content_flags, workflow_id, status, seconds left on
         # the row's deadline). The API reads the taint (ADR-028), the parked child
         # and the expiry from here, never the body (#245).
+        self.audit_events: list[tuple[str, dict[str, Any]]] = []
         self.pending: dict[str, tuple[Any, ...]] = {
             REQUEST_ID: (
                 "run-1",
@@ -101,6 +102,16 @@ class FakeConn:
 
         if statement.startswith("SELECT run_id, tool, content_flags, workflow_id, status"):
             return Cursor(self._db.pending.get(str(params[0])))
+
+        if statement.startswith("SELECT id, payload FROM audit_events"):
+            run_id, request_id = params
+            for audit_id, payload in reversed(self._db.audit_events):
+                if (
+                    payload.get("run_id") == run_id
+                    and payload.get("request_id") == request_id
+                ):
+                    return Cursor((audit_id, payload))
+            return Cursor(None)
 
         if statement.startswith("SELECT status, EXTRACT(EPOCH FROM (expires_at - now()))"):
             pending = self._db.pending.get(str(params[0]))
