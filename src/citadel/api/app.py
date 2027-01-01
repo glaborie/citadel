@@ -167,13 +167,19 @@ APPROVAL_FIELDS: Final = (
 )
 
 # The run list's filter clauses, one per field of `RunQuery.filters()`.
+def _like(value: str) -> str:
+    """One bound ILIKE pattern with the caller's wildcard characters literal."""
+    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 RUN_CLAUSES: Final = " AND ".join(
     (
-        "(%s = '' OR id::text ILIKE %s)",
-        "(%s = '' OR user_id ILIKE %s)",
-        "(%s = '' OR agent_id ILIKE %s)",
-        "(%s = '' OR risk_tier ILIKE %s)",
-        "(%s = '' OR status ILIKE %s)",
+        "(%s = '' OR id::text ILIKE %s ESCAPE '\\')",
+        "(%s = '' OR user_id ILIKE %s ESCAPE '\\')",
+        "(%s = '' OR agent_id ILIKE %s ESCAPE '\\')",
+        "(%s = '' OR risk_tier ILIKE %s ESCAPE '\\')",
+        "(%s = '' OR status ILIKE %s ESCAPE '\\')",
     )
 )
 
@@ -194,16 +200,16 @@ def _audit_page(conn: Any, view: AuditQuery) -> list[Any]:
         "SELECT seq, event_type, actor_type, actor_id, payload, created_at"  # nosec B608
         " FROM audit_events"
         " WHERE (%s = '' OR event_type = %s)"
-        " AND (%s = '' OR actor_id ILIKE %s)"
-        " AND (%s = '' OR payload::text ILIKE %s)"
+        " AND (%s = '' OR actor_id ILIKE %s ESCAPE '\\')"
+        " AND (%s = '' OR payload::text ILIKE %s ESCAPE '\\')"
         f" ORDER BY {order} LIMIT %s",
         (
             view.event_type,
             view.event_type,
             view.actor,
-            f"%{view.actor}%",
+            _like(view.actor),
             view.q,
-            f"%{view.q}%",
+            _like(view.q),
             PAGE_LIMIT,
         ),
     ).fetchall()
@@ -867,7 +873,7 @@ def create_app(
         """The run list the console renders: filters, one whitelisted sort, one page."""
         params: list[Any] = []
         for value in query.filters().values():
-            params.extend([value, f"%{value}%"])
+            params.extend([value, _like(value)])
         order = order_by(RUN_SORTS, query.sort, query.dir, "created")
         with tenant_connection(_dsn(), principal.tenant_id) as conn:
             # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query  # noqa: E501
