@@ -169,7 +169,8 @@ def _repair_message(rule_id: str, tools: Sequence[Mapping[str, Any]]) -> str:
     for tool in tools:
         if not isinstance(tool, Mapping):
             continue
-        function = tool.get("function") if isinstance(tool.get("function"), Mapping) else tool
+        nested = tool.get("function")
+        function: Mapping[str, Any] = nested if isinstance(nested, Mapping) else tool
         name = str(function.get("name", ""))
         description = str(function.get("description", ""))
         if name:
