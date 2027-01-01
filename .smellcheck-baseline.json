@@ -2927,6 +2927,27 @@
       "pattern": "SC504",
       "line": 1,
       "name": "Split God Module"
+    },
+    {
+      "fingerprint": "80772891487d",
+      "file": "src/citadel/plans.py",
+      "pattern": "SC306",
+      "line": 33,
+      "name": "Remove Lazy Class"
+    },
+    {
+      "fingerprint": "4b0da8659b3a",
+      "file": "src/citadel/tools/runner.py",
+      "pattern": "SC403",
+      "line": 133,
+      "name": "Replace Loop with Pipeline"
+    },
+    {
+      "fingerprint": "8e250dbb5026",
+      "file": "src/citadel/tools/runner.py",
+      "pattern": "SC407",
+      "line": 155,
+      "name": "Add Default Else Branch"
     }
   ]
 }
