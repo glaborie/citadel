@@ -24,6 +24,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from citadel import dlp
 from citadel.env import secret
 from citadel.model import OmniRouteClient
 from citadel.plans import PlanError, parse_plan
@@ -62,6 +63,17 @@ def measure(client: OmniRouteClient, task: str, candidates: list[str]) -> dict[s
     started = time.monotonic()
     try:
         reply = client.complete(messages=messages, tools=prompt.tools)
+    except dlp.DlpBlocked:
+        return {
+            "status": "rejected",
+            "reason": "dlp.blocked",
+            "detail": "the prompt was refused at the input DLP surface",
+            "prompt_digest": digest(messages),
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "cost_usd": None,
+            "latency_ms": int((time.monotonic() - started) * 1000),
+        }
     except Exception as exc:  # noqa: BLE001 - one unavailable prompt is a result, not a crash
         return {
             "status": "rejected",
