@@ -114,32 +114,29 @@ def _node_agent(value: Any, *, node_id: str, candidates: frozenset[str]) -> str:
     return value
 
 
+def _dependency(value: Any, *, node_id: str, index: int, positions: Mapping[str, int]) -> str:
+    if not isinstance(value, str):
+        code = "plan.depends_on_invalid"
+    elif value not in positions:
+        code = "plan.depends_on_unknown"
+    elif positions[value] >= index:
+        code = "plan.depends_on_forward"
+    else:
+        return value
+    raise PlanError(f"node {node_id} depends on {value!r}, which is not an earlier node", code=code)
+
+
 def _node_dependencies(
     value: Any, *, node_id: str, index: int, positions: Mapping[str, int]
 ) -> tuple[str, ...]:
     if not isinstance(value, list):
         raise PlanError(f"node {node_id} depends_on is not a list", code="plan.depends_on_not_list")
-    for dependency in value:
-        # Earlier only: a forward reference would need an order the plan does
-        # not state, and the runner executes in order.
-        if not isinstance(dependency, str):
-            raise PlanError(
-                f"node {node_id} depends on {dependency!r}, which is not an earlier node",
-                code="plan.depends_on_invalid",
-            )
-        if dependency not in positions:
-            raise PlanError(
-                f"node {node_id} depends on {dependency!r}, which is not an earlier node",
-                code="plan.depends_on_unknown",
-            )
-        if positions[dependency] >= index:
-            raise PlanError(
-                f"node {node_id} depends on {dependency!r}, which is not an earlier node",
-                code="plan.depends_on_forward",
-            )
-    if len(set(value)) != len(value):
+    checked = [
+        _dependency(item, node_id=node_id, index=index, positions=positions) for item in value
+    ]
+    if len(set(checked)) != len(checked):
         raise PlanError(f"node {node_id} repeats a dependency", code="plan.depends_on_repeat")
-    return tuple(value)
+    return tuple(checked)
 
 
 def _node(
@@ -190,24 +187,32 @@ def _entries(raw: Any) -> list[Any]:
     return entries
 
 
-def parse_plan(reply: str, *, candidates: frozenset[str]) -> Plan:
-    """The JSON reply as a plan, or PlanError. Nothing is accepted partially."""
-    if not candidates:
-        raise PlanError("no candidate specialists were supplied", code="plan.no_candidates")
+def _load_reply(reply: str) -> Any:
     try:
-        raw = json.loads(reply)
+        return json.loads(reply)
     except json.JSONDecodeError as exc:
         raise PlanError(
             "the reply is not JSON; nothing before or after the object is accepted",
             code="plan.not_json",
         ) from exc
-    entries = _entries(raw)
+
+
+def _unique_ids(entries: list[Any]) -> list[str]:
     ids = [
         _node_id(entry, index) if isinstance(entry, Mapping) else ""
         for index, entry in enumerate(entries)
     ]
     if len(set(ids)) != len(ids):
         raise PlanError("a node id repeats an earlier node", code="plan.node_id_duplicate")
+    return ids
+
+
+def parse_plan(reply: str, *, candidates: frozenset[str]) -> Plan:
+    """The JSON reply as a plan, or PlanError. Nothing is accepted partially."""
+    if not candidates:
+        raise PlanError("no candidate specialists were supplied", code="plan.no_candidates")
+    entries = _entries(_load_reply(reply))
+    ids = _unique_ids(entries)
     positions = {node_id: index for index, node_id in enumerate(ids)}
     nodes = tuple(
         _node(entry, index=index, positions=positions, candidates=candidates)

@@ -145,6 +145,22 @@ def _demux_logs(body: bytes) -> tuple[str, str]:
     return "".join(out), "".join(err)
 
 
+def _logs_query(options: list[str]) -> dict[str, str]:
+    query: dict[str, str] = {"stdout": "1", "stderr": "1"}
+    flags = {"--details": "details", "--timestamps": "timestamps", "-t": "timestamps"}
+    values = {"--tail": "tail", "--since": "since", "--until": "until"}
+    index = 0
+    while index < len(options):
+        token = options[index]
+        if token in flags:
+            query[flags[token]] = "1"
+        elif token in values and index + 1 < len(options):
+            query[values[token]] = options[index + 1]
+            index += 1
+        index += 1
+    return query
+
+
 def _docker_logs(argv: list[str]) -> subprocess.CompletedProcess[str]:
     """Read logs by container name instead of letting the CLI resolve it to an id.
 
@@ -153,31 +169,17 @@ def _docker_logs(argv: list[str]) -> subprocess.CompletedProcess[str]:
     is refused. The same name-scoped endpoint is allowed directly (#479).
     """
     name = argv[2]
-    query: dict[str, str] = {"stdout": "1", "stderr": "1"}
-    options = argv[3:]
-    index = 0
-    while index < len(options):
-        token = options[index]
-        if token == "--details":
-            query["details"] = "1"
-        elif token in ("--timestamps", "-t"):
-            query["timestamps"] = "1"
-        elif token in ("--tail", "--since", "--until") and index + 1 < len(options):
-            query[token.removeprefix("--")] = options[index + 1]
-            index += 1
-        index += 1
-
     encoded = urllib.parse.quote(name, safe="")
+    query = _logs_query(argv[3:])
     try:
         meta = json.loads(_docker_get(f"/containers/{encoded}/json"))
-        tty = bool(meta.get("Config", {}).get("Tty"))
         body = _docker_get(f"/containers/{encoded}/logs?{urllib.parse.urlencode(query)}")
     except urllib.error.HTTPError as exc:
         detail = "No such container" if exc.code == 404 else f"docker API error {exc.code}"
         return subprocess.CompletedProcess(argv, 1, "", f"{detail}: {name}\n")
     except (OSError, RuntimeError, ValueError) as exc:
         return subprocess.CompletedProcess(argv, 1, "", f"docker logs failed: {exc}\n")
-    if tty:
+    if meta.get("Config", {}).get("Tty"):
         return subprocess.CompletedProcess(argv, 0, body.decode("utf-8", errors="replace"), "")
     stdout, stderr = _demux_logs(body)
     return subprocess.CompletedProcess(argv, 0, stdout, stderr)
