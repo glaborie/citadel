@@ -35,6 +35,8 @@ class ModelStepRequest:
     # part of the cache partition, so a permission change cannot reuse an answer.
     entitlements: list[str] = field(default_factory=list)
     history: list[dict[str, Any]] = field(default_factory=list)
+    # Leading messages of `messages` (system, task, history) already input-gated.
+    gated_messages: int = 0
 
 
 @dataclass
