@@ -37,6 +37,9 @@ class ModelStepRequest:
     history: list[dict[str, Any]] = field(default_factory=list)
     # Leading messages of `messages` (system, task, history) already input-gated.
     gated_messages: int = 0
+    # Set on the one bounded repair re-ask after a first turn that did not call
+    # a tool; the activity adds the refusal and tool manifest to the prompt.
+    repair_rule: str = ""
 
 
 @dataclass
