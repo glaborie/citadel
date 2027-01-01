@@ -551,12 +551,12 @@ def create_app(
                 return response.status, response.read().decode()
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read().decode()
-        except (urllib.error.URLError, OSError) as exc:
+        except (urllib.error.URLError, OSError):
             # The request may have reached the API and been recorded before the
             # connection failed or timed out; say so instead of claiming a refusal.
             return 504, (
                 "the API did not answer in time; the decision may have been recorded."
-                f" Reload the approvals list before retrying ({exc})"
+                " Reload the approvals list before retrying."
             )
 
     def _api_url(path: str) -> str:
