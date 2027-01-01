@@ -1,0 +1,184 @@
+{
+  "modules": {
+    "depth": 3,
+    "groups": {
+      "citadel-dlp": [
+        "src/citadel/dlp.py"
+      ],
+      "citadel-data": [
+        "src/citadel/db.py",
+        "src/citadel/migrate.py",
+        "src/citadel/audit.py",
+        "src/citadel/cache.py",
+        "src/citadel/approvals.py",
+        "src/citadel/approval_requests.py",
+        "src/citadel/runs.py",
+        "src/citadel/reads.py"
+      ],
+      "citadel-workflows-orchestrator": [
+        "src/citadel/workflows/__init__.py",
+        "src/citadel/workflows/orchestrator.py",
+        "src/citadel/workflows/activities.py",
+        "src/citadel/workflows/payloads.py",
+        "src/citadel/workflows/types.py",
+        "src/citadel/workflows/evals.py"
+      ],
+      "citadel-workflows-specialists": [
+        "src/citadel/workflows/specialist.py"
+      ],
+      "citadel-workflows-modelstep": [
+        "src/citadel/workflows/model_step.py"
+      ],
+      "citadel-workflows-evalworker": [
+        "src/citadel/workflows/eval_activities.py"
+      ],
+      "citadel-orchestrator-core": [
+        "src/citadel/*.py"
+      ]
+    }
+  },
+  "boundaries": {
+    "layers": {
+      "api": [
+        "src/citadel/api/**"
+      ],
+      "ui": [
+        "src/citadel/ui/**"
+      ],
+      "operator": [
+        "src/citadel/operator/**"
+      ],
+      "policy": [
+        "src/citadel/policy/**"
+      ],
+      "identity": [
+        "src/citadel/identity/**"
+      ],
+      "workflows": [
+        "src/citadel/workflows/**"
+      ],
+      "tools": [
+        "src/citadel/tools/**"
+      ],
+      "model": [
+        "src/citadel/model/**"
+      ],
+      "retrieval": [
+        "src/citadel/retrieval/**"
+      ],
+      "research": [
+        "src/citadel/research/**"
+      ],
+      "evals": [
+        "src/citadel/evals/**"
+      ],
+      "shared": [
+        "src/citadel/*.py",
+        "src/citadel/cli/**"
+      ]
+    },
+    "rules": [
+      {
+        "from": "identity",
+        "disallow": [
+          "workflows"
+        ],
+        "reason": "identity is a leaf consumed by workflows and api; it must not depend on orchestration"
+      },
+      {
+        "from": "policy",
+        "disallow": [
+          "tools"
+        ],
+        "reason": "policy decides before tools execute; it must not depend on the tool implementation"
+      },
+      {
+        "from": "tools",
+        "disallow": [
+          "workflows",
+          "api",
+          "ui",
+          "operator"
+        ],
+        "reason": "the sandbox runner is a leaf and must not reach control-plane or console layers"
+      },
+      {
+        "from": "shared",
+        "disallow": [
+          "evals"
+        ],
+        "reason": "runtime code must not import the evaluation package"
+      },
+      {
+        "from": "api",
+        "disallow": [
+          "evals"
+        ],
+        "reason": "runtime code must not import the evaluation package"
+      },
+      {
+        "from": "ui",
+        "disallow": [
+          "evals"
+        ],
+        "reason": "runtime code must not import the evaluation package"
+      },
+      {
+        "from": "operator",
+        "disallow": [
+          "evals"
+        ],
+        "reason": "runtime code must not import the evaluation package"
+      },
+      {
+        "from": "policy",
+        "disallow": [
+          "evals"
+        ],
+        "reason": "runtime code must not import the evaluation package"
+      },
+      {
+        "from": "identity",
+        "disallow": [
+          "evals"
+        ],
+        "reason": "runtime code must not import the evaluation package"
+      },
+      {
+        "from": "workflows",
+        "disallow": [
+          "evals"
+        ],
+        "reason": "runtime code must not import the evaluation package"
+      },
+      {
+        "from": "tools",
+        "disallow": [
+          "evals"
+        ],
+        "reason": "runtime code must not import the evaluation package"
+      },
+      {
+        "from": "model",
+        "disallow": [
+          "evals"
+        ],
+        "reason": "runtime code must not import the evaluation package"
+      },
+      {
+        "from": "retrieval",
+        "disallow": [
+          "evals"
+        ],
+        "reason": "runtime code must not import the evaluation package"
+      },
+      {
+        "from": "research",
+        "disallow": [
+          "evals"
+        ],
+        "reason": "runtime code must not import the evaluation package"
+      }
+    ]
+  }
+}
