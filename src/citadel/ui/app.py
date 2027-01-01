@@ -32,6 +32,7 @@ import hashlib
 import hmac
 import html
 import json
+import logging
 import os
 import secrets
 import time
@@ -57,6 +58,9 @@ from citadel.reads import AuditQuery, RunQuery
 
 COOKIE = "citadel_console"
 LOGIN_COOKIE = "citadel_login"
+# The API decision runs two DLP gates (30 s each) and a Temporal signal; a
+# shorter console timeout shows a 500 while the decision can still be recorded.
+DECISION_TIMEOUT_SECONDS: Final = 70
 # The session cookie carries a Keycloak refresh token, so the hardened form is
 # the default: `Secure` plus the `__Host-` prefix, which a browser accepts only
 # with Secure, Path=/ and no Domain. The prefix follows the same flag rather than
@@ -174,17 +178,31 @@ def _esc(value: Any) -> str:
     return html.escape(str(value), quote=True)
 
 
+def _nav(principal: Principal | None, csrf: str) -> str:
+    if principal is None:
+        return ""
+    return (
+        '<nav><a href="/runs">runs</a><a href="/approvals">approvals</a>'
+        '<a href="/audit">audit</a>'
+        '<form class="logout" method="post" action="/logout">'
+        f'<input type="hidden" name="csrf" value="{_esc(csrf)}">'
+        "<button>logout</button></form></nav>"
+    )
+
+
 def _page(
-    title: str, body: str, principal: Principal | None = None, status_code: int = 200
+    title: str,
+    body: str,
+    principal: Principal | None = None,
+    status_code: int = 200,
+    csrf: str = "",
 ) -> HTMLResponse:
-    nav = ""
-    who = ""
-    if principal is not None:
-        nav = (
-            '<nav><a href="/runs">runs</a><a href="/approvals">approvals</a>'
-            '<a href="/audit">audit</a><a href="/logout">logout</a></nav>'
-        )
-        who = f"{_esc(principal.user_id)} · {_esc(principal.tenant_id)}"
+    nav = _nav(principal, csrf)
+    who = (
+        f"{_esc(principal.user_id)} · {_esc(principal.tenant_id)}"
+        if principal is not None
+        else ""
+    )
     return HTMLResponse(
         # nosemgrep: python.fastapi.web.tainted-direct-response-fastapi.tainted-direct-response-fastapi  # noqa: E501
         f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
@@ -536,10 +554,17 @@ def create_app(
             method="POST",
         )
         try:
-            with open_url(request, timeout=10) as response:
+            with open_url(request, timeout=DECISION_TIMEOUT_SECONDS) as response:
                 return response.status, response.read().decode()
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read().decode()
+        except (urllib.error.URLError, OSError):
+            # The request may have reached the API and been recorded before the
+            # connection failed or timed out; say so instead of claiming a refusal.
+            return 504, (
+                "the API did not answer in time; the decision may have been recorded."
+                " Reload the approvals list before retrying."
+            )
 
     def _api_url(path: str) -> str:
         """The configured API origin plus a path: a caller can change the path, never
@@ -631,7 +656,8 @@ def create_app(
         try:
             principal = _verifier().verify(token)
         except IdentityError as exc:
-            raise HTTPException(status_code=401, detail=f"token rejected: {exc}") from exc
+            logging.getLogger(__name__).warning("identity verification failed at callback: %s", exc)
+            raise HTTPException(status_code=401, detail="token rejected") from exc
         now = int(time.time())
         session = {
             "access_token": token,
@@ -655,8 +681,12 @@ def create_app(
         response.delete_cookie(login_cookie_name, secure=secure_cookies)
         return response
 
-    @app.get("/logout")
-    def logout() -> Response:
+    @app.post("/logout")
+    async def logout(request: Request) -> Response:
+        session, _principal = _require(request)
+        form = await _form(request)
+        if not hmac.compare_digest(form.get("csrf", ""), str(session.get("csrf", ""))):
+            raise HTTPException(status_code=403, detail="CSRF token did not match")
         response = RedirectResponse("/login", status_code=303)
         response.delete_cookie(session_cookie_name, secure=secure_cookies, httponly=True)
         return response
@@ -713,7 +743,7 @@ def create_app(
             )
             + "</tbody></table></form>"
         )
-        return _page("Runs", body, principal)
+        return _page("Runs", body, principal, csrf=str(session.get("csrf", "")))
 
     @app.get("/runs/{run_id}")
     def timeline(request: Request, run_id: str) -> Response:
@@ -746,7 +776,7 @@ def create_app(
             ("Tool", "Status", "At"),
             [[_esc(row["tool"]), _esc(row["status"]), _esc(row["created_at"])] for row in calls],
         )
-        return _page(f"Run {run_id[:8]}", body, principal)
+        return _page(f"Run {run_id[:8]}", body, principal, csrf=str(session.get("csrf", "")))
 
     @app.get("/approvals")
     def approvals(request: Request) -> Response:
@@ -773,7 +803,7 @@ def create_app(
                 for row in rows
             ],
         )
-        return _page("Approvals", body, principal)
+        return _page("Approvals", body, principal, csrf=str(session.get("csrf", "")))
 
     @app.get("/approvals/{request_id}")
     def approval_detail(request: Request, request_id: str) -> Response:
@@ -835,7 +865,12 @@ def create_app(
             )
         elif str(requested_by) == principal.user_id:
             body += '<p class="error">You cannot approve your own request.</p>'
-        return _page(f"Approval {str(request_id)[:8]}", body, principal)
+        return _page(
+            f"Approval {str(request_id)[:8]}",
+            body,
+            principal,
+            csrf=str(session.get("csrf", "")),
+        )
 
     @app.post("/approvals/{request_id}/decide")
     async def decide(request: Request, request_id: str) -> Response:
@@ -878,12 +913,13 @@ def create_app(
             },
         )
         if status != 200:
+            heading = "Decision outcome unknown" if status == 504 else "Decision refused"
             body = (
                 # nosemgrep: python.django.security.injection.raw-html-format.raw-html-format
-                f'<h1>Decision refused</h1><p class="error">API returned {_esc(status)}</p>'
+                f'<h1>{heading}</h1><p class="error">API returned {_esc(status)}</p>'
                 f"<pre>{_esc(detail[:500])}</pre>"
             )
-            return _page("Decision refused", body, principal, status_code=502)
+            return _page(heading, body, principal, status_code=502)
         return RedirectResponse("/approvals", status_code=303)
 
     @app.get("/audit")
@@ -928,7 +964,7 @@ def create_app(
             )
             + "</tbody></table></form>"
         )
-        return _page("Audit", body, principal)
+        return _page("Audit", body, principal, csrf=str(session.get("csrf", "")))
 
     return app
 

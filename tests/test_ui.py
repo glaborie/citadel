@@ -504,6 +504,30 @@ def test_a_refusal_refuses_framing(env: tuple[TestClient, FakeAPI]) -> None:
     _assert_refuses_framing(response)
 
 
+def test_logout_is_a_post_with_csrf(env: tuple[TestClient, FakeAPI]) -> None:
+    client, _ = env
+    _login(client)
+    assert client.get("/logout", follow_redirects=False).status_code == 405
+    refused = client.post("/logout", data={"csrf": "wrong"})
+    assert refused.status_code == 403
+    assert client.cookies.get(ui_app.COOKIE) is not None
+
+    done = client.post("/logout", data={"csrf": "csrf-value"}, follow_redirects=False)
+    assert done.status_code == 303
+    assert done.headers["location"] == "/login"
+    assert "Max-Age=0" in done.headers["set-cookie"]
+
+
+def test_the_nav_logout_carries_the_session_csrf(
+    env: tuple[TestClient, FakeAPI],
+) -> None:
+    client, _ = env
+    _login(client)
+    page = client.get("/runs").text
+    assert '<form class="logout" method="post" action="/logout">' in page
+    assert 'name="csrf" value="csrf-value"' in page
+
+
 def test_decide_requires_csrf(env: tuple[TestClient, FakeAPI]) -> None:
     client, _ = env
     _login(client)
@@ -584,6 +608,32 @@ def test_decide_forwarded_to_the_api_with_the_user_token(
     assert seen["url"] == "http://api.test/approvals"
     assert seen["headers"]["Authorization"] == "Bearer user-access-token"
     assert b'"approved": true' in seen["body"]
+
+
+def test_a_timed_out_decision_says_it_may_have_been_recorded(
+    env: tuple[TestClient, FakeAPI], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slow DLP gate must not turn into a 500 that invites a blind retry (#530)."""
+    client, api = env
+    _login(client)
+    timeouts: list[Any] = []
+
+    def slow(request: Any, timeout: Any = None) -> Any:
+        if request.get_method() == "POST":
+            timeouts.append(timeout)
+            raise TimeoutError("timed out")
+        return api(request, timeout=timeout)
+
+    monkeypatch.setattr(net, "urlopen", slow)
+    response = client.post(
+        f"/approvals/{REQUEST}/decide",
+        data={"csrf": "csrf-value", "decision": "approve", "reason": "looks fine"},
+    )
+
+    assert response.status_code == 502
+    assert "may have been recorded" in response.text
+    assert timeouts == [ui_app.DECISION_TIMEOUT_SECONDS]
+    assert ui_app.DECISION_TIMEOUT_SECONDS >= 70
 
 
 def test_an_oversize_reason_is_refused_before_the_api(
@@ -896,6 +946,43 @@ def test_one_jwks_client_per_console(
 
     assert len(built) == 1
     assert len(fetched) == 3
+
+
+def test_the_callback_hides_token_verification_detail(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#537: the verifier's detail is logged, and the browser gets one constant."""
+    monkeypatch.setenv("CITADEL_CONSOLE_COOKIE_SECURE", "0")
+
+    def fake(request: Any, timeout: Any = None) -> Reply:
+        return Reply(200, b'{"access_token":"bad","expires_in":300}')
+
+    monkeypatch.setattr(net, "urlopen", fake)
+    app = ui_app.create_app(
+        api_url="http://api.test",
+        session_key=KEY,
+        internal_issuer="http://keycloak:8080/realms/citadel",
+        client_id="citadel-console",
+        verifier=cast(KeycloakVerifier, FakeVerifier()),
+        redirect_uri="http://console.test/callback",
+        cookie_secure=False,
+    )
+    client = TestClient(app)
+    client.cookies.set(
+        ui_app.LOGIN_COOKIE,
+        jwt.encode(
+            {"state": "s", "verifier": "v", "exp": int(time.time()) + 300},
+            KEY,
+            algorithm="HS256",
+        ),
+    )
+
+    response = client.get("/callback", params={"code": "c", "state": "s"})
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "token rejected"
+    assert "expired" not in response.text
+    assert "token rejected: expired" in caplog.text
 
 
 def test_the_callback_refuses_when_identity_is_unconfigured(
