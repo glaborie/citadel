@@ -622,3 +622,82 @@ def test_docker_logs_reads_by_name_not_the_resolved_id(
         "/containers/citadel-checkout-api-1/logs?stdout=1&stderr=1&tail=50",
     ]
     assert all("/containers/citadel-checkout-api-1/" in path for path in paths)
+
+
+def test_docker_logs_passes_options_and_decodes_tty(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str] = []
+
+    def fake_get(path: str) -> bytes:
+        seen.append(path)
+        return b'{"Config": {"Tty": true}}' if path.endswith("/json") else b"raw tty log\n"
+
+    monkeypatch.setattr(runner, "_docker_get", fake_get)
+    result = runner._docker_logs(
+        ["docker", "logs", "citadel-api-1", "--details", "-t", "--tail", "5", "--since", "1m"]
+    )
+
+    assert result.returncode == 0
+    assert result.stdout == "raw tty log\n"
+    assert result.stderr == ""
+    assert seen[1].endswith("/logs?stdout=1&stderr=1&details=1&timestamps=1&tail=5&since=1m")
+
+
+def test_docker_logs_maps_http_and_transport_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+    import urllib.error
+
+    def not_found(path: str) -> bytes:
+        raise urllib.error.HTTPError(path, 404, "missing", {}, None)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(runner, "_docker_get", not_found)
+    missing = runner._docker_logs(["docker", "logs", "citadel-api-1"])
+    assert missing.returncode == 1
+    assert "No such container" in missing.stderr
+
+    def broken(path: str) -> bytes:
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(runner, "_docker_get", broken)
+    failed = runner._docker_logs(["docker", "logs", "citadel-api-1"])
+    assert failed.returncode == 1
+    assert "docker logs failed" in failed.stderr
+
+
+def test_demux_logs_keeps_raw_text_when_frames_do_not_match() -> None:
+    assert runner._demux_logs(b"not a frame at all") == ("not a frame at all", "")
+
+
+def test_docker_base_url_refuses_a_missing_or_unix_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    with pytest.raises(RuntimeError, match="DOCKER_HOST"):
+        runner._docker_base_url()
+    monkeypatch.setenv("DOCKER_HOST", "unix:///var/run/docker.sock")
+    with pytest.raises(RuntimeError, match="DOCKER_HOST"):
+        runner._docker_base_url()
+
+
+def test_docker_get_reads_the_configured_tcp_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[Any] = []
+
+    class Response:
+        def __enter__(self) -> Response:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return b"{}"
+
+    def fake_open(request: Any, *, timeout: int) -> Response:
+        seen.append((request.full_url, timeout))
+        return Response()
+
+    monkeypatch.setenv("DOCKER_HOST", "tcp://docker-socket-proxy:2375")
+    monkeypatch.setattr(runner, "open_url", fake_open)
+
+    assert runner._docker_get("/containers/x/json") == b"{}"
+    assert seen == [
+        ("http://docker-socket-proxy:2375/containers/x/json", runner.COMMAND_TIMEOUT_SECONDS)
+    ]
