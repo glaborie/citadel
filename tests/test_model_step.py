@@ -211,6 +211,44 @@ def test_a_credential_in_the_task_never_reaches_the_gateway() -> None:
     assert audit.events[-1]["payload"]["surface"] == "input"
 
 
+def test_a_later_step_gates_only_the_new_turns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#531: each step scans its new turns once, not the whole growing conversation."""
+    as_chat_agent(monkeypatch)
+    scanned: list[str] = []
+
+    class Recording(Detector):
+        def __call__(self, request: Any, timeout: Any = None) -> Detector:
+            import json
+
+            scanned.append(json.loads(request.data)["text"])
+            return super().__call__(request, timeout)
+
+    activities, _ = build([answered(), answered()], detector=Recording())
+    history = [
+        {"role": "assistant", "content": "checking"},
+        {"role": "user", "content": "[tool result] up 2 restarts"},
+    ]
+
+    activities.next_step(request())
+    result = activities.next_step(request(history=history, gated_messages=2))
+
+    assert result.status == "answered"
+    assert len(scanned) == 4, "one input and one output gate per step, not a growing scan"
+    assert "why is checkout-api restarting?" in scanned[0]
+    assert scanned[2] == "[tool result] up 2 restarts"
+    assert "why is checkout-api restarting?" not in scanned[2]
+
+
+def test_a_credential_in_new_history_is_still_refused() -> None:
+    activities, audit = build([answered()])
+    history = [{"role": "user", "content": "use token ghp_" + "A" * 36}]
+
+    result = activities.next_step(request(history=history, gated_messages=2))
+
+    assert result.status == "dlp_blocked"
+    assert audit.events[-1]["payload"]["surface"] == "input"
+
+
 def test_a_poisoned_reply_never_enters_context() -> None:
     """The reply surface is gated too: an answer is context for the next step."""
     activities, audit = build([answered("here it is: ghp_" + "A" * 36)])

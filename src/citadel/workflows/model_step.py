@@ -23,7 +23,13 @@ from citadel.audit import AuditLedger
 from citadel.cache import AnswerCache, CacheHit, CacheKey, CacheUnavailable
 from citadel.entitlements import Entitlements
 from citadel.env import optional_secret
-from citadel.model import ModelUnavailable, OmniRouteClient, Reply, contains_tool_markup
+from citadel.model import (
+    ModelUnavailable,
+    OmniRouteClient,
+    Reply,
+    contains_tool_markup,
+    conversation_text,
+)
 from citadel.model_routing import ModelDecision, Seams, TierError, choose_model, load_tiers
 from citadel.plans import Plan, PlanError, parse_plan
 from citadel.policy.version import (
@@ -366,23 +372,24 @@ class ModelActivities:
                 detail=f"run names {request.pack_version}, disk has {prompt.pack_id}",
             )
 
-        _, blocked = self._gate(request.task, surface="input")
-        if blocked is not None:
-            self._record(request, {"status": "dlp_blocked", "surface": "input", **blocked})
-            return ModelStepResult(
-                status="dlp_blocked",
-                rule_id="dlp.blocked",
-                detail="the detector refused the task before any request left the process",
-                prompt_digest=prompt.digest,
-                prompt_pack=prompt.pack_id,
-            )
-
         alias = _alias(request)
         # The pin decides whether this call may be cached and which concrete id
         # it sends; an alias on its own names no model the gateway will confirm.
         pin = pinned_model(alias)
         messages = _messages(request, prompt.system)
         prompt_digest = _hash(messages)
+        checked = max(0, min(request.gated_messages, len(messages)))
+        if checked < len(messages):
+            _, blocked = self._gate(conversation_text(messages[checked:]), surface="input")
+            if blocked is not None:
+                self._record(request, {"status": "dlp_blocked", "surface": "input", **blocked})
+                return ModelStepResult(
+                    status="dlp_blocked",
+                    rule_id="dlp.blocked",
+                    detail="the detector refused new context before any request left the process",
+                    prompt_digest=prompt_digest,
+                    prompt_pack=prompt.pack_id,
+                )
         cache_key = self._cache_key_for_call(request, prompt, pin, prompt_digest=prompt_digest)
         if cache_key is not None:
             cached = self._cached(request, prompt, prompt_digest, cache_key)
@@ -392,7 +399,9 @@ class ModelActivities:
         # A routing combo can never prove which model wrote the text.
         client = self._client_factory(pin.request if pin is not None else alias)
         try:
-            reply = client.complete(messages=messages, tools=prompt.tools)
+            reply = client.complete(
+                messages=messages, tools=prompt.tools, dlp_checked=len(messages)
+            )
         except dlp.DlpBlocked as exc:
             _model_metric("dlp_blocked")
             # `complete` re-gates the whole conversation, so a tool observation
