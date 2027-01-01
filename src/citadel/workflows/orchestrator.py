@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
@@ -522,12 +522,7 @@ class RunWorkflow:
             )
             _charge(spend, step)
 
-            if (
-                step.status == "refused"
-                and step.rule_id in {"model.no_tool_call", "model.tool_markup"}
-                and not history
-                and not repaired
-            ):
+            if _should_repair(step, history, repaired):
                 # One bounded repair ask after an acting pack's first reply
                 # refuses to call a tool (#480); the retry still requires a
                 # tool, spends a step and goes through the same authorisation.
@@ -536,42 +531,15 @@ class RunWorkflow:
                 continue
             repair_rule = ""
 
-            if step.status == "answered":
-                return ToolResult(
-                    status="executed",
-                    tool=tool_name,
-                    rule_id="model.answered",
-                    detail=step.detail,
-                    output={
-                        "answer": step.content,
-                        "prompt_pack": step.prompt_pack,
-                        "prompt_digest": step.prompt_digest,
-                        "steps": spend.steps,
-                        "tokens": spend.usage.total,
-                        "cost_usd": spend.usage.cost_usd,
-                        "cost_source": spend.usage.cost_source,
-                        "citation_ids": citations,
-                    },
-                    content_flags=sorted(flags),
-                )
-            if step.status in {"refused", "dlp_blocked"}:
-                return ToolResult(
-                    status="denied",
-                    tool=tool_name,
-                    rule_id=step.rule_id,
-                    detail=step.detail,
-                    output={"citation_ids": citations},
-                    content_flags=sorted(flags),
-                )
-            if step.status != "tool_requested":
-                return ToolResult(
-                    status="failed",
-                    tool=tool_name,
-                    rule_id=step.rule_id,
-                    detail=step.detail,
-                    output={"citation_ids": citations},
-                    content_flags=sorted(flags),
-                )
+            outcome = _loop_outcome(
+                step,
+                tool_name=tool_name,
+                citations=citations,
+                flags=flags,
+                spend=spend,
+            )
+            if outcome is not None:
+                return outcome
 
             queue = TASK_QUEUES.get(agent_id)
             if queue is None:
@@ -740,6 +708,85 @@ class _PlanState:
     answers: dict[str, str] = field(default_factory=dict)
     records: list[dict[str, Any]] = field(default_factory=list)
     artefacts: list[str] = field(default_factory=list)
+
+
+_REPAIRABLE = frozenset({"model.no_tool_call", "model.tool_markup"})
+
+
+def _should_repair(
+    step: ModelStepResult, history: Sequence[Mapping[str, Any]], repaired: bool
+) -> bool:
+    if repaired or history or step.status != "refused":
+        return False
+    return step.rule_id in _REPAIRABLE
+
+
+def _answer_result(
+    step: ModelStepResult,
+    *,
+    tool_name: str,
+    citations: list[str],
+    flags: set[str],
+    spend: _Spend,
+) -> ToolResult:
+    return ToolResult(
+        status="executed",
+        tool=tool_name,
+        rule_id="model.answered",
+        detail=step.detail,
+        output={
+            "answer": step.content,
+            "prompt_pack": step.prompt_pack,
+            "prompt_digest": step.prompt_digest,
+            "steps": spend.steps,
+            "tokens": spend.usage.total,
+            "cost_usd": spend.usage.cost_usd,
+            "cost_source": spend.usage.cost_source,
+            "citation_ids": citations,
+        },
+        content_flags=sorted(flags),
+    )
+
+
+def _non_answer_result(
+    step: ModelStepResult,
+    *,
+    status: str,
+    tool_name: str,
+    citations: list[str],
+    flags: set[str],
+) -> ToolResult:
+    return ToolResult(
+        status=status,
+        tool=tool_name,
+        rule_id=step.rule_id,
+        detail=step.detail,
+        output={"citation_ids": citations},
+        content_flags=sorted(flags),
+    )
+
+
+def _loop_outcome(
+    step: ModelStepResult,
+    *,
+    tool_name: str,
+    citations: list[str],
+    flags: set[str],
+    spend: _Spend,
+) -> ToolResult | None:
+    if step.status == "answered":
+        return _answer_result(
+            step, tool_name=tool_name, citations=citations, flags=flags, spend=spend
+        )
+    if step.status in {"refused", "dlp_blocked"}:
+        return _non_answer_result(
+            step, status="denied", tool_name=tool_name, citations=citations, flags=flags
+        )
+    if step.status != "tool_requested":
+        return _non_answer_result(
+            step, status="failed", tool_name=tool_name, citations=citations, flags=flags
+        )
+    return None
 
 
 def _charge(spend: _Spend, result: Any) -> None:  # noqa: ANN401 - four payload shapes

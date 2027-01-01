@@ -602,4 +602,10 @@ def test_the_plan_runs_the_same_commands_in_the_same_order_as_the_recorded_run()
     _, script = asyncio.run(run(nodes=INDEPENDENT))
     assert script.history is not None
 
-    assert _commands(script.history) == _commands(_frozen_history())
+    # Concurrent nodes finish in either order, so their record_plan_step calls
+    # interleave with each other non-deterministically; pin the model/tool and
+    # synthesis command sequence here, and node outcomes elsewhere.
+    def core(history: WorkflowHistory) -> list[str]:
+        return [name for name in _commands(history) if name != "record_plan_step"]
+
+    assert core(script.history) == core(_frozen_history())
