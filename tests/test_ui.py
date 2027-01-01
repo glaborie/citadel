@@ -948,6 +948,43 @@ def test_one_jwks_client_per_console(
     assert len(fetched) == 3
 
 
+def test_the_callback_hides_token_verification_detail(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#537: the verifier's detail is logged, and the browser gets one constant."""
+    monkeypatch.setenv("CITADEL_CONSOLE_COOKIE_SECURE", "0")
+
+    def fake(request: Any, timeout: Any = None) -> Reply:
+        return Reply(200, b'{"access_token":"bad","expires_in":300}')
+
+    monkeypatch.setattr(net, "urlopen", fake)
+    app = ui_app.create_app(
+        api_url="http://api.test",
+        session_key=KEY,
+        internal_issuer="http://keycloak:8080/realms/citadel",
+        client_id="citadel-console",
+        verifier=cast(KeycloakVerifier, FakeVerifier()),
+        redirect_uri="http://console.test/callback",
+        cookie_secure=False,
+    )
+    client = TestClient(app)
+    client.cookies.set(
+        ui_app.LOGIN_COOKIE,
+        jwt.encode(
+            {"state": "s", "verifier": "v", "exp": int(time.time()) + 300},
+            KEY,
+            algorithm="HS256",
+        ),
+    )
+
+    response = client.get("/callback", params={"code": "c", "state": "s"})
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "token rejected"
+    assert "expired" not in response.text
+    assert "token rejected: expired" in caplog.text
+
+
 def test_the_callback_refuses_when_identity_is_unconfigured(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
