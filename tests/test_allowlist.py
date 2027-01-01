@@ -22,7 +22,6 @@ def test_allowlist_covers_exactly_the_documented_agents() -> None:
         ["docker", "logs", "citadel-checkout-api-1"],
         ["docker", "logs", "citadel-checkout-api-1", "--tail", "100"],
         ["docker", "logs", "--since", "10m", "citadel-checkout-api-1"],
-        ["docker", "compose", "config", "--services"],
         ["docker", "ps", "-a"],
         ["docker", "inspect", "--format", "{{.State.Status}}", "checkout-api"],
     ],

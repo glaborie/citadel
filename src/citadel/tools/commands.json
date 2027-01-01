@@ -47,29 +47,6 @@
       "content_note": "Applications routinely log secrets; output must pass DLP before it is served. The container name is derived from the service name, because the sandbox has no compose project to run `docker compose logs` against. --follow is not allowlisted: it would hold the call open until the sandbox timeout."
     },
     {
-      "id": "docker.compose.config",
-      "agent": "docker",
-      "tier": "T0",
-      "argv": [
-        "docker",
-        "compose",
-        "config"
-      ],
-      "flags": [
-        "--quiet",
-        "--services",
-        "--volumes",
-        "--no-interpolate",
-        "-q"
-      ],
-      "flags_with_value": [
-        "--format"
-      ],
-      "max_positional": 0,
-      "content_risk": "definitive",
-      "content_note": "Prints the fully interpolated compose file, including values supplied from .env. Registered as the T0 tool compose_config with --no-interpolate pinned, so it returns variable references rather than resolved secrets."
-    },
-    {
       "id": "docker.ps",
       "agent": "docker",
       "tier": "T0",

@@ -12,7 +12,12 @@
       "description": "List the containers that are currently running on this host.",
       "agent": "docker",
       "command": "docker.ps",
-      "params": []
+      "params": [],
+      "args": [
+        "--format",
+        "{{.Names}} {{.State}} {{.Status}} {{.Image}}"
+      ],
+      "note": "Compact one-line rows so the list fits the model window; a truncation marker in the tool turn makes an unseen tail explicit (#479)."
     },
     "read_logs": {
       "tier": "T0",
@@ -34,7 +39,11 @@
       "description": "Show whether a service's containers are running and healthy.",
       "agent": "docker",
       "command": "docker.ps",
-      "params": []
+      "params": [],
+      "args": [
+        "--format",
+        "{{.Names}} {{.State}} {{.Status}} {{.Image}}"
+      ]
     },
     "list_problems": {
       "tier": "T0",
@@ -269,7 +278,7 @@
     },
     "inspect_container": {
       "tier": "T0",
-      "description": "Show one container's status, restart count and image.",
+      "description": "Show one compose service container's status, restart count and image.",
       "agent": "docker",
       "command": "docker.inspect",
       "args": [
@@ -278,25 +287,13 @@
       ],
       "params": [
         {
-          "name": "container",
+          "name": "service",
           "in": "positional",
           "max_length": 64,
           "required": true
         }
       ],
-      "note": "docker.inspect prints .Config.Env, which carries secrets by design. The catalog pins --format so the call returns status and image only; a caller cannot supply its own template. Output still passes DLP before it is served."
-    },
-    "compose_config": {
-      "tier": "T0",
-      "description": "Print the compose file as written, without resolved variables.",
-      "agent": "docker",
-      "command": "docker.compose.config",
-      "args": [
-        "--no-interpolate",
-        "--quiet"
-      ],
-      "params": [],
-      "note": "Without --no-interpolate this prints values resolved from .env. Pinned, so the tool returns the file as written: variable references instead of secrets. Anything committed in clear still passes DLP."
+      "note": "docker.inspect prints .Config.Env, which carries secrets by design. The catalog pins --format so the call returns status and image only; a caller cannot supply its own template. The service name is mapped to citadel-<service>-1 by the runner, the same rule as read_logs and restart_service. Output still passes DLP before it is served."
     },
     "pr_diff": {
       "tier": "T0",

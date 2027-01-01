@@ -12,8 +12,11 @@ import json
 import os
 import subprocess
 import tempfile
+import urllib.error
+import urllib.parse
 from functools import partial
 from typing import Annotated, Any
+from urllib.request import Request
 
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict
@@ -24,6 +27,7 @@ from citadel.identity import IdentityError
 from citadel.identity.bearer import require_run_token
 from citadel.identity.run_token import RUNNER_AUDIENCE, RunContext, bind_identity
 from citadel.limits import BoundedArguments
+from citadel.net import open_url
 from citadel.policy.catalog import load_catalog
 from citadel.tools import CommandDenied, build_argv, codemode
 from citadel.tools.bounds import DEFAULT_OUTPUT_LIMIT, Bounded, bound
@@ -104,6 +108,79 @@ def run(argv: list[str]) -> subprocess.CompletedProcess[str]:
         shell=False,
         check=False,
     )
+
+
+def _docker_base_url() -> str:
+    parts = urllib.parse.urlsplit(os.environ.get("DOCKER_HOST", ""))
+    if parts.scheme != "tcp" or not parts.hostname:
+        raise RuntimeError("DOCKER_HOST must be a tcp URL for direct container reads")
+    port = parts.port or 2375
+    return f"http://{parts.hostname}:{port}"
+
+
+def _docker_get(path: str) -> bytes:
+    request = Request(_docker_base_url() + path, method="GET")
+    with open_url(request, timeout=COMMAND_TIMEOUT_SECONDS) as response:
+        data: bytes = response.read()
+    return data
+
+
+def _demux_logs(body: bytes) -> tuple[str, str]:
+    """Decode Docker's non-TTY multiplexed log stream into stdout and stderr."""
+    out: list[str] = []
+    err: list[str] = []
+    offset = 0
+    while offset + 8 <= len(body):
+        stream = body[offset]
+        size = int.from_bytes(body[offset + 4 : offset + 8], "big")
+        end = offset + 8 + size
+        if stream not in (1, 2) or end > len(body) or body[offset + 1 : offset + 4] != b"\0\0\0":
+            # Not a multiplexed frame: fall back to raw text rather than lose it.
+            return body.decode("utf-8", errors="replace"), ""
+        target = out if stream == 1 else err
+        target.append(body[offset + 8 : end].decode("utf-8", errors="replace"))
+        offset = end
+    if offset != len(body):
+        out.append(body[offset:].decode("utf-8", errors="replace"))
+    return "".join(out), "".join(err)
+
+
+def _docker_logs(argv: list[str]) -> subprocess.CompletedProcess[str]:
+    """Read logs by container name instead of letting the CLI resolve it to an id.
+
+    The CLI inspects the name and then calls `/containers/<id>/logs`; the socket
+    proxy deliberately allows only Citadel's name paths, so the CLI's second hop
+    is refused. The same name-scoped endpoint is allowed directly (#479).
+    """
+    name = argv[2]
+    query: dict[str, str] = {"stdout": "1", "stderr": "1"}
+    options = argv[3:]
+    index = 0
+    while index < len(options):
+        token = options[index]
+        if token == "--details":
+            query["details"] = "1"
+        elif token in ("--timestamps", "-t"):
+            query["timestamps"] = "1"
+        elif token in ("--tail", "--since", "--until") and index + 1 < len(options):
+            query[token.removeprefix("--")] = options[index + 1]
+            index += 1
+        index += 1
+
+    encoded = urllib.parse.quote(name, safe="")
+    try:
+        meta = json.loads(_docker_get(f"/containers/{encoded}/json"))
+        tty = bool(meta.get("Config", {}).get("Tty"))
+        body = _docker_get(f"/containers/{encoded}/logs?{urllib.parse.urlencode(query)}")
+    except urllib.error.HTTPError as exc:
+        detail = "No such container" if exc.code == 404 else f"docker API error {exc.code}"
+        return subprocess.CompletedProcess(argv, 1, "", f"{detail}: {name}\n")
+    except (OSError, RuntimeError, ValueError) as exc:
+        return subprocess.CompletedProcess(argv, 1, "", f"docker logs failed: {exc}\n")
+    if tty:
+        return subprocess.CompletedProcess(argv, 0, body.decode("utf-8", errors="replace"), "")
+    stdout, stderr = _demux_logs(body)
+    return subprocess.CompletedProcess(argv, 0, stdout, stderr)
 
 
 @app.get("/healthz")
@@ -247,7 +324,7 @@ def execute(  # noqa: SC210 - one dispatch branch; the handlers own the complexi
         )
 
     try:
-        completed = run(argv)
+        completed = _docker_logs(argv) if command.id == "docker.logs" else run(argv)
     except FileNotFoundError as exc:
         # e.g. gh is not installed in the sandbox yet; say so plainly.
         raise HTTPException(

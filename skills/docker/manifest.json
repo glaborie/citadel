@@ -1,11 +1,11 @@
 {
   "agent": "docker",
-  "pack": "docker-1.2.0",
-  "version": "1.2.0",
+  "pack": "docker-1.3.0",
+  "version": "1.3.0",
   "requires_tool": true,
   "files": {
-    "SKILL.md": "sha256:84278e2040399ec4312dbfa4eb9322e28563ad170bcc77ae995f2863cfb7aed4",
+    "SKILL.md": "sha256:bc98b75f476e2ac7f616fcf2dc1e824abe2676b82bff65104949f7f016c6c15c",
     "references/restart-playbook.md": "sha256:a8f0cddbc6f9759b4eb395dc2329393ca16d3dd3a9a9e205b5e4944445c81666",
-    "references/triage.md": "sha256:af566d7ab2211895218efe3f543892efe40ac9da38fd9f9941b1877337718697"
+    "references/triage.md": "sha256:0cac67dca2581e9405dbb8b8043d12f7df16455a6cf7a26fe68123ee5effd7c1"
   }
 }
