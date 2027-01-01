@@ -497,6 +497,8 @@ class RunWorkflow:
         """The existing model loop, for one pack, spending the run's shared budget."""
         history: list[dict[str, Any]] = []
         gated_messages = 0
+        repaired = False
+        repair_rule = ""
 
         while spend.steps < spend.budget.max_steps:
             step: ModelStepResult = await workflow.execute_activity(
@@ -512,12 +514,27 @@ class RunWorkflow:
                     entitlements=list(item.entitlements),
                     history=history,
                     gated_messages=gated_messages,
+                    repair_rule=repair_rule,
                 ),
                 result_type=ModelStepResult,
                 start_to_close_timeout=timedelta(minutes=3),
                 retry_policy=RetryPolicy(maximum_attempts=2),
             )
             _charge(spend, step)
+
+            if (
+                step.status == "refused"
+                and step.rule_id in {"model.no_tool_call", "model.tool_markup"}
+                and not history
+                and not repaired
+            ):
+                # One bounded repair ask after an acting pack's first reply
+                # refuses to call a tool (#480); the retry still requires a
+                # tool, spends a step and goes through the same authorisation.
+                repaired = True
+                repair_rule = step.rule_id
+                continue
+            repair_rule = ""
 
             if step.status == "answered":
                 return ToolResult(

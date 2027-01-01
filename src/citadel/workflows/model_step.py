@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Final
 
@@ -161,6 +161,24 @@ def _model_metric(outcome: str, usage: Any | None = None) -> None:
             cost_usd=usage.cost_usd,
             cost_source=usage.cost_source,
         )
+
+
+def _repair_message(rule_id: str, tools: Sequence[Mapping[str, Any]]) -> str:
+    """The one bounded repair ask: name the refusal and every offered tool."""
+    offered = []
+    for tool in tools:
+        if not isinstance(tool, Mapping):
+            continue
+        function = tool.get("function") if isinstance(tool.get("function"), Mapping) else tool
+        name = str(function.get("name", ""))
+        description = str(function.get("description", ""))
+        if name:
+            offered.append(f"{name}: {description}" if description else name)
+    manifest = "; ".join(offered) or "(no tools are offered)"
+    return (
+        f"platform: the previous reply was refused as {rule_id}. "
+        f"This pack must act with a tool; call exactly one tool now. Offered tools: {manifest}"
+    )
 
 
 def _messages(request: ModelStepRequest, system: str) -> list[dict[str, Any]]:
@@ -377,6 +395,9 @@ class ModelActivities:
         # it sends; an alias on its own names no model the gateway will confirm.
         pin = pinned_model(alias)
         messages = _messages(request, prompt.system)
+        if request.repair_rule:
+            repair = _repair_message(request.repair_rule, prompt.tools)
+            messages.append({"role": "user", "content": repair})
         prompt_digest = _hash(messages)
         checked = max(0, min(request.gated_messages, len(messages)))
         if checked < len(messages):
@@ -476,7 +497,7 @@ class ModelActivities:
         elif tool is not None:
             status, rule_id = "tool_requested", "model.tool_requested"
             detail = f"{reply.model} answered in {reply.latency_ms} ms"
-        elif prompt.requires_tool and not request.history:
+        elif prompt.requires_tool and (not request.history or request.repair_rule):
             # The pack says its tasks are done by acting, and this reply acted on
             # nothing: with no history there is no tool result behind it, so the
             # text is a plan. "Pending is not passing", and neither is narrating.

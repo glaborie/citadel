@@ -134,6 +134,14 @@ result. And such a pack gets no answer-cache key at all: only a first-step answe
 is cacheable, and that answer has no tool behind it - including rows written
 before this rule existed.
 
+When an acting pack's first reply is refused as `model.no_tool_call` or
+`model.tool_markup`, the orchestrator may spend one bounded repair step (#480):
+the next `next_step` carries `repair_rule`, and the activity appends the refusal
+and the offered tool manifest as a user turn before calling the model again. The
+repair turn still has `requires_tool` active, still charges the shared budget,
+and still goes through the same policy and approval path for any tool it names.
+A second prose reply is not repaired again; it ends the run as refused.
+
 A pack without the flag keeps the chat behaviour: a reply with no tool call is the
 answer. `skills/docs` (`docs-1.0.0`) is the one shipped pack that declares it: its
 first reply is the answer, which makes a documentation run the only first step the

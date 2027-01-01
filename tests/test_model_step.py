@@ -870,3 +870,35 @@ def test_a_table_read_failure_keeps_the_runs_model(
     assert result.alias == DEFAULT_MODEL, "the run does not lose its model"
     assert payload["stage"] == "unavailable"
     assert payload["failure"].startswith("table:")
+
+
+def test_a_repair_ask_names_the_refusal_and_the_tool_manifest() -> None:
+    class Capturing(ScriptedClient):
+        def __init__(self) -> None:
+            super().__init__([wants("read_logs", {"service": "checkout-api"})])
+            self.messages: list[dict[str, Any]] = []
+
+        def complete(self, **kwargs: Any) -> Reply:  # noqa: ANN401
+            self.messages = list(kwargs["messages"])
+            return super().complete(**kwargs)
+
+    client = Capturing()
+    activities = ModelActivities(
+        dsn="postgres://unused",
+        audit=FakeAudit(),
+        client_factory=lambda alias: client,
+        analyzer=Detector(),
+    )
+    result = activities.next_step(request(repair_rule="model.no_tool_call"))
+
+    assert result.status == "tool_requested"
+    repair = client.messages[-1]["content"]
+    assert repair.startswith("platform: the previous reply was refused as model.no_tool_call")
+    assert "read_logs" in repair
+    assert "inspect_containers" in repair
+
+
+def test_a_repair_turn_still_refuses_prose() -> None:
+    activities, _ = build([answered("still talking")])
+    result = activities.next_step(request(repair_rule="model.no_tool_call"))
+    assert (result.status, result.rule_id) == ("refused", "model.no_tool_call")
