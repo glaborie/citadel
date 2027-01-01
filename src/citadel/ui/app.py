@@ -177,17 +177,31 @@ def _esc(value: Any) -> str:
     return html.escape(str(value), quote=True)
 
 
+def _nav(principal: Principal | None, csrf: str) -> str:
+    if principal is None:
+        return ""
+    return (
+        '<nav><a href="/runs">runs</a><a href="/approvals">approvals</a>'
+        '<a href="/audit">audit</a>'
+        '<form class="logout" method="post" action="/logout">'
+        f'<input type="hidden" name="csrf" value="{_esc(csrf)}">'
+        "<button>logout</button></form></nav>"
+    )
+
+
 def _page(
-    title: str, body: str, principal: Principal | None = None, status_code: int = 200
+    title: str,
+    body: str,
+    principal: Principal | None = None,
+    status_code: int = 200,
+    csrf: str = "",
 ) -> HTMLResponse:
-    nav = ""
-    who = ""
-    if principal is not None:
-        nav = (
-            '<nav><a href="/runs">runs</a><a href="/approvals">approvals</a>'
-            '<a href="/audit">audit</a><a href="/logout">logout</a></nav>'
-        )
-        who = f"{_esc(principal.user_id)} · {_esc(principal.tenant_id)}"
+    nav = _nav(principal, csrf)
+    who = (
+        f"{_esc(principal.user_id)} · {_esc(principal.tenant_id)}"
+        if principal is not None
+        else ""
+    )
     return HTMLResponse(
         # nosemgrep: python.fastapi.web.tainted-direct-response-fastapi.tainted-direct-response-fastapi  # noqa: E501
         f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
@@ -673,8 +687,12 @@ def create_app(
         response.delete_cookie(login_cookie_name, secure=secure_cookies)
         return response
 
-    @app.get("/logout")
-    def logout() -> Response:
+    @app.post("/logout")
+    async def logout(request: Request) -> Response:
+        session, _principal = _require(request)
+        form = await _form(request)
+        if not hmac.compare_digest(form.get("csrf", ""), str(session.get("csrf", ""))):
+            raise HTTPException(status_code=403, detail="CSRF token did not match")
         response = RedirectResponse("/login", status_code=303)
         response.delete_cookie(session_cookie_name, secure=secure_cookies, httponly=True)
         return response
@@ -731,7 +749,7 @@ def create_app(
             )
             + "</tbody></table></form>"
         )
-        return _page("Runs", body, principal)
+        return _page("Runs", body, principal, csrf=str(session.get("csrf", "")))
 
     @app.get("/runs/{run_id}")
     def timeline(request: Request, run_id: str) -> Response:
@@ -764,7 +782,7 @@ def create_app(
             ("Tool", "Status", "At"),
             [[_esc(row["tool"]), _esc(row["status"]), _esc(row["created_at"])] for row in calls],
         )
-        return _page(f"Run {run_id[:8]}", body, principal)
+        return _page(f"Run {run_id[:8]}", body, principal, csrf=str(session.get("csrf", "")))
 
     @app.get("/approvals")
     def approvals(request: Request) -> Response:
@@ -791,7 +809,7 @@ def create_app(
                 for row in rows
             ],
         )
-        return _page("Approvals", body, principal)
+        return _page("Approvals", body, principal, csrf=str(session.get("csrf", "")))
 
     @app.get("/approvals/{request_id}")
     def approval_detail(request: Request, request_id: str) -> Response:
@@ -853,7 +871,12 @@ def create_app(
             )
         elif str(requested_by) == principal.user_id:
             body += '<p class="error">You cannot approve your own request.</p>'
-        return _page(f"Approval {str(request_id)[:8]}", body, principal)
+        return _page(
+            f"Approval {str(request_id)[:8]}",
+            body,
+            principal,
+            csrf=str(session.get("csrf", "")),
+        )
 
     @app.post("/approvals/{request_id}/decide")
     async def decide(request: Request, request_id: str) -> Response:
@@ -947,7 +970,7 @@ def create_app(
             )
             + "</tbody></table></form>"
         )
-        return _page("Audit", body, principal)
+        return _page("Audit", body, principal, csrf=str(session.get("csrf", "")))
 
     return app
 

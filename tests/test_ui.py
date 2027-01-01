@@ -504,6 +504,30 @@ def test_a_refusal_refuses_framing(env: tuple[TestClient, FakeAPI]) -> None:
     _assert_refuses_framing(response)
 
 
+def test_logout_is_a_post_with_csrf(env: tuple[TestClient, FakeAPI]) -> None:
+    client, _ = env
+    _login(client)
+    assert client.get("/logout", follow_redirects=False).status_code == 405
+    refused = client.post("/logout", data={"csrf": "wrong"})
+    assert refused.status_code == 403
+    assert client.cookies.get(ui_app.COOKIE) is not None
+
+    done = client.post("/logout", data={"csrf": "csrf-value"}, follow_redirects=False)
+    assert done.status_code == 303
+    assert done.headers["location"] == "/login"
+    assert "Max-Age=0" in done.headers["set-cookie"]
+
+
+def test_the_nav_logout_carries_the_session_csrf(
+    env: tuple[TestClient, FakeAPI],
+) -> None:
+    client, _ = env
+    _login(client)
+    page = client.get("/runs").text
+    assert '<form class="logout" method="post" action="/logout">' in page
+    assert 'name="csrf" value="csrf-value"' in page
+
+
 def test_decide_requires_csrf(env: tuple[TestClient, FakeAPI]) -> None:
     client, _ = env
     _login(client)
