@@ -24,11 +24,32 @@ Tests: `tests/test_run_loop.py` covers the repair success, the one-repair bound
 and the updated refusal trace; `tests/test_model_step.py` pins the repair prompt
 contents and that prose is still refused on the repair turn.
 
-## Live verification status
+## Live verification, 2027-01-01
 
-The live planned run of the #450 query could not be re-run on 2027-01-01: the
-deployment's OpenRouter credential expired, so OmniRoute returns 401
-(`All 1 connection(s) authentication expired`) for the pinned alias and the
-planner/acting calls never reach a model. The offline workflow tests pass; rerun
-the planned #450 scenario after renewing the provider key to record the live
-`plan.step` + issue URL outcome this issue's acceptance asks for.
+After renewing the OpenRouter credential and rebuilding the stack from
+`origin/master`, run `8f721de3-40b0-41d3-b073-b3479bd436b4` completed the #450
+scenario end to end:
+
+- `routing.decision`: `decision=planned`, `candidates=["docker", "github"]`,
+  `matched_rule_ids=["docker.inspect", "github.issue", "github.repository"]`.
+- `plan.created`: `planner-1.1.0`, two nodes (`check-status` docker →
+  `file-issue` github, `depends_on=["check-status"]`).
+- `plan.step` `check-status` docker = `completed`; its evidence reported
+  `citadel-checkout-api-1 status=restarting restarts=49 image=alpine:3.20` and
+  the repeating `checkout-api fatal: simulated crash` log lines.
+- `plan.gate` `file-issue` = `run`, reason: the diagnosis confirms the container
+  is restarting with 49 restarts and a fatal crash loop.
+- `create_issue` (T1) was approved by `carol` with reason
+  "drill: the finding warrants filing"; the first call was refused for a
+  missing `repo` argument, the retried call passed approval again and executed
+  as `gh.issue.create`.
+- `plan.step` `file-issue` github = `completed`, and `tool.call create_issue`
+  returned `https://github.com/glaborie/citadel/issues/557`.
+- `run.end` outcome = `completed`; the answer named
+  https://github.com/glaborie/citadel/issues/557. The drill issue was closed
+  after verification.
+
+An earlier attempt (`703b228f-d976-4743-9d4c-bbefa7548f41`) failed the same
+scenario when a delayed second approval outlived the planned-run token TTL and
+the GitHub node ended failed; that was a timing artefact of the manual drill,
+fixed by approving promptly, not a policy or approval-handling change.
