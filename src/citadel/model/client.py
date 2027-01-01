@@ -154,7 +154,7 @@ class OmniRouteClient:
         self.dlp_surface = dlp_surface
         self._opener: Opener = opener or urlopen
 
-    def complete(
+    def complete(  # noqa: SC206 - one gateway call shape plus the DLP resume offset
         self,
         *,
         messages: Sequence[Mapping[str, Any]],
@@ -162,9 +162,14 @@ class OmniRouteClient:
         alias: str | None = None,
         run_id: str = "",
         temperature: float | None = None,
+        dlp_checked: int = 0,
     ) -> Reply:
         # A credential typed into a prompt is exactly what this blocks: the
         # conversation never reaches the provider with a live token in it.
+        #
+        # `dlp_checked` is the number of leading messages a caller already
+        # scanned at this surface (a multi-step run's earlier turns), so only
+        # new content is sent to the detector again.
         #
         # `dlp_surface="record"` is for a caller whose text came out of the ledger,
         # where the `record` surface already redacted in place and refused
@@ -173,12 +178,14 @@ class OmniRouteClient:
         # (`T0\nmodel.call`, `model_alias=`) as PERSON names - and an instrument
         # that cannot read the record measures nothing. Credentials still block
         # here, because `block` is a hard-rule verdict on every surface.
-        dlp.gate(
-            _conversation_text(messages),
-            surface=self.dlp_surface,
-            analyzer_url=self.analyzer_url,
-            opener=self._opener,
-        )
+        unchecked = list(messages)[max(0, dlp_checked) :]
+        if unchecked:
+            dlp.gate(
+                conversation_text(unchecked),
+                surface=self.dlp_surface,
+                analyzer_url=self.analyzer_url,
+                opener=self._opener,
+            )
         payload: dict[str, Any] = {
             "model": alias or self.alias,
             "messages": [dict(message) for message in messages],
@@ -223,7 +230,7 @@ class OmniRouteClient:
         return parse_reply(body, latency_ms=latency_ms)
 
 
-def _conversation_text(messages: Sequence[Mapping[str, Any]]) -> str:
+def conversation_text(messages: Sequence[Mapping[str, Any]]) -> str:
     """Only what a person or system prompt contributed; tool output is gated on arrival."""
     return "\n".join(
         str(message.get("content") or "")

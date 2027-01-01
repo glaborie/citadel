@@ -295,6 +295,7 @@ def test_a_denied_tool_is_fed_back_not_hidden() -> None:
     tool_turn = requests[1].history[1]
     assert tool_turn["role"] == "user"
     assert "policy.denied" in tool_turn["content"]
+    assert [request.gated_messages for request in requests] == [0, 2]
 
 
 def test_no_answer_within_the_budget_is_a_failure_not_a_hang() -> None:

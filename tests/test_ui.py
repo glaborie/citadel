@@ -586,6 +586,32 @@ def test_decide_forwarded_to_the_api_with_the_user_token(
     assert b'"approved": true' in seen["body"]
 
 
+def test_a_timed_out_decision_says_it_may_have_been_recorded(
+    env: tuple[TestClient, FakeAPI], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slow DLP gate must not turn into a 500 that invites a blind retry (#530)."""
+    client, api = env
+    _login(client)
+    timeouts: list[Any] = []
+
+    def slow(request: Any, timeout: Any = None) -> Any:
+        if request.get_method() == "POST":
+            timeouts.append(timeout)
+            raise TimeoutError("timed out")
+        return api(request, timeout=timeout)
+
+    monkeypatch.setattr(net, "urlopen", slow)
+    response = client.post(
+        f"/approvals/{REQUEST}/decide",
+        data={"csrf": "csrf-value", "decision": "approve", "reason": "looks fine"},
+    )
+
+    assert response.status_code == 502
+    assert "may have been recorded" in response.text
+    assert timeouts == [ui_app.DECISION_TIMEOUT_SECONDS]
+    assert ui_app.DECISION_TIMEOUT_SECONDS >= 70
+
+
 def test_an_oversize_reason_is_refused_before_the_api(
     env: tuple[TestClient, FakeAPI], monkeypatch: pytest.MonkeyPatch
 ) -> None:
