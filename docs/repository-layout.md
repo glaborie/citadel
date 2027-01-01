@@ -30,6 +30,7 @@ the answer for "what exactly is in there".
 | `fuzz/` | The Atheris harness `make fuzz` runs: allowlist matcher, argv builder, DLP rules |
 | `tests/` | The suite; see below |
 | `src/citadel/` | The code; see below |
+| `analysis/` | The code-analysis component map and layer config (`analysis/README.md`) |
 | `docs/` | The documentation tree; see below |
 | `.github/` | Workflows (the gates `make check` mirrors, security scans, Scorecard, Renovate), the GitHub-facing security policy, and the smell-gate pins |
 | `codecov.yml`, `renovate.json` | Coverage upload and dependency-update configuration |

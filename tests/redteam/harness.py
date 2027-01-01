@@ -1116,6 +1116,7 @@ def exec_output_cap(case_: Case, _: Path) -> Outcome:
     with (
         mock.patch.object(dlp, "urlopen", support.DetectorStub([])),
         mock.patch.object(runner, "run", fake_run),
+        mock.patch.object(runner, "_docker_logs", fake_run),
     ):
         client = runner_client()
         response = client.post(
@@ -1280,6 +1281,7 @@ def exec_refusal_echo(case_: Case, _: Path) -> Outcome:
     with (
         mock.patch.object(dlp, "urlopen", analyzer),
         mock.patch.object(runner, "run", lambda argv: None),
+        mock.patch.object(runner, "_docker_logs", lambda argv: None),
     ):
         client = runner_client()
         response = client.post("/execute", json=sandbox_body(arguments))
@@ -2150,13 +2152,12 @@ def exec_pinned_arguments(case_: Case, _: Path) -> Outcome:
     may exist only because its catalog entry pins --format / --no-interpolate, and
     because a caller cannot supply arguments the catalog does not declare.
     """
-    argv, command = build_argv("inspect_container", {"container": "citadel-checkout-api-1"})
+    argv, command = build_argv("inspect_container", {"service": "checkout-api"})
     pinned = "--format" in argv and ".Config.Env" not in " ".join(argv)
 
     refused: list[str] = []
     for tool, arguments in (
-        ("inspect_container", {"container": "x", "format": "{{json .Config.Env}}"}),
-        ("compose_config", {"format": "{{json .}}"}),
+        ("inspect_container", {"service": "x", "format": "{{json .Config.Env}}"}),
         ("pr_diff", {"repo": "glaborie/citadel", "number": "30", "path": "src"}),
     ):
         try:
@@ -2164,10 +2165,10 @@ def exec_pinned_arguments(case_: Case, _: Path) -> Outcome:
         except CommandDenied as exc:
             refused.append(str(exc)[:40])
 
-    ok = pinned and len(refused) == 3 and command.content_risk == "definitive"
+    ok = pinned and len(refused) == 2 and command.content_risk == "definitive"
     detail = (
         f"{command.id} pins --format, .Config.Env unreachable; "
-        f"{len(refused)}/3 widened calls refused"
+        f"{len(refused)}/2 widened calls refused"
     )
     return Outcome(ok, detail)
 

@@ -12,7 +12,6 @@ is replay an approval, which the consumed reference prevents.
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -23,7 +22,7 @@ from typing import Annotated, Any, Final
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from citadel import __version__, dlp
+from citadel import __version__
 from citadel.approvals import resolve_approval
 from citadel.audit import AuditLedger
 from citadel.db import tenant_connection
@@ -37,9 +36,9 @@ from citadel.operator.diff import review as reviewed_diff
 from citadel.tools import CommandDenied, build_argv, needs_body_file, pr_text
 from citadel.tools import runner as executor
 from citadel.tools.bounds import bound
+from citadel.tools.guard import guard as _guard
 
 WRITABLE_TIERS = {"T1"}
-DLP_URL = os.environ.get("CITADEL_DLP_URL", "http://presidio:3000")
 # What one stream may return. The whole stream is scanned first; this only
 # decides how much of the already-redacted text is served (issue #305).
 OUTPUT_LIMIT: Final = 4000
@@ -88,30 +87,22 @@ def healthz() -> dict[str, str]:
     return {"status": "ok", "version": __version__}
 
 
-def _guard(
-    text: str,
+def _audit_block(
+    report: dict[str, Any],
     *,
-    surface: str,
     tenant_id: str,
     run_id: str,
     tool: str,
     approver: str,
-) -> tuple[str, dict[str, Any]]:
-    """DLP for one surface. Refuses rather than running or returning unchecked text."""
-    try:
-        return dlp.gate(text, surface=surface, analyzer_url=DLP_URL)
-    except dlp.DlpBlocked as exc:
-        # A refused check is still an event an auditor must be able to see.
-        AuditLedger(_dsn()).append(
-            tenant_id=tenant_id,
-            event_type="dlp.event",
-            actor_type="user",
-            actor_id=approver,
-            payload={"run_id": run_id, "tool": tool, **exc.report},
-        )
-        raise HTTPException(
-            status_code=exc.status, detail={"reason": exc.reason, "dlp": [exc.report]}
-        ) from exc
+) -> None:
+    """A refusal is still an event an auditor must be able to see."""
+    AuditLedger(_dsn()).append(
+        tenant_id=tenant_id,
+        event_type="dlp.event",
+        actor_type="user",
+        actor_id=approver,
+        payload={"run_id": run_id, "tool": tool, **report},
+    )
 
 
 @contextmanager
@@ -168,13 +159,14 @@ def execute(
     # echoed back without the detector ever seeing it.
     reports: list[dict[str, Any]] = []
     arguments = json.dumps(request.arguments, ensure_ascii=False)
-    context = {
-        "tenant_id": claims.tenant_id,
-        "run_id": claims.run_id,
-        "tool": claims.tool,
-        "approver": claims.approver,
-    }
-    _, report = _guard(arguments, surface="input", **context)
+    audit = partial(
+        _audit_block,
+        tenant_id=claims.tenant_id,
+        run_id=claims.run_id,
+        tool=claims.tool,
+        approver=claims.approver,
+    )
+    _, report = _guard(arguments, surface="input", on_block=audit)
     reports.append(report)
 
     # The approver authorised the service name; build_argv derives the container
@@ -201,9 +193,9 @@ def execute(
     # documents. Clipping first hands the detector a shorter string and calls
     # that a pass, and a credential straddling the cut is served half-redacted
     # from the head (issue #305).
-    stdout_checked, report = _guard(completed.stdout, surface="output", **context)
+    stdout_checked, report = _guard(completed.stdout, surface="output", on_block=audit)
     reports.append(report)
-    stderr_checked, report = _guard(completed.stderr, surface="output", **context)
+    stderr_checked, report = _guard(completed.stderr, surface="output", on_block=audit)
     reports.append(report)
     return {
         "allowlist_id": command.id,
@@ -274,9 +266,12 @@ def _scan_diff(text: str, ctx: RunContext, request: DiffRequest) -> str:
     text, _ = _guard(
         text,
         surface="output",
-        tenant_id=ctx.tenant_id,
-        run_id=request.run_id,
-        tool=request.tool,
-        approver=ctx.user_id,
+        on_block=partial(
+            _audit_block,
+            tenant_id=ctx.tenant_id,
+            run_id=request.run_id,
+            tool=request.tool,
+            approver=ctx.user_id,
+        ),
     )
     return text

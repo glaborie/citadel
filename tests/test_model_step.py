@@ -211,6 +211,44 @@ def test_a_credential_in_the_task_never_reaches_the_gateway() -> None:
     assert audit.events[-1]["payload"]["surface"] == "input"
 
 
+def test_a_later_step_gates_only_the_new_turns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#531: each step scans its new turns once, not the whole growing conversation."""
+    as_chat_agent(monkeypatch)
+    scanned: list[str] = []
+
+    class Recording(Detector):
+        def __call__(self, request: Any, timeout: Any = None) -> Detector:
+            import json
+
+            scanned.append(json.loads(request.data)["text"])
+            return super().__call__(request, timeout)
+
+    activities, _ = build([answered(), answered()], detector=Recording())
+    history = [
+        {"role": "assistant", "content": "checking"},
+        {"role": "user", "content": "[tool result] up 2 restarts"},
+    ]
+
+    activities.next_step(request())
+    result = activities.next_step(request(history=history, gated_messages=2))
+
+    assert result.status == "answered"
+    assert len(scanned) == 4, "one input and one output gate per step, not a growing scan"
+    assert "why is checkout-api restarting?" in scanned[0]
+    assert scanned[2] == "[tool result] up 2 restarts"
+    assert "why is checkout-api restarting?" not in scanned[2]
+
+
+def test_a_credential_in_new_history_is_still_refused() -> None:
+    activities, audit = build([answered()])
+    history = [{"role": "user", "content": "use token ghp_" + "A" * 36}]
+
+    result = activities.next_step(request(history=history, gated_messages=2))
+
+    assert result.status == "dlp_blocked"
+    assert audit.events[-1]["payload"]["surface"] == "input"
+
+
 def test_a_poisoned_reply_never_enters_context() -> None:
     """The reply surface is gated too: an answer is context for the next step."""
     activities, audit = build([answered("here it is: ghp_" + "A" * 36)])
@@ -832,3 +870,35 @@ def test_a_table_read_failure_keeps_the_runs_model(
     assert result.alias == DEFAULT_MODEL, "the run does not lose its model"
     assert payload["stage"] == "unavailable"
     assert payload["failure"].startswith("table:")
+
+
+def test_a_repair_ask_names_the_refusal_and_the_tool_manifest() -> None:
+    class Capturing(ScriptedClient):
+        def __init__(self) -> None:
+            super().__init__([wants("read_logs", {"service": "checkout-api"})])
+            self.messages: list[dict[str, Any]] = []
+
+        def complete(self, **kwargs: Any) -> Reply:  # noqa: ANN401
+            self.messages = list(kwargs["messages"])
+            return super().complete(**kwargs)
+
+    client = Capturing()
+    activities = ModelActivities(
+        dsn="postgres://unused",
+        audit=FakeAudit(),
+        client_factory=lambda alias: client,
+        analyzer=Detector(),
+    )
+    result = activities.next_step(request(repair_rule="model.no_tool_call"))
+
+    assert result.status == "tool_requested"
+    repair = client.messages[-1]["content"]
+    assert repair.startswith("platform: the previous reply was refused as model.no_tool_call")
+    assert "read_logs" in repair
+    assert "inspect_containers" in repair
+
+
+def test_a_repair_turn_still_refuses_prose() -> None:
+    activities, _ = build([answered("still talking")])
+    result = activities.next_step(request(repair_rule="model.no_tool_call"))
+    assert (result.status, result.rule_id) == ("refused", "model.no_tool_call")

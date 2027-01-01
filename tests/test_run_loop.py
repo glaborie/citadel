@@ -295,6 +295,7 @@ def test_a_denied_tool_is_fed_back_not_hidden() -> None:
     tool_turn = requests[1].history[1]
     assert tool_turn["role"] == "user"
     assert "policy.denied" in tool_turn["content"]
+    assert [request.gated_messages for request in requests] == [0, 2]
 
 
 def test_no_answer_within_the_budget_is_a_failure_not_a_hang() -> None:
@@ -360,7 +361,9 @@ def test_a_plan_from_an_acting_pack_denies_the_run_and_flags_it() -> None:
 
     assert (result.status, result.rule_id) == ("denied", "model.no_tool_call")
     assert result.output.get("answer", "") == "", "the plan is not the run's answer"
-    assert len(requests) == 1, "a refusal ends the run; it is not retried into a result"
+    assert len(requests) == 2, "one bounded repair turn, then the same refusal ends the run"
+    assert requests[0].repair_rule == ""
+    assert requests[1].repair_rule == "model.no_tool_call"
     assert calls == []
     assert ends[0].outcome == "denied"
     # The trace's root span is built from this same end row, so it cannot disagree.
@@ -451,3 +454,47 @@ def test_a_gateway_outage_fails_the_run() -> None:
 
     assert (result.status, result.rule_id) == ("failed", "model.unavailable")
     assert ends[0].outcome == "failed"
+
+
+def test_a_truncated_tool_turn_names_the_omitted_tail() -> None:
+    """A list cut at the 2,000-character window must not read as complete (#479)."""
+    from citadel.workflows.payloads import TOOL_TURN_CHARS, tool_turn
+
+    turn = tool_turn({"detail": "x" * 5_000}, "inspect_containers")
+
+    assert len(turn["content"]) <= TOOL_TURN_CHARS
+    assert turn["content"].startswith("platform: the previous turn requested inspect_containers")
+    assert "tool result truncated: showing" in turn["content"]
+    assert "of 5000 characters" in turn["content"]
+def test_one_bounded_repair_turn_turns_prose_into_a_tool_call() -> None:
+    """#480: an acting pack's first prose reply gets one repair ask, then acts."""
+    refused = ModelStepResult(
+        status="refused",
+        rule_id="model.no_tool_call",
+        detail="the pack requires a tool call; this reply asked for none",
+    )
+    result, requests, calls, ends = asyncio.run(
+        run_task([refused, wants("read_logs"), answered("one restart")])
+    )
+
+    assert (result.status, result.rule_id) == ("executed", "model.answered")
+    assert len(requests) == 3, "refusal, repaired tool turn, answer"
+    assert requests[1].repair_rule == "model.no_tool_call"
+    assert requests[2].repair_rule == "", "only the first turn is repaired"
+    assert [call.tool for call in calls] == ["read_logs"]
+    assert ends[0].outcome == "completed"
+
+
+def test_a_second_prose_reply_is_not_repaired_again() -> None:
+    refused = ModelStepResult(
+        status="refused",
+        rule_id="model.no_tool_call",
+        detail="the pack requires a tool call; this reply asked for none",
+    )
+    result, requests, calls, _ = asyncio.run(run_task([refused]))
+
+    assert (result.status, result.rule_id) == ("denied", "model.no_tool_call")
+    assert len(requests) == 2
+    assert all(request.repair_rule == "" for request in [requests[0]])
+    assert requests[1].repair_rule == "model.no_tool_call"
+    assert calls == []

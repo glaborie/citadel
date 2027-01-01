@@ -4,10 +4,14 @@ Cheapest evidence first, so a restart is the last thing you reach and not the
 first thing you try.
 
 1. `inspect_containers`: is the container present, running, restarting, or
-   exited, and for how long? Record the image and the restart count.
+   exited, and for how long? Record the image and the restart count. If the
+   result says it was truncated, the list is incomplete: say what you saw and
+   use `list_problems` for the non-running rows instead of concluding it is
+   absent.
 2. `get_service_health`: does the service answer its own health check? A
    container can be "running" while the process inside is dead.
-3. `read_logs`: last 200 lines of the unhealthy container only. Read the last
+3. `read_logs`: pass the compose service name (for example `checkout-api`, the
+   same name `restart_service` and `inspect_container` take). Read the last
    error before the exit, not the first line that looks like an error.
 
 ## Exit codes worth naming

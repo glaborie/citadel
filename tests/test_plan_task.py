@@ -133,9 +133,9 @@ def test_an_invalid_plan_is_a_recorded_rejection() -> None:
 
     result = activities.plan_task(request())
 
-    assert (result.status, result.rule_id) == ("rejected", "plan.invalid")
+    assert (result.status, result.rule_id) == ("rejected", "plan.not_json")
     assert audit.types() == ["model.call", "plan.rejected"]
-    assert audit.events[1]["payload"]["reason"] == "plan.invalid"
+    assert audit.events[1]["payload"]["reason"] == "plan.not_json"
     assert audit.events[0]["payload"]["status"] == "rejected"
     assert result.plan_digest == ""
 

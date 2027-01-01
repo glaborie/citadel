@@ -31,7 +31,15 @@ MAX_DEPTH: Final = 2
 
 
 class PlanError(ValueError):
-    """The reply is not a plan this runtime will execute."""
+    """The reply is not a plan this runtime will execute.
+
+    `code` is the bounded validation reason recorded in `plan.rejected`; the
+    message can stay descriptive for the caller and tests.
+    """
+
+    def __init__(self, message: str, *, code: str = "plan.invalid") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -73,55 +81,74 @@ def _digest(nodes: tuple[PlanNode, ...]) -> str:
 
 def _text(value: Any, *, field: str, limit: int, node_id: str) -> str:
     if not isinstance(value, str) or not value.strip():
-        raise PlanError(f"node {node_id} has no {field}")
+        raise PlanError(f"node {node_id} has no {field}", code=f"plan.node_missing_{field}")
     if len(value) > limit:
-        raise PlanError(f"node {node_id} {field} is longer than {limit} characters")
+        raise PlanError(
+            f"node {node_id} {field} is longer than {limit} characters",
+            code=f"plan.node_{field}_too_long",
+        )
     return value
 
 
 def _node_id(raw: Mapping[str, Any], index: int) -> str:
     node_id = raw.get("id")
     if not isinstance(node_id, str) or not NODE_ID.match(node_id):
-        raise PlanError(f"node {index} id {node_id!r} is not a lower-case slug")
+        raise PlanError(
+            f"node {index} id {node_id!r} is not a lower-case slug", code="plan.node_id_invalid"
+        )
     return node_id
 
 
 def _entry_id(entry: Any, index: int) -> str:
     if not isinstance(entry, Mapping):
-        raise PlanError(f"node {index} is not an object")
+        raise PlanError(f"node {index} is not an object", code="plan.node_not_object")
     return _node_id(entry, index)
 
 
 def _node_agent(value: Any, *, node_id: str, candidates: frozenset[str]) -> str:
     if not isinstance(value, str) or value not in candidates:
-        raise PlanError(f"node {node_id} names {value!r}, which is not a candidate")
+        raise PlanError(
+            f"node {node_id} names {value!r}, which is not a candidate",
+            code="plan.agent_not_candidate",
+        )
     return value
+
+
+def _dependency(value: Any, *, node_id: str, index: int, positions: Mapping[str, int]) -> str:
+    if not isinstance(value, str):
+        code = "plan.depends_on_invalid"
+    elif value not in positions:
+        code = "plan.depends_on_unknown"
+    elif positions[value] >= index:
+        code = "plan.depends_on_forward"
+    else:
+        return value
+    raise PlanError(f"node {node_id} depends on {value!r}, which is not an earlier node", code=code)
 
 
 def _node_dependencies(
     value: Any, *, node_id: str, index: int, positions: Mapping[str, int]
 ) -> tuple[str, ...]:
     if not isinstance(value, list):
-        raise PlanError(f"node {node_id} depends_on is not a list")
-    for dependency in value:
-        # Earlier only: a forward reference would need an order the plan does
-        # not state, and the runner executes in order.
-        if not isinstance(dependency, str) or positions.get(dependency, index) >= index:
-            raise PlanError(
-                f"node {node_id} depends on {dependency!r}, which is not an earlier node"
-            )
-    if len(set(value)) != len(value):
-        raise PlanError(f"node {node_id} repeats a dependency")
-    return tuple(value)
+        raise PlanError(f"node {node_id} depends_on is not a list", code="plan.depends_on_not_list")
+    checked = [
+        _dependency(item, node_id=node_id, index=index, positions=positions) for item in value
+    ]
+    if len(set(checked)) != len(checked):
+        raise PlanError(f"node {node_id} repeats a dependency", code="plan.depends_on_repeat")
+    return tuple(checked)
 
 
 def _node(
     raw: Any, *, index: int, positions: Mapping[str, int], candidates: frozenset[str]
 ) -> PlanNode:
     if not isinstance(raw, Mapping):
-        raise PlanError(f"node {index} is not an object")
+        raise PlanError(f"node {index} is not an object", code="plan.node_not_object")
     if set(raw) != NODE_FIELDS:
-        raise PlanError(f"node {index} has fields {sorted(raw)}; expected {sorted(NODE_FIELDS)}")
+        raise PlanError(
+            f"node {index} has fields {sorted(raw)}; expected {sorted(NODE_FIELDS)}",
+            code="plan.node_fields",
+        )
     node_id = _node_id(raw, index)
     when = raw["when"]
     return PlanNode(
@@ -146,37 +173,51 @@ def _depth(nodes: tuple[PlanNode, ...]) -> int:
 
 def _entries(raw: Any) -> list[Any]:
     if not isinstance(raw, Mapping) or set(raw) != {"nodes"}:
-        raise PlanError("the reply is not an object with only a nodes field")
+        raise PlanError(
+            "the reply is not an object with only a nodes field", code="plan.reply_shape"
+        )
     entries = raw["nodes"]
     if not isinstance(entries, list) or not entries:
-        raise PlanError("the plan has no nodes")
+        raise PlanError("the plan has no nodes", code="plan.empty")
     if len(entries) > MAX_PLAN_NODES:
-        raise PlanError(f"the plan has {len(entries)} nodes; the limit is {MAX_PLAN_NODES}")
+        raise PlanError(
+            f"the plan has {len(entries)} nodes; the limit is {MAX_PLAN_NODES}",
+            code="plan.too_many_nodes",
+        )
     return entries
 
 
-def parse_plan(reply: str, *, candidates: frozenset[str]) -> Plan:
-    """The JSON reply as a plan, or PlanError. Nothing is accepted partially."""
-    if not candidates:
-        raise PlanError("no candidate specialists were supplied")
+def _load_reply(reply: str) -> Any:
     try:
-        raw = json.loads(reply)
+        return json.loads(reply)
     except json.JSONDecodeError as exc:
         raise PlanError(
-            "the reply is not JSON; nothing before or after the object is accepted"
+            "the reply is not JSON; nothing before or after the object is accepted",
+            code="plan.not_json",
         ) from exc
-    entries = _entries(raw)
+
+
+def _unique_ids(entries: list[Any]) -> list[str]:
     ids = [
         _node_id(entry, index) if isinstance(entry, Mapping) else ""
         for index, entry in enumerate(entries)
     ]
     if len(set(ids)) != len(ids):
-        raise PlanError("a node id repeats an earlier node")
+        raise PlanError("a node id repeats an earlier node", code="plan.node_id_duplicate")
+    return ids
+
+
+def parse_plan(reply: str, *, candidates: frozenset[str]) -> Plan:
+    """The JSON reply as a plan, or PlanError. Nothing is accepted partially."""
+    if not candidates:
+        raise PlanError("no candidate specialists were supplied", code="plan.no_candidates")
+    entries = _entries(_load_reply(reply))
+    ids = _unique_ids(entries)
     positions = {node_id: index for index, node_id in enumerate(ids)}
     nodes = tuple(
         _node(entry, index=index, positions=positions, candidates=candidates)
         for index, entry in enumerate(entries)
     )
     if _depth(nodes) > MAX_DEPTH:
-        raise PlanError(f"the plan is deeper than {MAX_DEPTH} levels")
+        raise PlanError(f"the plan is deeper than {MAX_DEPTH} levels", code="plan.too_deep")
     return Plan(nodes=nodes, digest=_digest(nodes))

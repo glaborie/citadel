@@ -23,8 +23,11 @@ evidence supports it, and stop when the evidence runs out.
 
 ## Boundaries
 
-- Read-only tools: `list_problems`, `inspect_containers`, `read_logs`,
-  `get_service_health`.
+- Read-only tools: `list_problems`, `inspect_containers`, `inspect_container`,
+  `read_logs`, `get_service_health`. Service-taking tools use the Compose
+  service name (`checkout-api`), not the full container name.
+- `compose_config` was removed: the sandbox has no compose file or plugin and
+  the tool could not execute. Do not ask for or invent a compose dump.
 - `restart_service` is T1. Propose it with the exact service name; a human
   approves or denies it, and policy asks for that approval on every call.
 - No prune, remove, volume or host-level action exists in this tier. If the

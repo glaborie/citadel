@@ -288,17 +288,16 @@ def test_a_secret_disclosing_command_is_only_wired_with_pinned_arguments() -> No
     not declare.
     """
     risky = {c.id for c in load_allowlist() if c.content_risk == "definitive"}
-    assert risky == {"docker.inspect", "docker.compose.config"}
+    assert risky == {"docker.inspect"}
 
     wired = {name: spec for name, spec in load_catalog().items() if spec.command in risky}
-    assert wired, "the two commands are registered; this test is about how"
+    assert wired, "the secret-disclosing command is registered; this test is about how"
     for name, spec in wired.items():
         assert spec.args, f"{name} is wired to a secret-disclosing command with nothing pinned"
         assert spec.tier == "T0", f"{name} is a read, so it should be T0"
 
-    # And the two commands are not merely present: they are the ones pinned.
     assert "--format" in load_catalog()["inspect_container"].args
-    assert "--no-interpolate" in load_catalog()["compose_config"].args
+    assert "compose_config" not in load_catalog(), "the sandbox cannot run compose config"
 
 
 def test_list_problems_pins_the_filters_that_make_a_sweep_bounded() -> None:
@@ -329,7 +328,7 @@ def test_list_problems_takes_no_arguments() -> None:
 
 
 def test_inspect_container_pins_a_format_that_cannot_print_the_environment() -> None:
-    argv, command = build_argv("inspect_container", {"container": "citadel-checkout-api-1"})
+    argv, command = build_argv("inspect_container", {"service": "checkout-api"})
 
     assert argv[:3] == ["docker", "inspect", "--format"]
     template = argv[3]
@@ -344,14 +343,13 @@ def test_the_caller_cannot_supply_the_pinned_format() -> None:
     with pytest.raises(CommandDenied, match="unexpected arguments"):
         build_argv(
             "inspect_container",
-            {"container": "citadel-checkout-api-1", "format": "{{json .Config.Env}}"},
+            {"service": "checkout-api", "format": "{{json .Config.Env}}"},
         )
 
 
-def test_compose_config_pins_no_interpolate() -> None:
-    argv, _ = build_argv("compose_config", {})
-
-    assert argv == ["docker", "compose", "config", "--no-interpolate", "--quiet"]
+def test_compose_config_is_not_advertised() -> None:
+    assert "compose_config" not in load_catalog()
+    assert all(entry.id != "docker.compose.config" for entry in load_allowlist())
 
 
 def test_pr_diff_builds_a_bounded_diff_command() -> None:
@@ -370,7 +368,6 @@ def test_pr_diff_refuses_a_second_positional() -> None:
 def test_allowlist_marks_output_risk_for_documented_commands() -> None:
     risk = {c.id: c.content_risk for c in load_allowlist()}
     assert risk["docker.inspect"] == "definitive"
-    assert risk["docker.compose.config"] == "definitive"
     assert risk["docker.logs"] == "possible"
     assert risk["docker.ps"] is None
 
