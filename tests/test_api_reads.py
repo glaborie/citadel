@@ -179,6 +179,23 @@ def test_runs_filters_are_bound_parameters(
     assert "%alice%" in params and "%created%" in params
 
 
+def test_like_wildcards_in_filters_are_literal(
+    env: tuple[TestClient, FakeDB, rsa.RSAPrivateKey],
+) -> None:
+    """#535: searching for `%` or `_` must not turn into a wildcard."""
+    client, db, key = env
+
+    assert _get(client, key, "/runs?user=a_b%25c").status_code == 200
+    sql, params = db.last()
+    assert "user_id ILIKE %s ESCAPE '\\'" in sql
+    assert "%a\\_b\\%c%" in params
+
+    assert _get(client, key, "/audit?q=a_b%25c").status_code == 200
+    sql, params = db.last()
+    assert "payload::text ILIKE %s ESCAPE '\\'" in sql
+    assert "%a\\_b\\%c%" in params
+
+
 def test_the_run_list_is_scoped_to_the_token_tenant(
     env: tuple[TestClient, FakeDB, rsa.RSAPrivateKey],
 ) -> None:

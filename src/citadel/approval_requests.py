@@ -121,6 +121,30 @@ def claim_request(*, dsn: str, tenant_id: str, request_id: str) -> tuple[str, fl
     return str(row[0]), float(row[1])
 
 
+def existing_decision(
+    *, dsn: str, tenant_id: str, run_id: str, request_id: str
+) -> tuple[str, dict[str, Any]] | None:
+    """The recorded decision for this row, when a retry is delivering the same one.
+
+    The audit row is written before the Temporal signal, so a failed signal
+    leaves a decision in the ledger and the row pending. A retry must reuse that
+    reference rather than append a second, contradictory decision.
+    """
+    with tenant_connection(dsn, tenant_id) as conn:
+        row = conn.execute(
+            "SELECT id, payload FROM audit_events"
+            " WHERE event_type = 'approval.decision'"
+            " AND payload->>'run_id' = %s"
+            " AND payload->>'request_id' = %s"
+            " ORDER BY seq DESC LIMIT 1",
+            (run_id, request_id),
+        ).fetchone()
+    if row is None:
+        return None
+    payload = row[1] if isinstance(row[1], dict) else json.loads(row[1])
+    return str(row[0]), payload
+
+
 def close_request(
     *,
     dsn: str,
