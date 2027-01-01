@@ -39,7 +39,6 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import uuid
 from typing import Annotated, Any, Final
 
 import jwt
@@ -49,6 +48,7 @@ from markdown_it import MarkdownIt
 from starlette.middleware.base import RequestResponseEndpoint
 
 from citadel import __version__
+from citadel.contracts import is_uuid
 from citadel.env import schema_endpoints, secret
 from citadel.identity import IdentityError, KeycloakVerifier, Principal
 from citadel.limits import MAX_REASON_CHARS
@@ -292,14 +292,6 @@ def _decode(token: str, key: str) -> dict[str, Any] | None:
     except jwt.PyJWTError:
         return None
     return claims if isinstance(claims, dict) else None
-
-
-def _is_uuid(value: str) -> bool:
-    try:
-        uuid.UUID(value)
-    except ValueError:
-        return False
-    return True
 
 
 def _diff_view(tool: str, diff: str | None, diff_error: str | None) -> str:
@@ -621,7 +613,7 @@ def create_app(
 
     def _approval(request_id: str, token: str) -> dict[str, Any]:
         """One approval row, with the status the API derived for it."""
-        if not _is_uuid(request_id):
+        if not is_uuid(request_id):
             raise HTTPException(status_code=404, detail="approval not found")
         row: dict[str, Any] = _read_api(f"/approvals/{request_id}", token)
         return row
@@ -756,7 +748,7 @@ def create_app(
     @app.get("/runs/{run_id}")
     def timeline(request: Request, run_id: str) -> Response:
         session, principal = _require(request)
-        if not _is_uuid(run_id):
+        if not is_uuid(run_id):
             raise HTTPException(status_code=404, detail="run not found")
         page = _read_api(f"/runs/{run_id}/events", str(session.get("access_token", "")))
         events = page["events"]

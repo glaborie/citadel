@@ -41,6 +41,7 @@ from citadel.contracts import (
     RUN_WORKFLOW,
     ApprovalDecision,
     RunInput,
+    is_uuid,
 )
 from citadel.db import tenant_connection
 from citadel.entitlements import Entitlements
@@ -91,15 +92,6 @@ READ_ROLES: Final = frozenset({"operator", "approver", "viewer", "admin", "audit
 APPROVAL_TTL_SECONDS: Final = int(
     os.environ.get("CITADEL_APPROVAL_TTL_SECONDS", str(DEFAULT_APPROVAL_TTL_SECONDS))
 )
-
-
-def _is_uuid(value: str) -> bool:
-    """A path parameter that is not a UUID cannot name a row: a 404, not a 500."""
-    try:
-        uuid.UUID(value)
-    except ValueError:
-        return False
-    return True
 
 
 def _run_json(row: Any) -> dict[str, Any]:
@@ -901,7 +893,7 @@ def create_app(
 
         The run has to exist in the caller's tenant; RLS settles the rest.
         """
-        if not _is_uuid(run_id):
+        if not is_uuid(run_id):
             raise HTTPException(status_code=404, detail="run not found")
         with tenant_connection(_dsn(), principal.tenant_id) as conn:
             known = conn.execute("SELECT 1 FROM runs WHERE id = %s", (run_id,)).fetchone()
@@ -946,7 +938,7 @@ def create_app(
         `status` is derived, not stored: past the row's own deadline the workflow
         has denied the call, whatever a reader last wrote (#245).
         """
-        if not _is_uuid(request_id):
+        if not is_uuid(request_id):
             raise HTTPException(status_code=404, detail="approval not found")
         with tenant_connection(_dsn(), principal.tenant_id) as conn:
             row = conn.execute(

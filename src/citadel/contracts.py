@@ -14,8 +14,19 @@ agree on, not classes the edge has to import to reach `.run`.
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Final
+
+
+def is_uuid(value: str) -> bool:
+    """A path parameter that is not a UUID cannot name a row: a 404, not a 500."""
+    try:
+        uuid.UUID(value)
+    except ValueError:
+        return False
+    return True
+
 
 # Names, not classes: the API starts the orchestrator and signals a parked child
 # by the name the worker registered, so it never imports a definition (#248).

@@ -18,7 +18,7 @@ from typing import Annotated, Any
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict
 
-from citadel import __version__, dlp
+from citadel import __version__
 from citadel.env import schema_endpoints, secret
 from citadel.identity import IdentityError
 from citadel.identity.bearer import require_run_token
@@ -27,10 +27,10 @@ from citadel.limits import BoundedArguments
 from citadel.policy.catalog import load_catalog
 from citadel.tools import CommandDenied, build_argv, codemode
 from citadel.tools.bounds import DEFAULT_OUTPUT_LIMIT, Bounded, bound
+from citadel.tools.guard import guard as _guard
 
 COMMAND_TIMEOUT_SECONDS = 30
 MAX_OUTPUT_BYTES = int(os.environ.get("CITADEL_TOOL_OUTPUT_MAX_BYTES", DEFAULT_OUTPUT_LIMIT))
-DLP_URL = os.environ.get("CITADEL_DLP_URL", "http://presidio:3000")
 
 # Nothing from the ambient environment reaches the child process. The GitHub
 # token is only exposed to `gh`, so `docker ps` cannot read it.
@@ -109,16 +109,6 @@ def run(argv: list[str]) -> subprocess.CompletedProcess[str]:
 @app.get("/healthz")
 def healthz() -> dict[str, str]:
     return {"status": "ok", "version": __version__}
-
-
-def _guard(text: str, *, surface: str) -> tuple[str, dict[str, Any]]:
-    """DLP for one surface. Refuses rather than serving unchecked text."""
-    try:
-        return dlp.gate(text, surface=surface, analyzer_url=DLP_URL)
-    except dlp.DlpBlocked as exc:
-        raise HTTPException(
-            status_code=exc.status, detail={"reason": exc.reason, "dlp": [exc.report]}
-        ) from exc
 
 
 def _refuse_write(tool: str) -> None:
