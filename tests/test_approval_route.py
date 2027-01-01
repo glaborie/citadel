@@ -44,7 +44,10 @@ def env(
 
     def append(**kwargs: Any) -> SimpleNamespace:
         events.append(kwargs)
-        return SimpleNamespace(audit_id=f"audit-{len(events)}")
+        ref = SimpleNamespace(audit_id=f"audit-{len(events)}")
+        if kwargs.get("event_type") == "approval.decision":
+            db.audit_events.append((ref.audit_id, kwargs["payload"]))
+        return ref
 
     monkeypatch.setattr(api_module, "tenant_connection", db.connect)
     monkeypatch.setattr(approval_requests, "tenant_connection", db.connect)
@@ -156,6 +159,60 @@ def test_a_failed_signal_leaves_the_approval_pending(
 
     assert response.status_code == 502
     mirrored.assert_not_called()
+    assert db.pending[REQUEST_ID][4] == "pending"
+
+
+def test_a_retry_after_a_failed_signal_reuses_the_recorded_decision(
+    db: FakeDB, env: tuple[TestClient, list[dict[str, Any]], str]
+) -> None:
+    """#533: a retry must not append a second approval.decision or mint a new ref."""
+    client, events, token = env
+    decisions: list[Any] = []
+
+    async def flaky(_app: Any, _workflow_id: str, decision: Any) -> None:
+        decisions.append(decision)
+        if len(decisions) == 1:
+            raise RuntimeError("workflow not found")
+
+    with mock.patch("citadel.api.app.signal_decision", flaky):
+        first = _post(client, token, {"service": "checkout-api"})
+        second = _post(client, token, {"service": "checkout-api"})
+
+    assert first.status_code == 502
+    assert second.status_code == 200
+    assert [event["event_type"] for event in events] == ["approval.decision"]
+    assert [decision.approval_ref for decision in decisions] == ["audit-1", "audit-1"]
+    assert second.json()["audit_id"] == "audit-1"
+    assert db.pending[REQUEST_ID][4] == "approved"
+
+
+def test_a_retry_with_a_different_decision_is_refused(
+    db: FakeDB, env: tuple[TestClient, list[dict[str, Any]], str]
+) -> None:
+    client, events, token = env
+
+    async def boom(_app: Any, _workflow_id: str, _decision: Any) -> None:
+        raise RuntimeError("workflow not found")
+
+    with mock.patch("citadel.api.app.signal_decision", boom):
+        assert _post(client, token, {"service": "checkout-api"}).status_code == 502
+    changed = client.post(
+        "/approvals",
+        json={
+            "request_id": REQUEST_ID,
+            "run_id": "run-1",
+            "tool": "restart_service",
+            "agent_id": "docker",
+            "arguments": {"service": "checkout-api"},
+            "approved": False,
+            "reason": "looks fine",
+        },
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert changed.status_code == 409
+    assert changed.json()["detail"] == "approval already has another decision recorded"
+    assert [event["event_type"] for event in events] == ["approval.decision"]
     assert db.pending[REQUEST_ID][4] == "pending"
 
 
