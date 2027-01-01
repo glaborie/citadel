@@ -496,6 +496,7 @@ class RunWorkflow:
     ) -> ToolResult:
         """The existing model loop, for one pack, spending the run's shared budget."""
         history: list[dict[str, Any]] = []
+        gated_messages = 0
 
         while spend.steps < spend.budget.max_steps:
             step: ModelStepResult = await workflow.execute_activity(
@@ -510,6 +511,7 @@ class RunWorkflow:
                     pack_version=pack_version,
                     entitlements=list(item.entitlements),
                     history=history,
+                    gated_messages=gated_messages,
                 ),
                 result_type=ModelStepResult,
                 start_to_close_timeout=timedelta(minutes=3),
@@ -606,7 +608,9 @@ class RunWorkflow:
                 },
                 requested=step.tool,
             )
+            prior = len(history)
             history.extend((assistant_turn(step), turn) if step.content else (turn,))
+            gated_messages = 2 + prior
             exceeded = spend.exceeded()
             if exceeded is not None:
                 return _out_of_budget(exceeded, citations, flags, spend)

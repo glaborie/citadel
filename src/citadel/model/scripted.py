@@ -27,7 +27,9 @@ class ScriptedClient:
         tools: Sequence[Mapping[str, Any]] = (),
         alias: str | None = None,
         run_id: str = "",
+        dlp_checked: int = 0,
     ) -> Reply:
+        del dlp_checked
         self.calls += 1
         if not self._replies:
             raise AssertionError("scripted model ran out of replies")
