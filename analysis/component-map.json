@@ -1,0 +1,23 @@
+{
+  "api": ["src-citadel-api", "src-citadel-cli", "src-citadel-identity"],
+  "console": ["src-citadel-ui"],
+  "dlp": ["citadel-dlp"],
+  "evalworker": ["src-citadel-evals", "citadel-workflows-evalworker"],
+  "keycloak": [],
+  "mlflow": [],
+  "modelstep": ["citadel-workflows-modelstep", "src-citadel-model"],
+  "omniroute": [],
+  "openfga": [],
+  "operator": ["src-citadel-operator", "scripts"],
+  "orchestrator": ["citadel-orchestrator-core", "citadel-workflows-orchestrator"],
+  "policy": ["src-citadel-policy"],
+  "postgres": ["citadel-data"],
+  "qdrant": [],
+  "researcher": ["src-citadel-research"],
+  "retrieval": ["src-citadel-retrieval"],
+  "runner": ["src-citadel-tools", "fuzz"],
+  "specialists": ["citadel-workflows-specialists"],
+  "temporal": [],
+  "web": [],
+  "writer": []
+}
